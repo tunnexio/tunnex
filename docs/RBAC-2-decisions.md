@@ -12,7 +12,7 @@ page as an administrator left three things.
 |---|---|---|
 | 1 | Reset two-factor authentication | The factor belongs to the account, not to one organization, but the rules look only at the person's role in the caller's organization. An admin or a Helpdesk person in organization A can clear the factor of someone who is a plain member in A and an owner or admin in organization B. `TestRBAC0MFAResetProtectsCPAdminAndSelf` even asserts that this succeeds. |
 | 2 | Invite user | Changing a role asks for the administrator's password and recent two-factor check (RBAC-0 D9). Inviting a new address with an admin-grade role does not. A stolen admin session can therefore create a second administrator it controls without ever knowing the password. |
-| 3 | Users & Groups, Roles tab | The tab shows the same member table as Users. Nothing on the page lists the roles, what each one may do, or who holds it, until one person is opened. |
+| 3 | Users & Groups, Roles tab | The tab shows the same member table as Users. Nothing on the page lists the roles, what each one may do, or who holds it, until one person is opened. Not changed here, see D3. |
 
 ## Decisions
 
@@ -43,16 +43,19 @@ two-factor check when the account has a factor. Inviting a member, Helpdesk or
 AI Gateway viewer stays one step.
 
 - API: the invitation request gains optional `current_password`; a missing or
-  wrong one answers the existing `reauthentication_required` refusal.
+  wrong one answers the existing step-up refusals (`current_password_required`,
+  `invalid_credentials`, `mfa_step_up_required`).
 - Console: the Invite user panel shows "Your current password" as soon as an
   admin-grade role is chosen, with the same wording as the role editor.
 
-### D3. The Roles tab lists the roles
+### D3. The Roles tab (not in this change)
 
-The Roles tab shows one row per built-in role: its name, what it may do (the
-same sentence as the role editor), and how many people hold it. Selecting a row
-shows those people; selecting a person opens their role editor as today. The
-member table stays on the Users tab.
+A list of the built-in roles on the Roles tab, with what each may do and who
+holds it, was built and is kept on `story/rbac-2-roles-tab`. It is not part of
+this change: the 2026-09-09 decision (`S-AI-invite-role-followup-decisions.md`)
+removed the aggregate role card from Users and Roles on purpose, and
+`userswiring.test.tsx` still asserts the member table on both tabs. Whether a
+role reference list is wanted there is the founder's decision.
 
 ## Out of scope
 
@@ -61,5 +64,8 @@ role elevation (RBAC plan phases 2 and 3).
 
 ## Verification
 
-Go tests with a real database for D1 and D2 (`TUNNEX_TEST_DATABASE_URL`), web
-tests for D2 and D3, then a walk on the test deployment before push.
+Go tests with a real database for D1 and D2 (`TUNNEX_TEST_DATABASE_URL`) and web
+tests for D2. Local results on 2026-11-29: `apps/api` `http` RBAC tests, `mfa`
+and `invites` with a database; web full suite; web build.
+
+Not walked on a deployment yet.
