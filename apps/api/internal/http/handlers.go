@@ -303,7 +303,9 @@ type apiServer struct {
 	releaseBootstrap         *release.BootstrapRelease
 	releaseBootstrapVerifier func(context.Context, release.BootstrapRelease) (*release.BootstrapVerifierAssets, error)
 	hostUpgrade              *hostupgrade.Service
-	gatewayControlURL        string
+	// upgradeCheck reads the release catalog on request, at most once per interval (UPG-UX-1 D4).
+	upgradeCheck      *upgradeCheckGate
+	gatewayControlURL string
 	// accountAudit receives sign-in audit rows in place of system. Only tests that mint sessions
 	// without a database set it; production records through system.
 	accountAudit accountaudit.Store

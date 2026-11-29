@@ -554,3 +554,17 @@ SET name = COALESCE(sqlc.narg('name'), name),
     updated_at = now()
 WHERE id = $1 AND org_id = $2 AND revoked_at IS NULL
 RETURNING *;
+
+-- name: ListUpgradeReadinessGateways :many
+-- lint:cross-org — UPG-UX-1 D1: upgrade readiness for a deployment administrator reads every
+-- organization's unrevoked gateways, exactly the rows the host preflight reads.
+-- lint:allow-deleted — a removed organization's gateway still stops the host preflight, so it is
+-- listed here too; the organization name is only a label.
+SELECT n.id, n.org_id, n.name, COALESCE(o.name, '')::text AS org_name,
+       COALESCE((n.capabilities->>'max_policy_version')::int, 0)::int AS max_policy_version,
+       n.policy_reported_at, n.cert_not_after, COALESCE(n.agent_version, '')::text AS agent_version
+FROM nodes n
+LEFT JOIN organizations o ON o.id = n.org_id
+WHERE n.revoked_at IS NULL
+ORDER BY org_name, n.name
+LIMIT 2000;

@@ -456,10 +456,12 @@ func main() {
 		}
 	}
 	var releaseStatusProvider func() *release.Status
+	var releaseRefresh func(context.Context) error
 	var stopReleasePoll func()
 	if cfg.ReleaseUpdateCheck && cfg.ReleaseCatalogURL != "" && (releaseStatus == nil || releaseStatus.Verified) {
 		checker := release.NewChecker(currentRelease, cfg.ReleasePublicKey, cfg.ReleaseCatalogURL, releaseStatus)
 		releaseStatusProvider = checker.Status
+		releaseRefresh = checker.Refresh
 		releasePollCtx, cancelReleasePoll := context.WithCancel(context.Background())
 		stopReleasePoll = cancelReleasePoll
 		go func() {
@@ -803,6 +805,7 @@ func main() {
 		ReleaseStatus:         releaseStatus,
 		ReleaseBootstrap:      releaseBootstrap,
 		ReleaseStatusProvider: releaseStatusProvider,
+		ReleaseRefresh:        releaseRefresh,
 		HostUpgrade:           hostUpgradeSvc,
 		SMTPConfigured:        mailReady,
 		EmailSettings:         emailSettings,

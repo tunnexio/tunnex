@@ -1,10 +1,11 @@
 import "../resource-summary.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, apiErrorCode, apiErrorMessage, type HostUpgradeStatus, type Meta } from "../lib/api";
+import { api, apiErrorCode, apiErrorMessage, type HostUpgradeReadiness, type HostUpgradeStatus, type Meta, type UpgradeCheckResult } from "../lib/api";
+import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, otherAgentSummary, upgradeCheckSentence, upgradeFindingSentence, upgradeStageProgress, upgradeStopMessage } from "../lib/upgradeview";
 import { InlineTerminalMfa } from "./InlineTerminalMfa";
 import { useAuth } from "../lib/auth";
 
-const activeStates = new Set(["requested", "verifying", "backing_up", "preflight", "pulling", "restarting", "health_check"]);
+const activeStates = ACTIVE_UPGRADE_STATES;
 const stageLabel: Record<string, string> = {
   idle: "Ready",
   requested: "Request accepted",
@@ -17,6 +18,11 @@ const stageLabel: Record<string, string> = {
   healthy: "Upgrade completed and healthy",
   failed: "Upgrade stopped",
 };
+const stageMark: Record<string, string> = { done: "Done", current: "In progress", stopped: "Stopped here", waiting: "Waiting" };
+
+function readDismissed(key: string): boolean {
+  try { return window.localStorage.getItem(key) === "1"; } catch { return false; }
+}
 
 /** Deployment upgrade surface. Docker/root authority stays in the local runner. */
 
@@ -44,6 +50,30 @@ export function UpgradeCenter() {
   // epoch, an initial idle read can land after the accepted POST and hide the
   // durable "Request accepted" state until the next polling interval.
   const refreshEpoch = useRef(0);
+  // UPG-UX-1 D1/D8: what the host preflight would stop for, read before any password is asked.
+  const [readiness, setReadiness] = useState<HostUpgradeReadiness | null>(null);
+  const [readingReadiness, setReadingReadiness] = useState(false);
+  // UPG-UX-1 D4: the answer to "Check for updates".
+  const [check, setCheck] = useState<UpgradeCheckResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkUnavailable, setCheckUnavailable] = useState(false);
+  const [checkError, setCheckError] = useState("");
+  // UPG-UX-1 D6: a dismissed finished upgrade, remembered in this browser.
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
+
+  const loadReadiness = useCallback(async () => {
+    if (!cpAdmin) return;
+    setReadingReadiness(true);
+    try {
+      const { data } = await api.GET("/api/v1/admin/upgrade/readiness");
+      if (data) setReadiness(data);
+    } catch {
+      // Readiness is advice. Without it the card is what it was before.
+    } finally {
+      setReadingReadiness(false);
+    }
+  }, [cpAdmin]);
 
   const refresh = useCallback(async () => {
     if (!cpAdmin) return;
@@ -70,13 +100,77 @@ export function UpgradeCenter() {
     return () => window.clearInterval(timer);
   }, [cpAdmin, host?.state, refresh]);
 
-  if (!cpAdmin) return null;
   const upgrade = meta?.upgrade;
   const hasAvailableUpgrade = Boolean(upgrade?.available);
   const active = activeStates.has(host?.state ?? "");
   const statusMatchesAvailable = Boolean(host?.target_source_sha && host.target_source_sha === upgrade?.source_sha);
   const showProgress = Boolean(host && (active || host.state === "failed" || (host.state === "healthy" && statusMatchesAvailable)));
-  if (!hasAvailableUpgrade && !showProgress) return null;
+  const finished = Boolean(host && host.state === "healthy" && statusMatchesAvailable && !hasAvailableUpgrade);
+  const wantsReadiness = cpAdmin && !active && (hasAvailableUpgrade || host?.state === "failed" || finished);
+
+  useEffect(() => {
+    if (wantsReadiness) void loadReadiness();
+  }, [wantsReadiness, host?.state, loadReadiness]);
+
+  const checkForUpdates = async () => {
+    setChecking(true);
+    setCheckError("");
+    try {
+      const { data, error: checkFailure } = await api.POST("/api/v1/admin/upgrade/check", {});
+      if (apiErrorCode(checkFailure) === "update_check_disabled") { setCheckUnavailable(true); return; }
+      if (checkFailure || !data) { setCheckError(apiErrorMessage(checkFailure, "Could not check for updates.")); return; }
+      setCheck(data);
+      refreshEpoch.current += 1;
+      await refresh();
+    } catch {
+      setCheckError("Could not reach the API. Nothing was checked.");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  if (!cpAdmin) return null;
+  const blockers = (readiness?.findings ?? []).filter((finding) => finding.blocking);
+  const blocked = Boolean(readiness?.blocked && blockers.length > 0);
+  const otherAgents = otherAgentSummary(readiness?.findings ?? [], readiness?.control_plane_version);
+  const dismissKey = host ? dismissedUpgradeKey(host) : "";
+  const finishedDismissed = finished && (dismissed === dismissKey || readDismissed(dismissKey));
+
+  if ((!hasAvailableUpgrade && !showProgress) || finishedDismissed) {
+    // D4: nothing to upgrade. One line, and a way to read the catalog now.
+    if (!upgrade?.current_version || upgrade.verified === false) return null;
+    return (
+      <section className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-secondary" aria-label="Control plane version">
+        <span>Tunnex {upgrade.current_version} is installed.</span>
+        {!checkUnavailable && <button type="button" className="underline" disabled={checking} onClick={() => void checkForUpdates()}>{checking ? "Checking…" : "Check for updates"}</button>}
+        {check && <span role="status" data-testid="upgrade-check-result">{upgradeCheckSentence(check)}</span>}
+        {checkError && <span role="alert">{checkError}</span>}
+      </section>
+    );
+  }
+  if (finished && host) {
+    // D6: a finished upgrade is one neutral line that can be dismissed.
+    const dismiss = () => {
+      try { window.localStorage.setItem(dismissKey, "1"); } catch { /* remembered for this visit only */ }
+      setDismissed(dismissKey);
+    };
+    return (
+      <section className="rounded-xl border border-line p-3 text-sm" aria-label="Upgrade completed">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="text-ink-heading">Tunnex {host.target_version ?? upgrade?.current_version ?? ""} is installed.</span>
+          {(host.backup_dump || host.backup_manifest) && <button type="button" className="underline text-ink-secondary" aria-expanded={showDetails} onClick={() => setShowDetails((open) => !open)}>Details</button>}
+          <button type="button" className="underline text-ink-secondary" onClick={dismiss}>Dismiss</button>
+        </div>
+        {showDetails && (
+          <dl className="tnx-resource-facts">
+            {host.backup_dump && <div><dt className="font-semibold">Database backup taken before the upgrade</dt><dd>{host.backup_dump}</dd></div>}
+            {host.backup_manifest && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
+          </dl>
+        )}
+        {otherAgents && <p className="mt-2 text-ink-secondary" data-testid="upgrade-other-agents">{otherAgents} <a className="underline" href="/gateways">Open Gateways</a></p>}
+      </section>
+    );
+  }
   if (upgrade && (!upgrade.verified || upgrade.state === "failed")) {
     return (
       <section className="rounded-xl border border-red-400/30 bg-red-400/10 p-4" aria-label="Upgrade blocked">
@@ -167,18 +261,49 @@ export function UpgradeCenter() {
         {upgrade && <div><dt className="font-semibold">Installed version</dt><dd>{upgrade.current_version || "unknown"}</dd></div>}
         <div><dt className="font-semibold">Target version</dt><dd>{titleVersion}</dd></div>
         {host && showProgress && <div><dt className="font-semibold">Upgrade state</dt><dd>{stageLabel[host.state] ?? host.state}</dd></div>}
-        {host?.backup_dump && <div><dt className="font-semibold">Database backup</dt><dd>{host.backup_dump}</dd></div>}
+        {host?.backup_dump && <div><dt className="font-semibold">{host.state === "failed" ? "Backup taken before the stop (kept)" : "Database backup"}</dt><dd>{host.backup_dump}</dd></div>}
         {host?.backup_manifest && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
       </dl>
+      {host && showProgress && (
+        <ol className="mt-3 grid gap-1 text-sm" aria-label="Upgrade stages">
+          {upgradeStageProgress(host).map((stage) => (
+            <li key={stage.state} data-progress={stage.progress} className={stage.progress === "waiting" ? "text-ink-tertiary" : stage.progress === "stopped" ? "text-red-200" : "text-ink-secondary"}>
+              <span className="font-semibold">{stage.label}</span> · {stageMark[stage.progress]}
+            </li>
+          ))}
+        </ol>
+      )}
       {reconnecting && <p className="mt-2 text-xs text-amber-200">Control plane is restarting or temporarily unreachable. Reconnecting…</p>}
-      {host?.state === "failed" && (host.reason_code && localSharingReasons[host.reason_code] ? <p className="mt-2 text-sm text-red-200">{localSharingReasons[host.reason_code]}</p> : <p className="mt-2 text-sm text-red-200">Upgrade stopped before completion ({host.reason_code ?? "upgrade_failed"}). Review the local runner journal and retain the displayed backup.</p>)}
+      {host?.state === "failed" && (host.reason_code && localSharingReasons[host.reason_code]
+        ? <p className="mt-2 text-sm text-red-200">{localSharingReasons[host.reason_code]}</p>
+        : <div className="mt-2 text-sm" data-testid="upgrade-stop-reason">
+            <p className="text-red-200">{upgradeStopMessage(host.reason_code)}</p>
+            <p className="mt-1 text-xs text-ink-tertiary">The detail is on the server: <code>{UPGRADE_JOURNAL_COMMAND}</code></p>
+          </div>)}
+      {blocked && !active && (
+        <div className="mt-3 rounded-md border border-red-400/30 p-3 text-sm" role="group" aria-label="Fix these first">
+          <p className="font-semibold text-ink-heading">Fix these first</p>
+          <p className="mt-1 text-ink-secondary">The upgrade stops at preflight while {blockers.length === 1 ? "this gateway is" : "these gateways are"} in this state. Nothing is changed when it stops.</p>
+          <ul className="mt-2 grid gap-1">
+            {blockers.map((finding) => (
+              <li key={`${finding.gateway_id}-${finding.kind}`}>{upgradeFindingSentence(finding, readiness?.oldest_supported_policy_version ?? 0)}{finding.org_name ? <span className="text-ink-tertiary"> · {finding.org_name}</span> : null}</li>
+            ))}
+          </ul>
+          {Boolean(readiness?.more_findings) && <p className="mt-1 text-ink-tertiary">And {readiness?.more_findings} more.</p>}
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <a className="underline" href="/gateways">Open Gateways</a>
+            <button type="button" className="rounded-md border border-line px-3 py-2 text-sm" disabled={readingReadiness} onClick={() => void loadReadiness()}>{readingReadiness ? "Checking…" : "Check again"}</button>
+          </div>
+        </div>
+      )}
+      {otherAgents && !active && <p className="mt-2 text-sm text-ink-secondary" data-testid="upgrade-other-agents">{otherAgents} <a className="underline" href="/gateways">Open Gateways</a></p>}
       {error && <p className="mt-2 text-sm text-red-200" role="alert">{error}</p>}
       {upgrade?.release_notes_url && (
-        <a className="mt-2 inline-block text-sm underline" href={upgrade.release_notes_url} target="_blank" rel="noreferrer">Read release notes</a>
+        <p className="mt-3"><a className="text-sm underline" href={upgrade.release_notes_url} target="_blank" rel="noreferrer">Read release notes</a></p>
       )}
 
       {direct && hasAvailableUpgrade && !active && !(host?.state === "healthy" && statusMatchesAvailable) && noReauthNote("Upgrading from the dashboard")}
-      {direct && hasAvailableUpgrade && !active && !(host?.state === "healthy" && statusMatchesAvailable) && reauth?.available !== false && (
+      {direct && hasAvailableUpgrade && !active && !blocked && !(host?.state === "healthy" && statusMatchesAvailable) && reauth?.available !== false && (
         confirming ? (
           <div className="mt-3 rounded-md border border-amber-300/30 p-3">
             <form aria-label="Confirm upgrade" onSubmit={event => { event.preventDefault(); void requestUpgrade(); }}>
@@ -193,7 +318,7 @@ export function UpgradeCenter() {
       )}
 
       {rerunAvailable && noReauthNote("Running the upgrade again")}
-      {rerunAvailable && reauth?.available !== false && (
+      {rerunAvailable && !blocked && reauth?.available !== false && (
         confirmingRerun ? (
           <div className="mt-3 rounded-md border border-amber-300/30 p-3">
             <form aria-label="Confirm running the upgrade again" onSubmit={event => { event.preventDefault(); void requestUpgrade(true); }}>
