@@ -6401,7 +6401,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/EmailRequest" }
+            schema: { $ref: "#/components/schemas/InviteResendRequest" }
       responses:
         "202":
           description: Invitation re-sent.
@@ -17156,6 +17156,16 @@ components:
       properties:
         email: { type: string, format: email, maxLength: 320 }
         role: { type: string, enum: [owner, admin, member, ai-admin, ai-view, auditor, agents-admin, network-admin, helpdesk], x-enum-varnames: [Owner, Admin, Member, AiAdmin, AiView, Auditor, AgentsAdmin, NetworkAdmin, Helpdesk] }
+        # RBAC-2 D2: inviting an admin-grade role needs the same step-up as a role change.
+        current_password: { type: string, maxLength: 1024, description: "The caller's current password. Required when the invited role is admin-grade (owner, admin, network-admin, agents-admin, auditor, ai-admin) and the caller's account has a password; an account with confirmed MFA must also have verified MFA in this session within the last five minutes." }
+
+    InviteResendRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+        current_password: { type: string, maxLength: 1024, description: "The caller's current password. Required when the pending invitation carries an admin-grade role (RBAC-2 D2)." }
 
     Member:
       type: object

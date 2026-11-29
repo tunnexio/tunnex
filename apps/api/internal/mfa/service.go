@@ -110,8 +110,9 @@ type AdminResetOptions struct {
 //
 // ⛔ RBAC-0 D2: the factor is account-wide, so the authority to clear it must be bounded. The target must
 // be an ACTIVE member of the actor's org (a 404 otherwise — no cross-org reach, no existence oracle); an
-// actor cannot reset their own factor here; only an owner may reset an owner; and a deployment
-// administrator's factor only by another deployment administrator.
+// actor cannot reset their own factor here; only an owner may reset an owner; a deployment
+// administrator's factor only by another deployment administrator; and (RBAC-2 D1) a person who holds an
+// admin-grade role in another organization only by a deployment administrator.
 func (s *Service) AdminReset(ctx context.Context, orgID, actorAdmin, targetUser uuid.UUID, opts AdminResetOptions) error {
 	if err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		target, e := q.GetMembership(ctx, sqlc.GetMembershipParams{OrgID: orgID, UserID: targetUser})
@@ -136,6 +137,20 @@ func (s *Service) AdminReset(ctx context.Context, orgID, actorAdmin, targetUser 
 		}
 		if u.CpAdmin && !opts.ActorCPAdmin {
 			return apierr.New(403, "forbidden", "This person is a deployment administrator. Only another deployment administrator can reset their two-factor authentication.")
+		}
+		// RBAC-2 D1: the factor is account-wide. Someone who administers ANOTHER organization is out of
+		// reach of this organization's admins and Helpdesk; only a deployment administrator, the one role
+		// with authority across organizations, may clear their factor. The other organization is not named.
+		if !opts.ActorCPAdmin {
+			memberships, e := q.ListMembershipsByUser(ctx, targetUser)
+			if e != nil {
+				return e
+			}
+			for _, m := range memberships {
+				if m.OrgID != orgID && rbac.IsAdminGrade(rbac.MembershipRoles(m.Role, m.Roles)) {
+					return apierr.New(403, "forbidden", "This person administers another organization. Only a deployment administrator can reset their two-factor authentication.")
+				}
+			}
 		}
 		if opts.StepUp != nil {
 			if e := opts.StepUp(ctx); e != nil {

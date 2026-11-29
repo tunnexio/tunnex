@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, apiErrorCode, apiErrorMessage, loadOne, type Device, type Member, type Role } from "../lib/api";
 import { useOrg } from "../lib/useOrg";
 import { useAuth } from "../lib/auth";
-import { can, canManageMembership, HUMAN_ROLES, ROLE_DESCRIPTIONS, roleLabel, roleListLabel } from "../lib/rbac";
+import { can, canManageMembership, HUMAN_ROLES, isAdminGrade, ROLE_DESCRIPTIONS, roleLabel, roleListLabel } from "../lib/rbac";
 import { accountActionBlocked, activeOwnerCount, deviceCountFor, deviceCountLabel, deactivationImpactCopy, rosterShape } from "../lib/usersview";
 import { canResend, canRevoke, invitationState, inviteErrorCopy, inviteGate, inviterLabel, orderInvitations, outstandingCount, REVOKED_CAUSE_NOTE, stateLabel, type Invitation } from "../lib/invitationview";
 import { Button, ErrorText, Field, Input, Loading, Modal, RefreshButton, Select } from "../components/ui";
@@ -208,16 +208,25 @@ function UsersWorkspace({ view }: { view: View }) {
     const { kind, row } = inviteConfirmation;
     const current = invites?.find(inv => inv.id === row.id);
     if (!current || current.email !== row.email || current.role !== row.role || !(kind === "resend" ? canResend(invitationState(current, new Date())) && canManageMembership(myRole, "member", current.role) : canRevoke(invitationState(current, new Date())))) { setInviteConfirmation(null); setError("The invitation changed. Refresh before continuing."); return; }
-    locked.current = true; setBusy(true); setInviteError(""); setNotice("");
+    locked.current = true; setBusy(true); setInviteError(""); setNotice(""); setStepUpError(""); setStepUpMfa(null);
     try {
-      const result = await api.POST(kind === "resend" ? "/api/v1/organizations/{orgId}/invitations/resend" : "/api/v1/organizations/{orgId}/invitations/revoke", { params: { path: { orgId: org.id } }, body: { email: current.email } });
+      const result = await api.POST(kind === "resend" ? "/api/v1/organizations/{orgId}/invitations/resend" : "/api/v1/organizations/{orgId}/invitations/revoke", { params: { path: { orgId: org.id } }, body: { email: current.email, ...(kind === "resend" && isAdminGrade([current.role]) ? stepUpBody(stepUpNeeds, stepUpPassword) : {}) } });
       if (!alive.current) return;
+      // RBAC-2 D2: re-sending an admin-grade invitation is confirmed like a role change; the dialog stays open.
+      if (result.error && isStepUpCode(apiErrorCode(result.error))) {
+        if (apiErrorCode(result.error) === STEP_UP_MFA) setStepUpMfa({ action: "Resend the invitation", retry: () => { setStepUpMfa(null); void decideInvitationRef.current(); } });
+        else setStepUpError(apiErrorMessage(result.error, "Confirm it is you to continue."));
+        locked.current = false; setBusy(false);
+        return;
+      }
       if (result.error) setError(inviteErrorCopy(apiErrorCode(result.error))); else setNotice(kind === "resend" ? "Invitation renewed." : "Invitation revoked.");
     } catch { if (alive.current) setError("Could not confirm the result. Refresh before trying again."); }
     if (!alive.current) return;
-    setInviteConfirmation(null); await loadInvites();
+    setInviteConfirmation(null); setStepUpPassword(""); await loadInvites();
     if (alive.current) { locked.current = false; setBusy(false); }
   }
+  const decideInvitationRef = useRef(decideInvitation);
+  decideInvitationRef.current = decideInvitation;
   // RBAC-0: actions stay visible with the reason they are unavailable (e.g. an admin looking at an owner),
   // rather than disappearing without explanation. Your own row has no account actions.
   // RBAC-1: each action is offered only to a person who holds its permission (Helpdesk resets 2FA and cannot
@@ -254,7 +263,7 @@ function UsersWorkspace({ view }: { view: View }) {
       {inviteGate(myRole).kind !== "ready" && <p role="status" className="user-role-note">Only owners and admins can invite people or change invitations.</p>}
       {invitesLoading ? <Loading label="Loading invitations…" /> : inviteError ? <LoadRetry error={inviteError} onRetry={() => void loadInvites()} /> : invites && <InvitationsInventory rows={invites} busy={blocked} emailVerified={emailVerified && inviteGate(myRole).kind === "ready"} actorRole={myRole} onAction={(kind, row) => { if (!blocked && !locked.current) setInviteConfirmation({ kind, row }); }} onInvite={emailVerified && inviteGate(myRole).kind === "ready" ? () => setInviteOpen(true) : undefined} />}
     </>)}
-    {inviteOpen && org && membersState === "ready" && emailVerified && can(myRole, "member:invite") && <InviteForm key={`${org.id}:${myRole}:${emailVerified}`} orgId={org.id} actorRole={myRole} onInvited={() => void loadInvites()} onDismiss={() => setInviteOpen(false)} />}
+    {inviteOpen && org && membersState === "ready" && emailVerified && can(myRole, "member:invite") && <InviteForm key={`${org.id}:${myRole}:${emailVerified}`} orgId={org.id} actorRole={myRole} stepUpNeeds={stepUpNeeds} onInvited={() => void loadInvites()} onDismiss={() => setInviteOpen(false)} />}
     {confirmation && <Modal title={confirmation.kind === "reset" ? "Reset two-factor authentication" : `${confirmation.kind === "deactivate" ? "Deactivate" : "Reactivate"} ${confirmation.targets.length === 1 ? "account" : "accounts"}?`} danger={confirmation.kind !== "reactivate"} placement="right" size="enrollment" onDismiss={() => { if (!busy) setConfirmation(null); }} actions={<><Button variant="ghost" disabled={busy} onClick={() => setConfirmation(null)}>Cancel</Button><Button variant={confirmation.kind === "reactivate" ? "primary" : "danger"} disabled={busy || !ready.current} onClick={() => void decide()} title={confirmation.kind !== "reactivate" && stepUpNeeds?.password && !stepUpPassword ? "Enter your current password to continue." : undefined}>{busy ? "Updating…" : confirmation.kind === "reset" ? "Reset 2FA" : confirmation.kind === "deactivate" ? "Deactivate" : "Reactivate"}</Button></>}><div className="user-account-confirm">
       <p>{confirmation.kind === "reset" ? "Clear this person's 2FA and recovery codes. They must enroll again if your organization requires MFA. Email notification is best effort." : confirmation.kind === "deactivate" ? "Prevent these accounts from signing in and using organization resources." : "Restore sign-in for these accounts. Existing organization roles remain."}</p>
       <ul>{confirmation.targets.map(m => <li key={m.user_id}><strong>{m.name || m.email}</strong>{m.name && <span>{m.email}</span>}<span>{memberState(m)} · {roleListLabel(memberRoles(m))}</span></li>)}</ul>
@@ -265,7 +274,7 @@ function UsersWorkspace({ view }: { view: View }) {
       <ErrorText>{stepUpError}</ErrorText>
       {stepUpMfa && <InlineTerminalMfa action={stepUpMfa.action} freshnessSeconds={300} onVerified={stepUpMfa.retry} onCancel={() => setStepUpMfa(null)} />}
     </div></Modal>}
-    {inviteConfirmation && <Modal title={inviteConfirmation.kind === "resend" ? "Renew invitation?" : "Revoke invitation?"} danger={inviteConfirmation.kind === "revoke"} placement="right" size="enrollment" onDismiss={() => { if (!busy) setInviteConfirmation(null); }} actions={<><Button variant="ghost" disabled={busy} onClick={() => setInviteConfirmation(null)}>Cancel</Button><Button variant={inviteConfirmation.kind === "revoke" ? "danger" : "primary"} disabled={busy} onClick={() => void decideInvitation()}>{busy ? "Updating…" : inviteConfirmation.kind === "resend" ? "Resend invitation" : "Revoke invitation"}</Button></>}><div className="user-account-confirm"><strong>{inviteConfirmation.row.email}</strong><UserFacts rows={[["Starting role", inviteConfirmation.row.role], ["Current state", stateLabel(invitationState(inviteConfirmation.row, new Date()))]]} /><p>{inviteConfirmation.kind === "resend" ? "Create a new invitation token and invalidate the previous link. Delivery follows this installation's email configuration." : "Invalidate the pending invitation link. An accepted membership is unaffected."}</p></div></Modal>}
+    {inviteConfirmation && <Modal title={inviteConfirmation.kind === "resend" ? "Renew invitation?" : "Revoke invitation?"} danger={inviteConfirmation.kind === "revoke"} placement="right" size="enrollment" onDismiss={() => { if (!busy) setInviteConfirmation(null); }} actions={<><Button variant="ghost" disabled={busy} onClick={() => setInviteConfirmation(null)}>Cancel</Button><Button variant={inviteConfirmation.kind === "revoke" ? "danger" : "primary"} disabled={busy} onClick={() => void decideInvitation()}>{busy ? "Updating…" : inviteConfirmation.kind === "resend" ? "Resend invitation" : "Revoke invitation"}</Button></>}><div className="user-account-confirm"><strong>{inviteConfirmation.row.email}</strong><UserFacts rows={[["Starting role", inviteConfirmation.row.role], ["Current state", stateLabel(invitationState(inviteConfirmation.row, new Date()))]]} /><p>{inviteConfirmation.kind === "resend" ? "Create a new invitation token and invalidate the previous link. Delivery follows this installation's email configuration." : "Invalidate the pending invitation link. An accepted membership is unaffected."}</p>{inviteConfirmation.kind === "resend" && isAdminGrade([inviteConfirmation.row.role]) && <><StepUpPassword needs={stepUpNeeds} value={stepUpPassword} onChange={setStepUpPassword} disabled={busy} action="re-send an invitation with an administrator role" /><ErrorText>{stepUpError}</ErrorText>{stepUpMfa && <InlineTerminalMfa action={stepUpMfa.action} freshnessSeconds={300} onVerified={stepUpMfa.retry} onCancel={() => setStepUpMfa(null)} />}</>}</div></Modal>}
   </div>;
 }
 
@@ -300,20 +309,26 @@ function InvitationsInventory({ rows, busy, emailVerified, actorRole, onAction, 
 }
 
 // The API is enumeration-resistant: invite creation is never a claim that the address was a new account.
-function InviteForm({ orgId, actorRole, onInvited, onDismiss }: { orgId: string; actorRole: Role | undefined; onInvited: () => void; onDismiss: () => void }) {
+// RBAC-2 D2: an admin-grade invitation asks for the same step-up as a role change.
+function InviteForm({ orgId, actorRole, stepUpNeeds, onInvited, onDismiss }: { orgId: string; actorRole: Role | undefined; stepUpNeeds: StepUpNeeds | undefined; onInvited: () => void; onDismiss: () => void }) {
+  const [password, setPassword] = useState(""), [mfa, setMfa] = useState(false);
   const [email, setEmail] = useState(""), [role, setRole] = useState<Role>("member"), [busy, setBusy] = useState(false), [inviteLink, setInviteLink] = useState<string | null>(null), [err, setErr] = useState("");
   const [mailOn, setMailOn] = useState<boolean | null>(null), [delivered, setDelivered] = useState<boolean | null>(null), [emailedTo, setEmailedTo] = useState<string | null>(null);
   const alive = useRef(true), locked = useRef(false);
   useEffect(() => { alive.current = true; void api.GET("/api/v1/meta").then(({ data }) => { if (alive.current && typeof data?.smtp_configured === "boolean") setMailOn(data.smtp_configured); }).catch(() => {}); return () => { alive.current = false; }; }, []);
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  const stepUp = isAdminGrade([role]);
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
     if (locked.current || !canManageMembership(actorRole, "member", role) || !email.trim()) return;
-    locked.current = true; setBusy(true); setErr("");
+    locked.current = true; setBusy(true); setErr(""); setMfa(false);
     try {
-      const result = await api.POST("/api/v1/organizations/{orgId}/invitations", { params: { path: { orgId } }, body: { email, role } });
+      const result = await api.POST("/api/v1/organizations/{orgId}/invitations", { params: { path: { orgId } }, body: { email, role, ...(stepUp ? stepUpBody(stepUpNeeds, password) : {}) } });
       if (!alive.current) return;
+      // A stale two-factor check is confirmed inline and the invitation retried.
+      if (result.error && apiErrorCode(result.error) === STEP_UP_MFA) { setMfa(true); return; }
       if (result.error || !result.data) { setErr(result.error ? apiErrorMessage(result.error, "Could not create the invitation.") : "Could not confirm the invitation. Refresh the invitation list before trying again."); return; }
       // RBAC-0 D1: the link comes back only when the email did NOT leave; a delivered invitation is in the inbox.
+      setPassword("");
       if (result.data.delivered === true && !result.data.invite_token) { setEmailedTo(email.trim()); setEmail(""); onInvited(); return; }
       if (typeof result.data.invite_token !== "string" || !result.data.invite_token) { setErr("Could not confirm the invitation link. Refresh the invitation list before trying again."); return; }
       setDelivered(typeof result.data.delivered === "boolean" ? result.data.delivered : null);
@@ -323,5 +338,5 @@ function InviteForm({ orgId, actorRole, onInvited, onDismiss }: { orgId: string;
   }
   if (emailedTo) return <Modal title="Invitation emailed" placement="right" size="enrollment" onDismiss={onDismiss} actions={<Button onClick={onDismiss}>Done</Button>}><div className="user-invite-editor"><p role="status">An invitation was emailed to <strong>{emailedTo}</strong>. The link is only in their inbox; it expires in 7 days.</p><p className="user-stage-meta">If it doesn't arrive, revoke the invitation and invite them again.</p></div></Modal>;
   if (inviteLink) return <OneTimeSecretModal title="Invitation link" caption={delivered === false ? "Email was not delivered. Copy this one-time link and share it securely." : delivered === true ? "An email was sent. You can also copy this one-time link and share it securely." : mailOn === false ? "Email delivery is not configured. Copy this one-time link and share it securely." : "Copy this one-time link and share it securely. Email delivery could not be confirmed."} secret={inviteLink} copyLabel="Copy link" onDismiss={() => { setInviteLink(null); onDismiss(); }} />;
-  return <Modal title="Invite user" placement="right" size="enrollment" onDismiss={() => { if (!busy) onDismiss(); }} actions={<><Button variant="ghost" disabled={busy} onClick={onDismiss}>Cancel</Button><Button type="submit" form="invite-user-form" disabled={busy}>{busy ? "Creating…" : "Create invite"}</Button></>}><div className="user-invite-editor"><form id="invite-user-form" onSubmit={submit}><fieldset disabled={busy}><Field label="Email address"><Input type="email" value={email} onChange={event => setEmail(event.target.value)} required autoFocus placeholder="name@company.com" /></Field><Field label="Role"><Select aria-label="Role" value={role} onChange={event => setRole(event.target.value as Role)}>{HUMAN_ROLES.filter(value => canManageMembership(actorRole, "member", value)).map(value => <option key={value} value={value}>{roleLabel(value)}</option>)}</Select></Field><p className="user-stage-meta">{roleHelp[role]}</p></fieldset></form>{mailOn === false && <p className="user-invite-warning">Email delivery is off. Copy the one-time link after creating the invitation.</p>}<ErrorText>{err}</ErrorText></div></Modal>;
+  return <Modal title="Invite user" placement="right" size="enrollment" onDismiss={() => { if (!busy) onDismiss(); }} actions={<><Button variant="ghost" disabled={busy} onClick={onDismiss}>Cancel</Button><Button type="submit" form="invite-user-form" disabled={busy}>{busy ? "Creating…" : "Create invite"}</Button></>}><div className="user-invite-editor"><form id="invite-user-form" onSubmit={submit}><fieldset disabled={busy}><Field label="Email address"><Input type="email" value={email} onChange={event => setEmail(event.target.value)} required autoFocus placeholder="name@company.com" /></Field><Field label="Role"><Select aria-label="Role" value={role} onChange={event => setRole(event.target.value as Role)}>{HUMAN_ROLES.filter(value => canManageMembership(actorRole, "member", value)).map(value => <option key={value} value={value}>{roleLabel(value)}</option>)}</Select></Field><p className="user-stage-meta">{roleHelp[role]}</p>{stepUp && <StepUpPassword needs={stepUpNeeds} value={password} onChange={setPassword} disabled={busy} action="invite someone with an administrator role" />}</fieldset></form>{mfa && <InlineTerminalMfa action="Invite an administrator" freshnessSeconds={300} onVerified={() => { setMfa(false); void submit(); }} onCancel={() => setMfa(false)} />}{mailOn === false && <p className="user-invite-warning">Email delivery is off. Copy the one-time link after creating the invitation.</p>}<ErrorText>{err}</ErrorText></div></Modal>;
 }

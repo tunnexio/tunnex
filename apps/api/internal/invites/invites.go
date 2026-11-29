@@ -93,7 +93,27 @@ func (s *Service) withTx(ctx context.Context, fn func(*sqlc.Queries) error) erro
 // Create mints an invitation and returns the RAW accept token. The caller surfaces
 // it to the inviting admin (the dashboard builds a copyable accept link — the
 // primary delivery for SMTP-less self-hosts); the email is best-effort on top.
-func (s *Service) Create(ctx context.Context, actor, orgID uuid.UUID, email, role string) (string, error) {
+// StepUp confirms that the administrator is present (RBAC-2 D2). Create and Resend run it after their
+// relational checks, and only when the invited role is admin-grade: an invitation is a way to make an
+// administrator, so it carries the same step-up as changing someone's roles.
+type StepUp func(context.Context) error
+
+func adminGradeStepUp(ctx context.Context, role string, stepUp []StepUp) error {
+	if !rbac.IsAdminGrade([]string{role}) {
+		return nil
+	}
+	for _, check := range stepUp {
+		if check == nil {
+			continue
+		}
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) Create(ctx context.Context, actor, orgID uuid.UUID, email, role string, stepUp ...StepUp) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if _, err := rbac.NormalizeHumanRoles([]string{role}); err != nil {
 		return "", apierr.BadRequest("invalid_role", "unknown role: "+role)
@@ -107,6 +127,9 @@ func (s *Service) Create(ctx context.Context, actor, orgID uuid.UUID, email, rol
 			return e
 		}
 		if e := refuseExistingMember(ctx, q, orgID, email); e != nil {
+			return e
+		}
+		if e := adminGradeStepUp(ctx, role, stepUp); e != nil {
 			return e
 		}
 		if _, e := q.CreateInvitation(ctx, sqlc.CreateInvitationParams{
@@ -255,7 +278,7 @@ func (s *Service) List(ctx context.Context, orgID uuid.UUID) ([]sqlc.ListInvitat
 	return s.q.ListInvitations(ctx, orgID)
 }
 
-func (s *Service) Resend(ctx context.Context, actor, orgID uuid.UUID, email string) error {
+func (s *Service) Resend(ctx context.Context, actor, orgID uuid.UUID, email string, stepUp ...StepUp) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	raw, hash, err := newToken()
 	if err != nil {
@@ -273,6 +296,9 @@ func (s *Service) Resend(ctx context.Context, actor, orgID uuid.UUID, email stri
 			return e
 		}
 		if e := refuseExistingMember(ctx, q, orgID, email); e != nil {
+			return e
+		}
+		if e := adminGradeStepUp(ctx, pending.Role, stepUp); e != nil {
 			return e
 		}
 		if _, e := q.RevokeInvitationByOrgEmail(ctx, sqlc.RevokeInvitationByOrgEmailParams{OrgID: orgID, Email: email}); e != nil {

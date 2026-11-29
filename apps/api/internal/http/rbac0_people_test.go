@@ -60,6 +60,8 @@ type rbac0Fixture struct {
 	// ownerA is the SOLE owner of A; adminA is an admin of A; memberA a plain member of A; outsider is
 	// a member of B only; multi is a member of A and the owner of B.
 	ownerA, adminA, memberA, outsider, multi sqlc.User
+	// plainA is a second plain member of A only (RBAC-2).
+	plainA sqlc.User
 }
 
 func newRBAC0Fixture(t *testing.T, mailFails bool) *rbac0Fixture {
@@ -100,6 +102,7 @@ func newRBAC0Fixture(t *testing.T, mailFails bool) *rbac0Fixture {
 	f.memberA = mk("member-a", map[uuid.UUID]string{f.orgA: "member"})
 	f.outsider = mk("outsider", map[uuid.UUID]string{f.orgB: "member"})
 	f.multi = mk("multi", map[uuid.UUID]string{f.orgA: "member", f.orgB: "owner"})
+	f.plainA = mk("plain-a", map[uuid.UUID]string{f.orgA: "member"})
 
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
@@ -136,6 +139,7 @@ func (f *rbac0Fixture) as(t *testing.T, u sqlc.User) context.Context {
 		t.Fatal(err)
 	}
 	p.Email = u.Email
+	p.CPAdmin = u.CpAdmin
 	p.Roles = map[uuid.UUID]string{}
 	p.RoleSets = map[uuid.UUID][]string{}
 	for _, m := range ms {
@@ -462,7 +466,7 @@ func TestRBAC0MFAResetProtectsCPAdminAndSelf(t *testing.T) {
 		t.Fatalf("self reset: %v", err)
 	}
 	pw := rbac0Password
-	if _, err := f.server.AdminResetMfa(f.as(t, f.adminA), api.AdminResetMfaRequestObject{OrgId: f.orgA, UserId: f.multi.ID,
+	if _, err := f.server.AdminResetMfa(f.as(t, f.adminA), api.AdminResetMfaRequestObject{OrgId: f.orgA, UserId: f.plainA.ID,
 		Body: &api.AdminResetMfaJSONRequestBody{CurrentPassword: &pw}}); err != nil {
 		t.Fatalf("admin resetting a member with step-up: %v", err)
 	}
