@@ -19,7 +19,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const validRole = (value: unknown): value is Role => typeof value === "string" && HUMAN_ROLES.includes(value as Role);
 function validOccurrence(value: unknown, expectedState: AlertOccurrenceState): value is AlertOccurrence {
   return isRecord(value) && typeof value.id === "string" && value.id.length > 0 && typeof value.subject === "string"
-    && typeof value.resource_type === "string" && ["agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service", "ipsec_connection"].includes(value.resource_type)
+    && typeof value.resource_type === "string" && ["agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service", "ipsec_connection", "ai_workload", "user_group", "agent_group"].includes(value.resource_type)
     && typeof value.resource_id === "string" && value.resource_id.length > 0 && typeof value.resource_name === "string" && isAlertEventKey(value.event_key)
     && typeof value.severity === "string" && ["critical", "warning", "info"].includes(value.severity) && value.state === expectedState
     && typeof value.occurrence_count === "number" && Number.isSafeInteger(value.occurrence_count) && value.occurrence_count >= 0
@@ -30,6 +30,8 @@ function validOccurrence(value: unknown, expectedState: AlertOccurrenceState): v
 function productLabel(row: AlertOccurrence): string {
   if (row.resource_type === "kubernetes_cluster" || row.resource_type === "kubernetes_service") return "Kubernetes";
   if (row.resource_type === "ipsec_connection") return "Site-to-site";
+  // OBS-ALERT-1 D2: AI Gateway signals name the user group, workload or agent group they are about.
+  if (row.resource_type === "ai_workload" || row.resource_type === "user_group" || row.resource_type === "agent_group") return "AI Gateway";
   return row.resource_type.charAt(0).toUpperCase() + row.resource_type.slice(1);
 }
 
@@ -42,6 +44,9 @@ function resourceHref(row: AlertOccurrence): string | null {
     case "agent": return `/agents/${encodeURIComponent(row.resource_id)}`;
     case "kubernetes_cluster":
     case "kubernetes_service": return "/kubernetes";
+    case "ai_workload":
+    case "user_group":
+    case "agent_group": return "/ai-gateway";
     default: return null;
   }
 }
@@ -68,10 +73,14 @@ function AlertsWorkspace() {
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [rows, setRows] = useState<AlertOccurrence[] | null>(null), [loadedView, setLoadedView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // OBS-ALERT-1 D7: whether alerts are being sent anywhere. null while unknown or unreadable: the page
+  // then says nothing rather than guess.
+  const [delivery, setDelivery] = useState<"off" | "no-destination" | "on" | null>(null);
+  const deliveryRequest = useRef(0);
   const [myRole, setMyRole] = useState<Role[] | undefined>(), [roleLoading, setRoleLoading] = useState(true), [roleError, setRoleError] = useState("");
   const alive = useRef(true), occurrenceRequest = useRef(0), roleRequest = useRef(0), currentView = useRef(view);
   currentView.current = view;
-  useEffect(() => { alive.current = true; return () => { alive.current = false; occurrenceRequest.current++; roleRequest.current++; }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; occurrenceRequest.current++; roleRequest.current++; deliveryRequest.current++; }; }, []);
 
   const loadRole = useCallback(async () => {
     if (!org || !actorId) return;
@@ -96,11 +105,25 @@ function AlertsWorkspace() {
     if (!result.ok || !Array.isArray(result.data) || !result.data.every(row => validOccurrence(row, requestedState)) || new Set(result.data.map(row => row.id)).size !== result.data.length) { setError(result.ok ? "The alert response could not be read." : result.error); return; }
     setRows(result.data); setLoadedView(requestedView);
   }, [org?.id, view]);
+  const loadDelivery = useCallback(async () => {
+    if (!org) return;
+    const request = ++deliveryRequest.current;
+    setDelivery(null);
+    const setting = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/alerting-settings", { params: { path: { orgId: org.id } } }));
+    if (!alive.current || request !== deliveryRequest.current || !setting.ok || !isRecord(setting.data) || typeof setting.data.enabled !== "boolean") return;
+    if (!setting.data.enabled) { setDelivery("off"); return; }
+    const destinations = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/alert-destinations", { params: { path: { orgId: org.id } } }));
+    if (!alive.current || request !== deliveryRequest.current || !destinations.ok || !Array.isArray(destinations.data)) return;
+    setDelivery(destinations.data.some(destination => isRecord(destination) && destination.archived === false) ? "on" : "no-destination");
+  }, [org?.id]);
   useEffect(() => { if (!orgLoading) void loadRole(); }, [orgLoading, loadRole]);
   useEffect(() => { if (!orgLoading) void load(); }, [orgLoading, load]);
   // RBAC-1: the auditor reads routing policies (alerting:view); changing them stays alerting:manage.
   const canManage = !roleLoading && (can(myRole, "alerting:manage") || can(myRole, "alerting:view"));
   const editsAlerts = can(myRole, "alerting:manage");
+  // The delivery state is management data: it is read only once the roster has established that this
+  // person may see alert routing, never while that is unknown.
+  useEffect(() => { if (!orgLoading && canManage && view === "active") void loadDelivery(); else setDelivery(null); }, [orgLoading, canManage, view, loadDelivery]);
   useEffect(() => { if (!roleLoading && !canManage && view === "management") setView("active"); }, [roleLoading, canManage, view]);
   const currentRows = loadedView === view ? rows : null;
   const filtered = useMemo(() => {
@@ -129,8 +152,9 @@ function AlertsWorkspace() {
   if (orgFailed || !org) return <ErrorText>Could not load the organization for alerts.</ErrorText>;
   return <div className="network-management alerts-workspace">
     {view === "management" && canManage ? <AlertManagement orgId={org.id} canEdit={emailVerified && editsAlerts} readOnlyReason={editsAlerts ? undefined : "Only owners and admins can change alert routing."} canAllowPrivate={can(myRole, "alerting:private_destination")} renderNavigation={navigation} onRefreshAuthority={loadRole} /> : <>
-      {navigation(<RefreshButton label="Refresh" disabled={currentRows === null && !error} onClick={() => { void load(); void loadRole(); }} />)}
+      {navigation(<RefreshButton label="Refresh" disabled={currentRows === null && !error} onClick={() => { void load(); void loadRole(); if (view === "active" && canManage) void loadDelivery(); }} />)}
       {view === "management" ? <Loading label="Checking alert permissions…" /> : error ? <section className="alerts-read-state" role="alert"><h2>Could not load alerts.</h2>{error !== "Could not load alerts." && <p>{error}</p>}<Button variant="ghost" onClick={() => void load()}>Retry</Button></section> : currentRows === null ? <Loading label={`Loading ${view} alerts…`} /> : <section className="alerts-inventory" aria-label={view === "active" ? "Active alert inventory" : "Resolved alert inventory"}>
+        {view === "active" && (delivery === "off" || delivery === "no-destination") && <p className="alerts-delivery-notice" data-testid="alerts-delivery-notice">{delivery === "off" ? "Automatic delivery is off." : "No destination is set up."} Alerts are listed here and are not sent anywhere.{canManage && <> <button type="button" onClick={() => changeView("management")}>{editsAlerts ? "Set up delivery in Management" : "See Management"}</button></>}</p>}
         <div className="alerts-inventory-toolbar"><Input type="search" aria-label="Search alerts" placeholder="Search alerts…" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} /><div className="alerts-filters" aria-label="Filter severity">{["all", "critical", "warning", "info"].map(value => <button type="button" key={value} aria-pressed={severity === value} onClick={() => { setSeverity(value); setPage(1); }}>{value === "all" ? "All severities" : value}</button>)}</div><span className="alerts-result-count">{filtered.length} {view === "active" ? "active" : "resolved"}</span></div>
         {shown.length > 0 ? <div className="alerts-table-scroll"><table className="alerts-native-table alerts-occurrence-table"><caption className="sr-only">{view === "active" ? "Active alerts" : "Resolved alert history"}</caption><thead><tr><th>Severity</th><th>Condition</th><th>Resource</th><th>{view === "active" ? "Last observed" : "Resolved"}</th></tr></thead><tbody>{shown.map(row => {
           const href = resourceHref(row), label = row.resource_name || row.resource_id;

@@ -17,7 +17,9 @@ const labels: Record<AlertEventKey, string> = {
 const groups: Array<{ label: string; keys: AlertEventKey[] }> = [
   { label: "Gateways", keys: ["gateway.offline", "gateway.policy_degraded"] },
   { label: "Site-to-site", keys: ["site.link_down", "ipsec.tunnel_down", "ipsec.connection_down", "ipsec.status_unavailable"] },
-  { label: "Devices", keys: ["device.offline", "device.posture_blocked"] },
+  // OBS-ALERT-1 D3: "Device offline" is not offered. Nothing publishes it: a laptop that sleeps is offline.
+  // Its label stays for a stored rule that names it.
+  { label: "Devices", keys: ["device.posture_blocked"] },
   { label: "Kubernetes", keys: ["kubernetes.connector_degraded", "kubernetes.inventory_stale", "kubernetes.service_unavailable"] },
   { label: "AI agents", keys: ["agent.offline", "agent.denial_spike", "agent.access_expiring", "agent.rotation_failed", "agent.configuration_drift", "agent.mcp_approval_pending"] },
   { label: "AI workloads", keys: ["ai_workload.static_key_expiring"] },

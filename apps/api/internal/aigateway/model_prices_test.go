@@ -93,6 +93,14 @@ func (e *priceEngine) tunnexOverrides() []EnginePriceOverride {
 type recordingPublisher struct {
 	mu     sync.Mutex
 	events []alerts.Event
+	closed []string
+}
+
+func (p *recordingPublisher) CloseOccurrence(_ context.Context, _ uuid.UUID, key alerts.EventKey, dedup string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = append(p.closed, string(key)+" "+dedup)
+	return nil
 }
 
 func (p *recordingPublisher) Publish(_ context.Context, e alerts.Event) error {

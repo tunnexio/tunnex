@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -110,6 +111,11 @@ type Event struct {
 	// agent producers omit them and are normalized to a firing condition.
 	State    EventState   `json:"state,omitempty"`
 	Resource *ResourceRef `json:"resource,omitempty"`
+	// ActiveUntil is set by one-off signals (an approval waiting, a daily limit
+	// reached): things that happened, which no scanner can re-read to see them
+	// end. The alert centre lists the event as active until this time and then
+	// closes it without a notification (OBS-ALERT-1 D2).
+	ActiveUntil *time.Time `json:"active_until,omitempty"`
 }
 
 func (e Event) normalized() Event {
@@ -139,6 +145,9 @@ func (e Event) Validate() error {
 	if e.State != EventStateFiring && e.State != EventStateResolved {
 		return fmt.Errorf("unknown alert event state %q", e.State)
 	}
+	if e.ActiveUntil != nil && e.Resource == nil {
+		return errors.New("alert event with an end time requires a resource")
+	}
 	if e.Resource != nil {
 		if strings.TrimSpace(e.Resource.Type) == "" || strings.TrimSpace(e.Resource.ID) == "" {
 			return errors.New("alert event resource requires type and id")
@@ -152,7 +161,8 @@ func (e Event) Validate() error {
 
 func knownResourceType(resourceType string) bool {
 	switch resourceType {
-	case "ipsec_connection", "agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service":
+	case "ipsec_connection", "agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service",
+		"ai_workload", "user_group", "agent_group":
 		return true
 	default:
 		return false
@@ -179,4 +189,20 @@ type NoopPublisher struct{}
 
 func (NoopPublisher) Publish(_ context.Context, event Event) error {
 	return event.Validate()
+}
+
+// AISubjectResource names the user group, workload or agent group an AI
+// Gateway alert is about. A workload API key is listed under its workload kind.
+func AISubjectResource(kind, id, name string) *ResourceRef {
+	resourceType := kind
+	if kind == "workload" || kind == "workload_key" {
+		resourceType = "ai_workload"
+	}
+	return &ResourceRef{Type: resourceType, ID: id, Name: name}
+}
+
+// EndOfUTCDay is when a per-day signal (a daily limit reached) stops being current.
+func EndOfUTCDay(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
 }

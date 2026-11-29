@@ -823,12 +823,15 @@ const (
 // Defines values for AlertResourceType.
 const (
 	AlertResourceTypeAgent             AlertResourceType = "agent"
+	AlertResourceTypeAgentGroup        AlertResourceType = "agent_group"
+	AlertResourceTypeAiWorkload        AlertResourceType = "ai_workload"
 	AlertResourceTypeDevice            AlertResourceType = "device"
 	AlertResourceTypeGateway           AlertResourceType = "gateway"
 	AlertResourceTypeIpsecConnection   AlertResourceType = "ipsec_connection"
 	AlertResourceTypeKubernetesCluster AlertResourceType = "kubernetes_cluster"
 	AlertResourceTypeKubernetesService AlertResourceType = "kubernetes_service"
 	AlertResourceTypeSite              AlertResourceType = "site"
+	AlertResourceTypeUserGroup         AlertResourceType = "user_group"
 )
 
 // Defines values for AlertSeverity.

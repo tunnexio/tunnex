@@ -165,6 +165,7 @@ func (s *Policies) notifyUnknownPrice(org uuid.UUID, subject costSubject, model 
 		if subjectLabel == "" {
 			subjectLabel = subject.ID.String()
 		}
+		until := alerts.EndOfUTCDay(now)
 		err = s.alerts.Publish(ctx, alerts.Event{
 			OrgID: org, Key: alerts.EventAIPriceUnknown, Severity: alerts.SeverityWarning,
 			DedupKey: "ai_price_unknown:" + subject.Kind + ":" + subject.ID.String() + ":" + model + ":" + now.Format("2006-01-02"),
@@ -173,6 +174,9 @@ func (s *Policies) notifyUnknownPrice(org uuid.UUID, subject costSubject, model 
 				"subject_kind": subject.Kind, "subject_id": subject.ID.String(), "subject_name": name,
 				"model": model, "day": now.Format("2006-01-02"),
 			},
+			// OBS-ALERT-1 D2: listed in the alert centre until this UTC day ends.
+			Resource:    alerts.AISubjectResource(subject.Kind, subject.ID.String(), subjectLabel),
+			ActiveUntil: &until,
 		})
 		if err != nil {
 			s.releaseAlertMarks(org, now, []string{key}) // the next allowed call tries again

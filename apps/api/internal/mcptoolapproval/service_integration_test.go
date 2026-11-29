@@ -154,7 +154,13 @@ func TestStepUpLifecycle(t *testing.T) {
 
 type recordingPublisher struct {
 	events []alerts.Event
+	closed []string
 	fail   bool
+}
+
+func (p *recordingPublisher) CloseOccurrence(_ context.Context, org uuid.UUID, key alerts.EventKey, dedup string) error {
+	p.closed = append(p.closed, org.String()+" "+string(key)+" "+dedup)
+	return nil
 }
 
 func (p *recordingPublisher) Publish(_ context.Context, event alerts.Event) error {
@@ -183,8 +189,15 @@ func TestPendingApprovalAlertIsPublishedOncePerRequestWithoutArguments(t *testin
 			t.Fatalf("retry = %+v, %v", again, err)
 		}
 	}
+	// OBS-ALERT-1 D2: while it waits the alert is listed in the alert centre; an answer ends it there.
+	if len(publisher.closed) != 0 {
+		t.Fatalf("ended before an answer: %v", publisher.closed)
+	}
 	if _, err := svc.Approve(f.Ctx, f.Org, f.Agent, first.ID, f.Owner); err != nil {
 		t.Fatal(err)
+	}
+	if want := f.Org.String() + " agent.mcp_approval_pending mcp_approval:" + first.ID.String(); len(publisher.closed) != 1 || publisher.closed[0] != want {
+		t.Fatalf("an answered request was not ended in the alert centre: %v", publisher.closed)
 	}
 	if _, outcome, err := svc.Decide(f.Ctx, f.Org, f.Agent, call); err != nil || outcome != OutcomeAllowed {
 		t.Fatalf("approved call = %s, %v", outcome, err)
@@ -197,6 +210,10 @@ func TestPendingApprovalAlertIsPublishedOncePerRequestWithoutArguments(t *testin
 		event.Fields["agent"] != "agent" || event.Fields["agent_id"] != f.Agent.String() || event.Fields["tool"] != call.ToolName || event.Fields["server"] != call.ServerName ||
 		event.Fields["request_id"] != first.ID.String() || event.Fields["expires_at"] == "" {
 		t.Fatalf("event = %+v", event)
+	}
+	if event.Resource == nil || event.Resource.Type != "agent" || event.Resource.ID != f.Agent.String() || event.Resource.Name != "agent" ||
+		event.ActiveUntil == nil || !event.ActiveUntil.Equal(first.ExpiresAt) {
+		t.Fatalf("resource or end time: %+v until %v, request expires %v", event.Resource, event.ActiveUntil, first.ExpiresAt)
 	}
 	raw, _ := json.Marshal(event)
 	if strings.Contains(string(raw), secret) || strings.Contains(string(raw), "amount") || strings.Contains(string(raw), call.RequestDigest) {

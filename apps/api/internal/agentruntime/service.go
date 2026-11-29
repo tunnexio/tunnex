@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -615,15 +614,10 @@ func (s *Service) Report(ctx context.Context, id Identity, appliedRevision, atte
 		// causes the machine to retry its report, so a configuration failure
 		// cannot be silently observed without being offered to subscribed
 		// destinations. Per-destination cooldown is the storm boundary.
-		if err := s.alerts.Publish(ctx, alerts.Event{
-			OrgID: id.OrgID, Key: alerts.EventAgentConfigurationDrift, Severity: alerts.SeverityWarning,
-			DedupKey: "agent:" + id.DeviceID.String() + ":configuration_drift",
-			Subject:  "Managed agent configuration requires attention",
-			Fields: map[string]string{
-				"agent_id": id.DeviceID.String(), "error_code": *state.LastErrorCode,
-				"revision": fmt.Sprintf("%d", state.LastAttemptedRevision),
-			},
-		}); err != nil {
+		// The same event the agent scanner builds every minute from the stored
+		// error (OBS-ALERT-1 D1): it is recorded for the alert centre and resolves
+		// when a later report carries no error. The scanner fills in the name.
+		if err := s.alerts.Publish(ctx, alerts.DriftEvent(id.OrgID, id.DeviceID, "", *state.LastErrorCode, state.LastAttemptedRevision)); err != nil {
 			return err
 		}
 	}

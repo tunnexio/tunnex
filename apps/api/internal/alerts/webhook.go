@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -153,15 +154,30 @@ func transportRequest(kind, secret string, payload []byte) (string, []byte, map[
 		})
 		return secret, body, headers, err
 	case "pagerduty":
+		// OBS-ALERT-1 D4: a resolved event closes the incident its trigger opened
+		// (same dedup_key). Sent as a trigger it would be folded into the open
+		// incident and leave it open.
+		if alertResolved(payload) {
+			body, headers, err := marshalTransport(map[string]any{
+				"routing_key": secret, "event_action": "resolve", "dedup_key": alertDedupKey(payload),
+			})
+			return "https://events.pagerduty.com/v2/enqueue", body, headers, err
+		}
 		body, headers, err := marshalTransport(map[string]any{
 			"routing_key": secret, "event_action": "trigger", "dedup_key": alertDedupKey(payload),
 			"payload": map[string]string{"summary": text, "source": "tunnex", "severity": pagerDutySeverity(payload)},
 		})
 		return "https://events.pagerduty.com/v2/enqueue", body, headers, err
 	case "opsgenie":
+		authorization := map[string]string{"Authorization": "GenieKey " + secret}
+		// A resolved event closes the alert its alias names instead of creating it again.
+		if alertResolved(payload) {
+			body, headers, err := marshalTransport(map[string]any{"source": "tunnex", "note": text}, authorization)
+			return "https://api.opsgenie.com/v2/alerts/" + url.PathEscape(alertDedupKey(payload)) + "/close?identifierType=alias", body, headers, err
+		}
 		body, headers, err := marshalTransport(map[string]any{
 			"message": text, "alias": alertDedupKey(payload), "description": text, "priority": opsgeniePriority(payload),
-		}, map[string]string{"Authorization": "GenieKey " + secret})
+		}, authorization)
 		return "https://api.opsgenie.com/v2/alerts", body, headers, err
 	default:
 		return "", nil, nil, fmt.Errorf("unsupported alert destination kind %q", kind)
@@ -184,11 +200,23 @@ func alertText(payload []byte) string {
 		Key      string `json:"key"`
 		Severity string `json:"severity"`
 		Subject  string `json:"subject"`
+		State    string `json:"state"`
 	}
 	if err := json.Unmarshal(payload, &event); err != nil || strings.TrimSpace(event.Subject) == "" {
 		return "Tunnex alert"
 	}
+	// A condition that ended is not critical any more; its text says what it is.
+	if event.State == string(EventStateResolved) {
+		return fmt.Sprintf("[resolved] %s: %s", event.Key, strings.TrimPrefix(event.Subject, "Resolved: "))
+	}
 	return fmt.Sprintf("[%s] %s: %s", event.Severity, event.Key, event.Subject)
+}
+
+func alertResolved(payload []byte) bool {
+	var event struct {
+		State string `json:"state"`
+	}
+	return json.Unmarshal(payload, &event) == nil && event.State == string(EventStateResolved)
 }
 
 func alertDedupKey(payload []byte) string {

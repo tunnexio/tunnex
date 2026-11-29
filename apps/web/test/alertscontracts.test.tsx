@@ -151,11 +151,15 @@ it("ignores a superseded actor's late occurrence response without granting manag
   let release!: (value: unknown) => void; const normal = f.get.getMockImplementation()!; let delayed = false;
   f.get.mockImplementation((path: string, request?: Request) => path.endsWith("/alert-occurrences") && !delayed ? (delayed = true, new Promise(resolve => { release = resolve; })) : normal(path, request));
   const view = show(); await waitFor(() => expect(delayed).toBe(true));
+  // OBS-ALERT-1 D7: the first actor, an owner, may read the delivery state for the Active notice. What must
+  // never happen is a routing read for the member who replaced them.
+  const before = f.get.mock.calls.length;
   f.actor = "member-b"; f.role = "member"; view.rerender(<MemoryRouter><Alerts /></MemoryRouter>);
   await screen.findByRole("table", { name: "Active alerts" });
   await act(async () => release({ data: [{ ...occurrence(99), subject: "PRIVATE-OLD-ACTOR" }] }));
   expect(screen.queryByText("PRIVATE-OLD-ACTOR")).toBeNull(); expect(screen.queryByRole("tab", { name: "Management" })).toBeNull();
-  expect(f.get.mock.calls.some(([path]) => path.endsWith("/alert-destinations"))).toBe(false);
+  expect(screen.queryByTestId("alerts-delivery-notice")).toBeNull();
+  expect(f.get.mock.calls.slice(before).some(([path]) => path.endsWith("/alert-destinations") || path.endsWith("/alerting-settings"))).toBe(false);
 });
 it("does not subscribe a late-created policy after the editor's organization is withdrawn", async () => {
   let release!: (value: unknown) => void;

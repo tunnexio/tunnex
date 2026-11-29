@@ -13114,7 +13114,7 @@ components:
       enum: [firing, resolved]
     AlertResourceType:
       type: string
-      enum: [agent, gateway, site, device, kubernetes_cluster, kubernetes_service, ipsec_connection]
+      enum: [agent, gateway, site, device, kubernetes_cluster, kubernetes_service, ipsec_connection, ai_workload, user_group, agent_group]
     AlertOccurrence:
       type: object
       additionalProperties: false

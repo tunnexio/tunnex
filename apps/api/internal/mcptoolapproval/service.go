@@ -217,14 +217,18 @@ func (s *Service) publishPending(ctx context.Context, r Request, agentName strin
 	if s.alerts == nil {
 		return
 	}
+	until := r.ExpiresAt.UTC()
 	err := s.alerts.Publish(ctx, alerts.Event{
 		OrgID: r.OrgID, Key: alerts.EventAgentMCPApprovalPending, Severity: alerts.SeverityWarning,
-		DedupKey: "mcp_approval:" + r.ID.String(),
+		DedupKey: alertDedupKey(r.ID),
 		Subject:  AlertSubject,
 		Fields: map[string]string{
 			"agent": agentName, "agent_id": r.DeviceID.String(), "tool": r.ToolName, "server": r.ServerName,
 			"request_id": r.ID.String(), "expires_at": r.ExpiresAt.UTC().Format(time.RFC3339),
 		},
+		// OBS-ALERT-1 D2: listed in the alert centre until the request is answered or its lifetime ends.
+		Resource:    &alerts.ResourceRef{Type: "agent", ID: r.DeviceID.String(), Name: agentName},
+		ActiveUntil: &until,
 	})
 	if err != nil && s.logger != nil {
 		s.logger.Warn("mcp_approval_alert_failed", slog.String("request_id", r.ID.String()), slog.String("error", err.Error()))
@@ -232,6 +236,21 @@ func (s *Service) publishPending(ctx context.Context, r Request, agentName strin
 }
 
 // decideTx returns the agent's name as opened when, and only when, it inserted a new pending request.
+func alertDedupKey(requestID uuid.UUID) string { return "mcp_approval:" + requestID.String() }
+
+// closePending ends the "approval waiting" alert of a request that was answered. Nothing is sent: the
+// people who would be told are the ones who answered. Best effort; the alert also ends at the request's
+// expiry.
+func (s *Service) closePending(ctx context.Context, r Request) {
+	closer, ok := s.alerts.(alerts.OccurrenceCloser)
+	if !ok {
+		return
+	}
+	if err := closer.CloseOccurrence(ctx, r.OrgID, alerts.EventAgentMCPApprovalPending, alertDedupKey(r.ID)); err != nil && s.logger != nil {
+		s.logger.Warn("mcp_approval_alert_close_failed", slog.String("request_id", r.ID.String()), slog.String("error", err.Error()))
+	}
+}
+
 func (s *Service) decideTx(ctx context.Context, orgID, deviceID uuid.UUID, in Identity, arguments *string, truncated bool, definition *string) (Request, string, string, error) {
 	fail := func(err error) (Request, string, string, error) { return Request{}, "", "", err }
 	done := func(r Request, outcome string, tx pgx.Tx) (Request, string, string, error) {
@@ -332,7 +351,11 @@ func (s *Service) resolve(ctx context.Context, orgID, deviceID, requestID, actor
 	if err := audit(ctx, tx, r, action, actorID); err != nil {
 		return Request{}, err
 	}
-	return r, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return Request{}, err
+	}
+	s.closePending(ctx, r)
+	return r, nil
 }
 
 func (s *Service) List(ctx context.Context, orgID, deviceID uuid.UUID) ([]Request, error) {

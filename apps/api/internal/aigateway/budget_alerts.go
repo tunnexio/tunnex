@@ -132,9 +132,13 @@ func (s *Policies) alertBudget(ctx context.Context, subject budgetSubject, spend
 	}
 	kind := map[string]string{"user_group": "User group", "workload": "Workload", "workload_key": "Workload API key", "agent_group": "Agent group"}[subject.kind]
 	dayText := day.Format("2006-01-02")
+	until := alerts.EndOfUTCDay(day)
+	budgetDedup := func(percent int) string {
+		return fmt.Sprintf("ai_budget:%s:%s:%s:%d", subject.kind, subject.id, dayText, percent)
+	}
 	err := s.alerts.Publish(ctx, alerts.Event{
 		OrgID: subject.org, Key: alerts.EventAIBudgetThreshold, Severity: publish.severity,
-		DedupKey: fmt.Sprintf("ai_budget:%s:%s:%s:%d", subject.kind, subject.id, dayText, publish.percent),
+		DedupKey: budgetDedup(publish.percent),
 		Subject:  fmt.Sprintf("%s %s reached %d%% of its daily cost limit", kind, label, publish.percent),
 		Fields: map[string]string{
 			"subject_kind": subject.kind, "subject_id": subject.id.String(), "subject_name": subject.name,
@@ -143,11 +147,23 @@ func (s *Policies) alertBudget(ctx context.Context, subject budgetSubject, spend
 			"spend_usd":         strconv.FormatFloat(spend, 'f', 2, 64),
 			"day":               dayText,
 		},
+		// OBS-ALERT-1 D2: listed in the alert centre until this UTC day ends.
+		Resource:    alerts.AISubjectResource(subject.kind, subject.id.String(), label),
+		ActiveUntil: &until,
 	})
 	if err != nil {
 		// Not sent: release today's marks so the next pass tries again.
 		s.releaseAlertMarks(subject.org, day, claimedKeys)
 		return false, err
+	}
+	// A higher threshold replaces the lower ones in the alert centre: one row
+	// per subject says how far it is, not three. Nothing is sent for this.
+	if closer, ok := s.alerts.(alerts.OccurrenceCloser); ok {
+		for _, t := range budgetThresholds {
+			if t.percent < publish.percent {
+				_ = closer.CloseOccurrence(ctx, subject.org, alerts.EventAIBudgetThreshold, budgetDedup(t.percent))
+			}
+		}
 	}
 	return true, nil
 }
