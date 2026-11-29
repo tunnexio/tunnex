@@ -766,6 +766,56 @@ func (s *Service) ListAuditLogs(ctx context.Context, orgID uuid.UUID, f AuditFil
 	return s.q.ListAuditLogsByOrg(ctx, p)
 }
 
+// AuditTargetKey identifies one audit target in the map AuditTargetNames returns.
+func AuditTargetKey(kind, id string) string { return kind + "\x00" + strings.ToLower(id) }
+
+// AuditTargetNames returns today's names of the targets on one audit page (OBS-UX-1 D6), keyed by
+// AuditTargetKey. With an organization, only that organization's targets are named. With none (the
+// deployment feed), only people and organizations are. A target whose id is not a UUID, whose kind is
+// not named, or which no longer exists is simply absent.
+func (s *Service) AuditTargetNames(ctx context.Context, orgID *uuid.UUID, rows []sqlc.AuditLog) (map[string]string, error) {
+	var kinds []string
+	var ids []uuid.UUID
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.TargetType == nil || r.TargetID == nil {
+			continue
+		}
+		id, err := uuid.Parse(*r.TargetID)
+		if err != nil {
+			continue
+		}
+		key := AuditTargetKey(*r.TargetType, id.String())
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		kinds, ids = append(kinds, *r.TargetType), append(ids, id)
+	}
+	out := map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	if orgID == nil {
+		named, err := s.q.ResolveDeploymentAuditTargetNames(ctx, sqlc.ResolveDeploymentAuditTargetNamesParams{Kinds: kinds, Ids: ids})
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range named {
+			out[AuditTargetKey(n.Kind, n.ID.String())] = n.Name
+		}
+		return out, nil
+	}
+	named, err := s.q.ResolveAuditTargetNames(ctx, sqlc.ResolveAuditTargetNamesParams{Kinds: kinds, Ids: ids, OrgID: *orgID})
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range named {
+		out[AuditTargetKey(n.Kind, n.ID.String())] = n.Name
+	}
+	return out, nil
+}
+
 // ListDeploymentAuditLogs returns a keyset page of the audit rows that belong to no organization
 // (OBS-SEC-1 D2). The caller has already established that the reader is a deployment administrator.
 func (s *Service) ListDeploymentAuditLogs(ctx context.Context, f AuditFilter) ([]sqlc.AuditLog, error) {

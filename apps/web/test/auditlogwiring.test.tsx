@@ -219,7 +219,7 @@ describe("AuditLog — the actor column names the human", () => {
     );
     const dialog = screen.getByRole("region", { name: "Audit evidence" });
     expect(dialog).toBeTruthy();
-    expect(within(dialog).getByText("device · d1")).toBeTruthy();
+    expect(within(dialog).getByText("Device · d1")).toBeTruthy();
   });
 });
 

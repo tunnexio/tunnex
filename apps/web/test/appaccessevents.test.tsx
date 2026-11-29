@@ -8,6 +8,8 @@ const app = "11111111-1111-4111-8111-111111111111";
 const session = "22222222-2222-4222-8222-222222222222";
 const f = vi.hoisted(() => ({ org: { id: "org-1", name: "Office" }, failed: false, available: false, more: false, actor: "user-a" }));
 vi.mock("../src/lib/useOrg", () => ({ useOrg: () => ({ org: f.org, loading: false, failed: false }) }));
+// OBS-UX-1 D3 reads names beside the events; these tests count event requests only (names: obsux1accessevents.test.tsx).
+vi.mock("../src/lib/appAccessEventNames", () => ({ useAppAccessEventNames: () => ({ appNames: new Map(), people: new Map() }) }));
 vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ state: { status: "authed", user: { id: f.actor, email_verified: true } } }) }));
 vi.mock("../src/lib/api", async () => ({ ...await vi.importActual<typeof import("../src/lib/api")>("../src/lib/api"), api: { GET: vi.fn(async (_path: string, request?: { params?: { query?: { before_id?: string } } }) => f.failed ? { error: { error: { message: "Event history unavailable" } } } : { data: { items: [], ...(f.more && !request?.params?.query?.before_id ? { next_cursor: { before_time: "2026-10-03T01:00:00Z", before_id: session } } : {}), telemetry: { available: f.available, emitted: 0, dropped: 0, storage_failures: 0 } } }) } }));
 function show(path = `/access-events?source=applications&app_id=${app}`) { return render(<MemoryRouter initialEntries={[path]}><AppAccessEvents /></MemoryRouter>); }

@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"regexp"
 	"unicode/utf8"
 
@@ -105,9 +106,10 @@ func (s apiServer) ListAuditLogs(ctx context.Context, req api.ListAuditLogsReque
 	if err != nil {
 		return nil, err
 	}
+	names := s.auditTargetNames(ctx, &req.OrgId, rows)
 	out := make([]api.AuditLogEntry, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, toAuditLogEntry(r))
+		out = append(out, withAuditTargetName(toAuditLogEntry(r), names))
 	}
 	return api.ListAuditLogs200JSONResponse{
 		Body:    out,
@@ -161,9 +163,10 @@ func (s apiServer) ListDeploymentAuditLogs(ctx context.Context, req api.ListDepl
 	// The actors of this feed are on no one organization's roster, so the feed names them itself. An
 	// account that no longer exists keeps its id and gets no name.
 	emails := map[uuid.UUID]string{}
+	names := s.auditTargetNames(ctx, nil, rows)
 	out := make([]api.AuditLogEntry, 0, len(rows))
 	for _, r := range rows {
-		e := toAuditLogEntry(r)
+		e := withAuditTargetName(toAuditLogEntry(r), names)
 		if r.ActorUserID.Valid && s.system != nil {
 			id := uuid.UUID(r.ActorUserID.Bytes)
 			email, known := emails[id]
@@ -183,6 +186,27 @@ func (s apiServer) ListDeploymentAuditLogs(ctx context.Context, req api.ListDepl
 		Body:    out,
 		Headers: api.ListDeploymentAuditLogs200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
 	}, nil
+}
+
+// auditTargetNames resolves today's names for one page (OBS-UX-1 D6). Names are a reading aid: when
+// they cannot be read the page is still served, with ids.
+func (s apiServer) auditTargetNames(ctx context.Context, orgID *uuid.UUID, rows []sqlc.AuditLog) map[string]string {
+	names, err := s.orgs.AuditTargetNames(ctx, orgID, rows)
+	if err != nil {
+		slog.WarnContext(ctx, "audit target names unavailable", "error", err)
+		return nil
+	}
+	return names
+}
+
+func withAuditTargetName(e api.AuditLogEntry, names map[string]string) api.AuditLogEntry {
+	if e.TargetType == nil || e.TargetId == nil {
+		return e
+	}
+	if name, ok := names[tenancy.AuditTargetKey(*e.TargetType, *e.TargetId)]; ok && name != "" {
+		e.TargetName = &name
+	}
+	return e
 }
 
 func toAuditLogEntry(a sqlc.AuditLog) api.AuditLogEntry {

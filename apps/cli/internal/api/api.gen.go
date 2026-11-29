@@ -5829,7 +5829,10 @@ type AuditLogEntry struct {
 	Details     map[string]interface{} `json:"details"`
 	Id          openapi_types.UUID     `json:"id"`
 	TargetId    *string                `json:"target_id,omitempty"`
-	TargetType  *string                `json:"target_type,omitempty"`
+
+	// TargetName Today's name of the target, when it is a kind the audit log names and it still exists in the organization being read. Not the name at the time of the event. Vault credentials and Local Sharing shares are never named here.
+	TargetName *string `json:"target_name,omitempty"`
+	TargetType *string `json:"target_type,omitempty"`
 }
 
 // AuditLogPruneResponse defines model for AuditLogPruneResponse.

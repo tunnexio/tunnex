@@ -115,9 +115,12 @@ test("the feed renders actions + resolved actors + secret-free details across bo
     .getByRole("button", { name: "Inspect sso.config_updated audit event" })
     .click();
   await expect(page.getByRole("region", { name: "Audit evidence" })).toBeVisible();
-  await expect(page.getByText(/a1b2c3d4e5f6/)).toBeHidden();
-  await page.getByRole("region", { name: "Audit evidence" }).getByText("Recorded details & IDs", { exact: true }).click();
-  await expect(page.getByText(/a1b2c3d4e5f6/)).toBeVisible();
+  // OBS-UX-1 D8: the recorded details are shown open; only identifiers stay behind a disclosure.
+  const evidence = page.getByRole("region", { name: "Audit evidence" });
+  await expect(evidence.getByText(/a1b2c3d4e5f6/)).toBeVisible();
+  await expect(evidence.getByText(all[0].id)).toBeHidden();
+  await evidence.getByText("Recorded IDs", { exact: true }).click();
+  await expect(evidence.getByText(all[0].id)).toBeVisible();
   await expect(page.getByText(/client_secret/i)).toHaveCount(0);
   await page.getByRole("button", { name: "Back to audit log" }).click();
   // RE-POINTED IN S14.3 SLICE A. The actor used to be rendered as the inline string "actor <name>"; the log

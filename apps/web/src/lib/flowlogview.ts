@@ -456,3 +456,95 @@ export function emptyAccessEventsNote(
   }
   return "No access events were recorded in the retained window.";
 }
+
+// ── OBS-UX-1 ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * D1: with Zero Trust off a gateway accepts tunnel traffic without logging it, so an empty or short
+ * list is not evidence that nothing connected. Shown above the list.
+ */
+export const ZERO_TRUST_OFF_NOTE =
+  "Zero Trust is off. Connections are allowed without access rules and are not recorded. Only connections blocked by an explicit deny are listed. Turn on Zero Trust to record every connection.";
+/** The empty list under that note: it must not read as "nothing connected". */
+export const ZERO_TRUST_OFF_EMPTY = "No blocked connections are retained. Allowed connections are not recorded while Zero Trust is off.";
+
+/** Today's names, read once per visit. A map that is absent could not be read; nothing is claimed from it. */
+export type AccessEventNames = {
+  resources?: ReadonlyMap<string, string> | null;
+  /** The ids of the access rules that exist now. */
+  rules?: ReadonlySet<string> | null;
+  gateways?: ReadonlyMap<string, string> | null;
+};
+
+/** D2: the resource the event names, when it still exists. */
+export function destinationResourceName(e: AccessEvent, names: AccessEventNames): string | null {
+  return (e.dst_resource_id && names.resources?.get(e.dst_resource_id)) || null;
+}
+
+/** D2: the destination as a name and an address; the address alone when no resource is named. */
+export function namedDestinationFor(e: AccessEvent, names: AccessEventNames): string {
+  const name = e.beam ? null : destinationResourceName(e, names);
+  return name ? `${name} · ${destinationFor(e)}` : destinationFor(e);
+}
+
+/**
+ * D2: why, in words. An event decided by a rule names the rule's destination instead of the rule's
+ * id; a rule that is not in today's list was removed since. Everything else reads as before.
+ */
+export function reasonFor(e: AccessEvent, names: AccessEventNames): string {
+  if (e.beam || !e.rule_id || e.decision === "gap" || e.decision === "deny_aggregate") {
+    const cause = causeFor(e, () => null);
+    return cause === "n/a" ? e.decision_reason?.replace(/_/g, " ") || "Reason not recorded" : cause;
+  }
+  const verb = e.decision === "allow" ? "Allowed by" : "Matched";
+  if (names.rules && !names.rules.has(e.rule_id)) return `${verb} an access rule that was removed since`;
+  const resource = destinationResourceName(e, names);
+  return resource ? `${verb} the access rule to ${resource}` : `${verb} an access rule`;
+}
+
+/** D2: a gateway as its name and id; the id alone when the name is not known. */
+export function gatewayLabel(nodeId: string | null | undefined, names: AccessEventNames): string {
+  if (!nodeId) return "not recorded";
+  const name = names.gateways?.get(nodeId);
+  return name ? `${name} (${nodeId})` : nodeId;
+}
+
+/** D5: how long events are kept, from the organization's saved values. */
+export function retentionWindowNote(days: number, rowCap: number): string {
+  return `Events are kept for ${days.toLocaleString("en-US")} day${days === 1 ? "" : "s"}, up to ${rowCap.toLocaleString("en-US")} events. Above that, the oldest are removed first.`;
+}
+
+// D4: a date range on the time the control plane received the event, which is the order of the list.
+
+export type DayRange = { from: string; to: string };
+export const NO_DAY_RANGE: DayRange = { from: "", to: "" };
+
+function validDay(day: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const date = new Date(`${day}T00:00:00`);
+  return Number.isFinite(date.getTime()) && date.getDate() === Number(day.slice(8, 10)) && date.getMonth() + 1 === Number(day.slice(5, 7));
+}
+
+export function dayRangeError(range: DayRange): string | null {
+  if ((range.from && !validDay(range.from)) || (range.to && !validDay(range.to))) return "Choose valid calendar dates.";
+  if (range.from && range.to && range.from > range.to) return "Choose an end date on or after the start date.";
+  return null;
+}
+
+/** Where reading starts: just after the end of the "To" day, in the viewer's time zone. */
+export function dayRangeStart(range: DayRange): { cursor_ts: string } | null {
+  if (!range.to) return null;
+  const end = new Date(`${range.to}T23:59:59.999`);
+  return { cursor_ts: new Date(end.getTime() + 1).toISOString() };
+}
+
+/**
+ * Cuts a newest-first page at the start of the "From" day. `ended` is true when a row older than the
+ * range was reached, so there is nothing further to read.
+ */
+export function withinDayRange<Row extends { created_at: string }>(rows: Row[], range: DayRange): { rows: Row[]; ended: boolean } {
+  if (!range.from) return { rows, ended: false };
+  const start = new Date(`${range.from}T00:00:00`).getTime();
+  const kept = rows.filter((row) => Date.parse(row.created_at) >= start);
+  return { rows: kept, ended: kept.length < rows.length };
+}

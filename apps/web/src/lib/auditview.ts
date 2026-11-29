@@ -170,6 +170,8 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   "auth.password_changed": "Password changed",
   "auth.password_reset": "Password reset with an emailed link",
   "gateway_endpoint.updated": "Gateway control address changed",
+  // OBS-UX-1 D7: "Admin reset" did not say what was reset.
+  "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
 
 const SIGN_IN_METHODS: Record<string, string> = {
@@ -187,10 +189,70 @@ const SIGN_IN_FAILURES: Record<string, string> = {
   rate_limited: "too many failed sign-ins",
 };
 
-function actionWords(action: string): string {
-  const leaf = action.split(".").at(-1) ?? action;
-  const words = leaf.replace(/[_-]+/g, " ");
+// OBS-UX-1 D7: the product's own spelling for the short forms action keys and target kinds use.
+const SPELLING: Record<string, string> = {
+  mcp: "MCP", ai: "AI", api: "API", cli: "CLI", sso: "SSO", mfa: "MFA", fqdn: "FQDN", ipsec: "IPsec",
+  k8s: "Kubernetes", idp: "IdP", dns: "DNS", ip: "IP", tls: "TLS", url: "URL", id: "ID",
+  org: "organization", invite: "invitation", node: "gateway", cp: "control plane",
+};
+
+/** A key segment as words: "mcp_tool_approval" reads "MCP tool approval". */
+function keyWords(segment: string): string {
+  return segment.split(/[_-]+/).filter(Boolean).map((word) => SPELLING[word] ?? word).join(" ");
+}
+
+function sentenceCase(words: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * An action key as a title. The last segment alone when it already says what was acted on ("Rule
+ * created"); with the segment before it when it is one verb, so "agent.mcp_tool_approval.denied" reads
+ * "MCP tool approval denied" and not "Denied" (OBS-UX-1 D7).
+ */
+function actionWords(action: string): string {
+  const segments = action.split(".").filter(Boolean);
+  const leaf = segments.at(-1) ?? action;
+  const subject = segments.length > 1 && !/[_-]/.test(leaf) ? `${keyWords(segments.at(-2)!)} ` : "";
+  return sentenceCase(`${subject}${keyWords(leaf)}`);
+}
+
+// ── what was acted on (OBS-UX-1 D6) ──────────────────────────────────────────────────────
+
+const TARGET_KINDS: Record<string, string> = {
+  beam_share: "Local share", vault_entry: "Vault credential", vault_service: "Vault service",
+  agent: "Agent", device: "Device", node: "Gateway", resource: "Resource", policy_rule: "Access rule",
+  group: "User group", user_group: "User group", agent_group: "Agent group", agent_mcp_profile: "MCP profile",
+  user: "Person", membership: "Membership", invitation: "Invitation", organization: "Organization", org: "Organization",
+  ai_policy: "AI policy", ai_workload_static_key: "Workload API key", ai_workload_instance: "Workload instance",
+  k8s_cluster: "Kubernetes cluster", k8s_service: "Kubernetes service", fqdn_resource: "FQDN resource",
+  cli_credential: "CLI credential", site: "Site",
+};
+
+/** A recorded detail's key as words: "tool_name" reads "Tool name". */
+export function auditDetailLabel(key: string): string {
+  return sentenceCase(keyWords(key));
+}
+
+type AuditTarget = { target_type?: string | null; target_id?: string | null; target_name?: string | null };
+
+/** The kind of thing an event acted on, in words. */
+export function auditTargetKind(type: string): string {
+  return TARGET_KINDS[type] ?? sentenceCase(keyWords(type));
+}
+
+/**
+ * The target as "Kind · name". The name is today's name, sent by the server; a target that no longer
+ * exists, or a kind the server does not name, keeps its shortened id.
+ */
+export function auditTargetLabel(entry: AuditTarget): string {
+  if (!entry.target_type) return "No target recorded";
+  const kind = auditTargetKind(entry.target_type);
+  const name = entry.target_name?.trim();
+  if (name) return `${kind} · ${name}`;
+  const id = entry.target_id ?? "";
+  if (!id) return kind;
+  return `${kind} · ${/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id) ? `${id.slice(0, 4)}…${id.slice(-8)}` : id}`;
 }
 
 // The rule actions that carry their destination in the metadata when it is a cluster's Kubernetes API.

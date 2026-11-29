@@ -314,3 +314,49 @@ SELECT EXISTS (
             AND operation.org_id=audit.org_id
       )
 ) AS more_pending;
+
+-- name: ResolveAuditTargetNames :many
+-- OBS-UX-1 D6: today's names of the targets on one audit page, one organization. Kinds and ids are
+-- parallel arrays. A kind this query does not know, or a target that no longer exists, returns no row.
+-- Vault credentials and Local Sharing shares are left out on purpose.
+-- lint:allow-deleted — the audit log is history: a removed device, person or organization stays named
+-- in the events that acted on it.
+WITH wanted AS (
+  SELECT unnest(sqlc.arg(kinds)::text[]) AS kind, unnest(sqlc.arg(ids)::uuid[]) AS id
+)
+SELECT w.kind::text AS kind, w.id::uuid AS id, d.name::text AS name FROM wanted w JOIN devices d ON d.id = w.id AND d.org_id = sqlc.arg(org_id)::uuid WHERE w.kind IN ('device', 'agent')
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, n.name::text FROM wanted w JOIN nodes n ON n.id = w.id AND n.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'node'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, COALESCE(NULLIF(r.label, ''), r.name)::text FROM wanted w JOIN resources r ON r.id = w.id AND r.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'resource'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, COALESCE(NULLIF(f.label, ''), f.name)::text FROM wanted w JOIN fqdn_resources f ON f.id = w.id AND f.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'fqdn_resource'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, g.name::text FROM wanted w JOIN user_groups g ON g.id = w.id AND g.org_id = sqlc.arg(org_id)::uuid WHERE w.kind IN ('group', 'user_group')
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, g.name::text FROM wanted w JOIN agent_groups g ON g.id = w.id AND g.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'agent_group'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, s.name::text FROM wanted w JOIN sites s ON s.id = w.id AND s.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'site'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, c.name::text FROM wanted w JOIN k8s_clusters c ON c.id = w.id AND c.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'k8s_cluster'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, p.name::text FROM wanted w JOIN agent_mcp_profiles p ON p.id = w.id AND p.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'agent_mcp_profile'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, k.name::text FROM wanted w JOIN ai_workload_static_keys k ON k.id = w.id AND k.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_workload_static_key'
+UNION ALL
+-- A membership event's target is the person's id, like a person event's.
+SELECT w.kind::text AS kind, w.id::uuid AS id, COALESCE(NULLIF(u.name, ''), u.email)::text FROM wanted w JOIN users u ON u.id = w.id WHERE w.kind IN ('user', 'membership')
+  AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.org_id = sqlc.arg(org_id)::uuid)
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, o.name::text FROM wanted w JOIN organizations o ON o.id = w.id AND o.id = sqlc.arg(org_id)::uuid WHERE w.kind IN ('organization', 'org');
+
+-- name: ResolveDeploymentAuditTargetNames :many
+-- lint:cross-org — the deployment feed's targets (OBS-UX-1 D6): people and organizations only. The
+-- handler admits deployment administrators only.
+-- lint:allow-deleted — a removed person or organization stays named in the events that acted on it.
+WITH wanted AS (
+  SELECT unnest(sqlc.arg(kinds)::text[]) AS kind, unnest(sqlc.arg(ids)::uuid[]) AS id
+)
+SELECT w.kind::text AS kind, w.id::uuid AS id, u.email::text AS name FROM wanted w JOIN users u ON u.id = w.id WHERE w.kind = 'user'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, o.name::text FROM wanted w JOIN organizations o ON o.id = w.id WHERE w.kind IN ('organization', 'org');

@@ -4,7 +4,8 @@ import { api, loadOne, type AuditLogEntry, type Member } from "../lib/api";
 import { useOrg } from "../lib/useOrg";
 import { useAuth } from "../lib/auth";
 import { relativeAge } from "../lib/format";
-import { BEAM_ACTION_FAMILY, UNATTRIBUTED_NOTE, VAULT_ACTION_FAMILY, VAULT_AUDIT_ACTIONS, auditActionLabel, auditActionQuery, auditChangeConsequence, auditChangeLabel, resolveActor, unattributedCount, vaultAuditDetails } from "../lib/auditview";
+import { BEAM_ACTION_FAMILY, UNATTRIBUTED_NOTE, VAULT_ACTION_FAMILY, VAULT_AUDIT_ACTIONS, auditActionLabel, auditActionQuery, auditChangeConsequence, auditChangeLabel, auditDetailLabel, auditTargetKind, auditTargetLabel, resolveActor, unattributedCount, vaultAuditDetails } from "../lib/auditview";
+import { collectForExport, downloadCSV, exportNote, toCSV, type ExportPage } from "../lib/csvexport";
 import { Button, DataTable, ErrorText, Input, Loading, Select, RefreshButton } from "../components/ui";
 import { LoadRetry } from "../components/LoadRetry";
 import { ResourceSummary } from "../components/ResourceSummary";
@@ -43,12 +44,12 @@ function validAuditRows(value: unknown): value is AuditLogEntry[] {
 function validRoster(value: unknown): value is Member[] {
   return Array.isArray(value) && value.every((member) => member && typeof member.user_id === "string" && typeof member.name === "string" && typeof member.email === "string" && typeof member.role === "string" && (member.roles === undefined || (Array.isArray(member.roles) && member.roles.every((role: unknown) => typeof role === "string")))) && new Set(value.map((member) => member.user_id)).size === value.length;
 }
-const TARGET_LABELS: Record<string, string> = { beam_share: "Local share", vault_entry: "Vault credential", vault_service: "Vault service" };
-function targetLabel(entry: AuditLogEntry) {
-  if (!entry.target_type) return "No target recorded";
-  const label = TARGET_LABELS[entry.target_type] ?? entry.target_type.replace(/[_-]+/g, " ");
-  return entry.target_id ? `${label} · ${(/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(entry.target_id) ? `${entry.target_id.slice(0, 4)}…${entry.target_id.slice(-8)}` : entry.target_id)}` : label;
+const targetLabel = auditTargetLabel;
+// What an event recorded, as the detail view shows it: Local Sharing and Vault through their allowlists.
+function recordedDetails(entry: AuditLogEntry): [string, unknown][] {
+  return entry.action.startsWith("beam.") ? beamAuditDetails(entry.details ?? {}) : entry.action.startsWith("vault.") ? vaultAuditDetails(entry.details ?? {}) : Object.entries(entry.details ?? {});
 }
+const EXPORT_PAGE = 100;
 function detailValue(value: unknown): string {
   if (value == null) return "null";
   if (typeof value === "string") return value;
@@ -88,6 +89,7 @@ function AuditWorkspace({ scope, onScope, targetType, targetId, orgLoading, orgF
   const memberScoped = deployment ? false : orgMemberScoped;
   const [selected, setSelected] = useState<AuditLogEntry | null>(null), [replay, setReplay] = useState<string>();
   const [moreFilters, setMoreFilters] = useState(Boolean(targetType || targetId));
+  const [exporting, setExporting] = useState(false), [exportStatus, setExportStatus] = useState<{ text: string; failed: boolean } | null>(null);
   const request = useRef(0), rosterRequest = useRef(0), alive = useRef(true), retry = useRef<PageRequest | null>(null), detailHeading = useRef<HTMLHeadingElement>(null);
   const orgId = org?.id ?? "", actorId = state.status === "authed" ? state.user.id : "";
   useEffect(() => { alive.current = true; return () => { alive.current = false; request.current++; rosterRequest.current++; }; }, []);
@@ -134,6 +136,32 @@ function AuditWorkspace({ scope, onScope, targetType, targetId, orgLoading, orgF
     else void fetchPage({ filters: linked, size: 20, page: 0 }, true);
   }, [orgId, actorId]);
 
+  // OBS-UX-1 D9: the events matching the filters in effect, read through the same API as the page. A
+  // member's own-activity view exports only that, because the server decides what it returns.
+  async function exportEvents() {
+    if (exporting || (!deployment && !orgId) || !actorId) return;
+    const filters = { ...applied };
+    setExporting(true); setExportStatus(null);
+    const base = { actor: filters.actor || undefined, ...auditActionQuery(filters.action), target_type: filters.targetType || undefined, target_id: filters.targetId || undefined, from: filters.from ? dayStart(filters.from) : undefined, to: filters.to ? dayEnd(filters.to) : undefined, limit: EXPORT_PAGE };
+    const result = await collectForExport<AuditLogEntry, Cursor>(async (cursor): Promise<ExportPage<AuditLogEntry, Cursor>> => {
+      const query = { ...base, cursor_ts: cursor?.created_at, cursor_id: cursor?.id };
+      const page = deployment
+        ? await loadOne(() => api.GET("/api/v1/admin/audit-logs", { params: { query } }))
+        : await loadOne(() => api.GET("/api/v1/organizations/{orgId}/audit-logs", { params: { path: { orgId }, query } }));
+      if (!page.ok) return { ok: false, error: page.error };
+      if (!validAuditRows(page.data)) return { ok: false, error: "The audit page was not returned correctly." };
+      const last = page.data.at(-1);
+      return { ok: true, rows: page.data, next: last && page.data.length === EXPORT_PAGE ? { id: last.id, created_at: last.created_at } : null };
+    });
+    if (!alive.current) return;
+    setExporting(false);
+    if (!result.ok) { setExportStatus({ text: `Could not export the audit log. ${result.error}`, failed: true }); return; }
+    if (result.rows.length > 0) downloadCSV(deployment ? "deployment-audit-log" : "audit-log", toCSV(
+      ["Recorded (UTC)", "Change", "Action", "Actor", "Actor kind", "Target kind", "Target name", "Target ID", "Details", "Event ID"],
+      result.rows.map((row) => { const who = resolveActor(row, members, rosterKnown); const recorded = recordedDetails(row); return [row.created_at, auditChangeLabel(row), row.action, who.label, who.kind.replace(/_/g, " "), row.target_type ? auditTargetKind(row.target_type) : "", row.target_name ?? "", row.target_id ?? "", recorded.length ? JSON.stringify(Object.fromEntries(recorded)) : "", row.id]; }),
+    ));
+    setExportStatus({ text: exportNote(result.rows.length, result.truncated), failed: false });
+  }
   function start(next: Filters, size = pageSize) {
     const invalid = filterError(next);
     if (invalid) { setValidationError(invalid); return; }
@@ -157,7 +185,7 @@ function AuditWorkspace({ scope, onScope, targetType, targetId, orgLoading, orgF
     if (index === page + 1 && current?.hasNext && cursor) void fetchPage({ filters: applied, size: pageSize, page: index, cursor });
   }
   const actor = selected ? resolveActor(selected, members, rosterKnown) : null;
-  const details = selected ? selected.action.startsWith("beam.") ? beamAuditDetails(selected.details ?? {}) : selected.action.startsWith("vault.") ? vaultAuditDetails(selected.details ?? {}) : Object.entries(selected.details ?? {}) : [];
+  const details = selected ? recordedDetails(selected) : [];
   const scopeNotice = deployment ? DEPLOYMENT_NOTICE : memberScoped === true ? "Showing your activity only. Organization-wide activity is visible to owners, admins and auditors." : null;
 
   return <div className="network-management audit-workspace">
@@ -171,20 +199,22 @@ function AuditWorkspace({ scope, onScope, targetType, targetId, orgLoading, orgF
       <div className="audit-detail-actions">{selected.target_type === "server_access" && selected.target_id && ["server_access.session_started", "server_access.session_ended"].includes(selected.action) && <Button variant="ghost" onClick={() => setReplay(selected.target_id!)}>Review session recording</Button>}{selected.target_type === "beam_share" && selected.target_id && /^beam\.(share|grants|connector|access)\./.test(selected.action) && <Link className="audit-link" to={`/beam/shares/${encodeURIComponent(selected.target_id)}`}>Share history and health</Link>}</div>
       {selected.action.startsWith("vault.") && <p className="audit-copy">Vault evidence never includes secret values or usernames. Personal credentials are recorded without their title or service.</p>}
       {selected.action.startsWith("beam.") && <p className="audit-copy">Local Sharing evidence excludes app bodies, cookies, credential material and request URLs with query strings.</p>}
-      <details className="audit-evidence"><summary id="audit-details-title">Recorded details &amp; IDs</summary><ResourceSummary title="Recorded identifiers" headingLevel={3}><dl className="audit-record-ids tnx-resource-facts tnx-resource-facts-three"><AuditFact label="Event ID">{selected.id}</AuditFact><AuditFact label="Actor ID">{selected.actor_id || "Not recorded"}</AuditFact><AuditFact label="System actor">{selected.actor_system || "Not recorded"}</AuditFact><AuditFact label="Target type">{selected.target_type || "Not recorded"}</AuditFact><AuditFact label="Target ID">{selected.target_id || "Not recorded"}</AuditFact><AuditFact label="Recorded timestamp">{selected.created_at}</AuditFact></dl></ResourceSummary>{details.length === 0 ? <p className="audit-copy">No additional details were recorded for this change.</p> : <dl className="audit-record-details tnx-resource-facts tnx-resource-facts-single">{details.map(([key, value]) => <AuditFact key={key} label={key}><span className="audit-detail-value">{detailValue(value)}</span></AuditFact>)}</dl>}</details>
+      <ResourceSummary title="Recorded details" headingLevel={2}>{details.length === 0 ? <p className="audit-copy">No additional details were recorded for this change.</p> : <dl className="audit-record-details tnx-resource-facts tnx-resource-facts-single">{details.map(([key, value]) => <AuditFact key={key} label={auditDetailLabel(key)}><span className="audit-detail-value">{detailValue(value)}</span></AuditFact>)}</dl>}</ResourceSummary>
+      <details className="audit-evidence"><summary id="audit-details-title">Recorded IDs</summary><ResourceSummary title="Recorded identifiers" headingLevel={3}><dl className="audit-record-ids tnx-resource-facts tnx-resource-facts-three"><AuditFact label="Event ID">{selected.id}</AuditFact><AuditFact label="Actor ID">{selected.actor_id || "Not recorded"}</AuditFact><AuditFact label="System actor">{selected.actor_system || "Not recorded"}</AuditFact><AuditFact label="Target type">{selected.target_type || "Not recorded"}</AuditFact><AuditFact label="Target ID">{selected.target_id || "Not recorded"}</AuditFact><AuditFact label="Recorded timestamp">{selected.created_at}</AuditFact></dl></ResourceSummary></details>
     </section> : <>
       {onScope && <div role="group" aria-label="Audit log scope" className="audit-scope">
         <button type="button" aria-pressed={!deployment} onClick={() => onScope("org")}>This organization</button>
         <button type="button" aria-pressed={deployment} onClick={() => onScope("deployment")}>Deployment</button>
       </div>}
       <form onSubmit={applyFilters} className="audit-filters">
-        <div className="audit-filter-main"><label><span>Actor</span><Select aria-label="Actor" value={filters.actor} disabled={memberScoped !== false} onChange={(event) => setFilters((current) => ({ ...current, actor: event.target.value }))}><option value="">{memberScoped === true ? "Your activity" : memberScoped === false ? "Anyone" : "Recorded actors"}</option>{memberScoped === false && !deployment && members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.email}</option>)}</Select></label><label><span>Action</span><Input aria-label="Action" list="audit-action-options" value={filters.action} placeholder="All actions or an action key" onChange={(event) => setFilters((current) => ({ ...current, action: event.target.value }))} /></label><div className="audit-filter-actions"><Button type="submit" disabled={busy || !org || !actorId}>Apply</Button>{(Object.values(filters).some(Boolean) || activeFilterCount > 0) && <Button type="button" variant="ghost" disabled={busy || !org} onClick={clearFilters}>Clear</Button>}<RefreshButton label="Refresh" type="button" disabled={busy || !org || !actorId} onClick={() => start(applied)} /></div></div>
+        <div className="audit-filter-main"><label><span>Actor</span><Select aria-label="Actor" value={filters.actor} disabled={memberScoped !== false} onChange={(event) => setFilters((current) => ({ ...current, actor: event.target.value }))}><option value="">{memberScoped === true ? "Your activity" : memberScoped === false ? "Anyone" : "Recorded actors"}</option>{memberScoped === false && !deployment && members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.email}</option>)}</Select></label><label><span>Action</span><Input aria-label="Action" list="audit-action-options" value={filters.action} placeholder="All actions or an action key" onChange={(event) => setFilters((current) => ({ ...current, action: event.target.value }))} /></label><div className="audit-filter-actions"><Button type="submit" disabled={busy || !org || !actorId}>Apply</Button>{(Object.values(filters).some(Boolean) || activeFilterCount > 0) && <Button type="button" variant="ghost" disabled={busy || !org} onClick={clearFilters}>Clear</Button>}<RefreshButton label="Refresh" type="button" disabled={busy || !org || !actorId} onClick={() => start(applied)} /><Button type="button" variant="ghost" disabled={busy || exporting || (!deployment && !org) || !actorId || !current} onClick={() => void exportEvents()}>{exporting ? "Exporting…" : "Export CSV"}</Button></div></div>
         <details className="audit-filter-extra" open={moreFilters} onToggle={(event) => setMoreFilters(event.currentTarget.open)}><summary>More filters{activeFilterCount > 0 && <span className="audit-filter-count">{activeFilterCount} applied</span>}</summary><div className="audit-filter-grid"><label><span>Target type</span><Input aria-label="Target type" list="audit-target-options" value={filters.targetType} onChange={(event) => setFilters((current) => ({ ...current, targetType: event.target.value }))} /></label><label><span>Target UUID</span><Input aria-label="Target UUID" value={filters.targetId} onChange={(event) => setFilters((current) => ({ ...current, targetId: event.target.value }))} placeholder="Exact target identity" /></label><label><span>From</span><Input aria-label="From" type="date" value={filters.from} onChange={(event) => setFilters((current) => ({ ...current, from: event.target.value }))} /></label><label><span>To</span><Input aria-label="To" type="date" value={filters.to} onChange={(event) => setFilters((current) => ({ ...current, to: event.target.value }))} /></label></div><div className="audit-filter-quick"><Button type="button" variant="ghost" disabled={busy || !org || !actorId} onClick={() => { const next = { ...NO_FILTERS, action: BEAM_ACTION_FAMILY }; setFilters(next); start(next); }}>Local Sharing activity</Button><Button type="button" variant="ghost" disabled={busy || !org || !actorId} onClick={() => { const next = { ...NO_FILTERS, action: VAULT_ACTION_FAMILY }; setFilters(next); start(next); }}>Vault activity</Button></div></details>
         <datalist id="audit-target-options"><option value="beam_share">Local shares</option><option value="vault_entry">Vault credentials</option><option value="vault_service">Vault services</option></datalist><datalist id="audit-action-options">{Array.from(new Set([...entries.map((entry) => entry.action), ...BEAM_AUDIT_ACTIONS, BEAM_ACTION_FAMILY, ...VAULT_AUDIT_ACTIONS, VAULT_ACTION_FAMILY])).sort().map((action) => <option key={action} value={action}>{auditActionLabel(action)}</option>)}</datalist>
       </form>
       {scopeNotice && <p className="audit-copy">{scopeNotice}</p>}
       {rosterError && <LoadRetry error={`Actor names are unavailable: ${rosterError}`} onRetry={() => void loadRoster()} />}
       <ErrorText>{validationError}</ErrorText>
+      {exportStatus && <p role={exportStatus.failed ? "alert" : "status"} className="audit-copy" data-testid="audit-export-status">{exportStatus.text}</p>}
       {orgLoading ? <Loading label="Loading your organization…" /> : !org && !deployment ? <p role="alert" className="audit-copy">{orgFailed ? "Could not load your organizations." : "You are not a member of any organization yet."}</p> : !actorId ? <p role="alert" className="audit-copy">Sign in to view audit events.</p> : readError ? <LoadRetry error={readError} onRetry={() => retry.current && void fetchPage(retry.current, retry.current.page === 0)} /> : busy ? <Loading label="Loading audit events…" /> : current ? <>
         {gapCount > 0 && <p className="audit-attribution-note">{gapCount} of {entries.length} events on this page have no recorded actor. {UNATTRIBUTED_NOTE}</p>}
         <DataTable variant="flat" caption="Audit events" rows={entries} rowKey={(entry) => entry.id} failed={false} filterable={false} pageSize={0} empty={<AppAccessEmptyState icon={null} title={page > 0 ? "No events on this page" : activeFilterCount ? "No audit events match these filters." : "No audit events yet."} description={page > 0 ? "Older events may have expired. Use Previous to review earlier pages, or Refresh to restart from the newest event." : activeFilterCount ? "Clear or adjust the applied filters to review other events." : "Recorded activity will appear here."} action={activeFilterCount ? <Button variant="ghost" onClick={clearFilters}>Clear filters</Button> : undefined} />} columns={[

@@ -189,6 +189,7 @@
     "vault:use"
   ],
   "network-admin": [
+    "alerting:view",
     "connectivity:manage",
     "device:approve",
     "device:restore",

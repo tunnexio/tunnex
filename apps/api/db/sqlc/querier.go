@@ -2027,6 +2027,17 @@ type Querier interface {
 	// with exactly this key and address, homed on the calling gateway. No
 	// membership join and no AI Gateway gate.
 	ResolveAgentDeviceByTunnelEvidence(ctx context.Context, arg ResolveAgentDeviceByTunnelEvidenceParams) (ResolveAgentDeviceByTunnelEvidenceRow, error)
+	// OBS-UX-1 D6: today's names of the targets on one audit page, one organization. Kinds and ids are
+	// parallel arrays. A kind this query does not know, or a target that no longer exists, returns no row.
+	// Vault credentials and Local Sharing shares are left out on purpose.
+	// lint:allow-deleted — the audit log is history: a removed device, person or organization stays named
+	// in the events that acted on it.
+	// A membership event's target is the person's id, like a person event's.
+	ResolveAuditTargetNames(ctx context.Context, arg ResolveAuditTargetNamesParams) ([]ResolveAuditTargetNamesRow, error)
+	// lint:cross-org — the deployment feed's targets (OBS-UX-1 D6): people and organizations only. The
+	// handler admits deployment administrators only.
+	// lint:allow-deleted — a removed person or organization stays named in the events that acted on it.
+	ResolveDeploymentAuditTargetNames(ctx context.Context, arg ResolveDeploymentAuditTargetNamesParams) ([]ResolveDeploymentAuditTargetNamesRow, error)
 	// lint:cross-org — keyed by device id; the caller authorized via the org-scoped node and read the candidate set
 	// from ListCascadeRevokedDevicesForNode.
 	// Restores ONE cascade-revoked device (S13.1 D5), to the address the caller resolved.
