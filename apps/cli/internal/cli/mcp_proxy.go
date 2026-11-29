@@ -574,6 +574,12 @@ func StartManagedMCPToolProxy(ctx context.Context, listen string, gateway MCPGat
 // StartManagedMCPServersProxy is StartManagedMCPToolProxy with the agent's server list, so the forwarder
 // serves one path per MCP server (AI-UX-1).
 func StartManagedMCPServersProxy(ctx context.Context, listen string, gateway MCPGatewaySource, servers MCPServersSource, upstream MCPUpstreamSource, policy MCPPolicySource, authorization MCPAuthorizationSource, stepUp ...MCPStepUpSource) error {
+	return StartManagedLoopback(ctx, listen, nil, gateway, servers, upstream, policy, authorization, stepUp...)
+}
+
+// StartManagedLoopback serves the runtime's loopback listener: MCP as before
+// and, when ai is set, the agent's models under /ai/v1 (AI-UX-2 D6).
+func StartManagedLoopback(ctx context.Context, listen string, ai http.Handler, gateway MCPGatewaySource, servers MCPServersSource, upstream MCPUpstreamSource, policy MCPPolicySource, authorization MCPAuthorizationSource, stepUp ...MCPStepUpSource) error {
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		return errors.New("MCP proxy listener must be loopback")
@@ -582,7 +588,7 @@ func StartManagedMCPServersProxy(ctx context.Context, listen string, gateway MCP
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: listen, Handler: withAILoopback(handler, ai), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

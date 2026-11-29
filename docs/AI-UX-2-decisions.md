@@ -65,14 +65,21 @@ The managed runtime already listens on `127.0.0.1:17100` for MCP. It gains
 `/ai/v1/*`:
 
 - The runtime obtains the short-lived AI credential itself with its runtime
-  credential (`POST /api/v1/agent/runtime/ai-credential`), caches it until
-  30 seconds before expiry, and forwards the request to the credential's
-  `endpoint` with that bearer. A 401 from the gateway drops the cache and
-  retries once.
-- The caller's `Authorization` header is discarded; SDKs may send any key.
-- The loopback guard stays: Host must be the loopback listener, no `Origin`.
-  `GET /ai/v1/models` is allowed; every other method on `/ai/v1/` must be POST
-  with a JSON body. Streaming responses are passed through unbuffered.
+  credential (`POST /api/v1/agent/runtime/ai-credential`) and caches it until
+  30 seconds before expiry. A 401 from the gateway drops the cached credential,
+  so the next request obtains a new one. The request is forwarded to the
+  control plane address the runtime is enrolled with.
+- The caller's `Authorization` header and cookies are discarded; SDKs may send
+  any key.
+- The same browser guard as MCP: Host must be the loopback listener, no
+  `Origin`, no query string. `GET /ai/v1/models` is allowed; every other
+  operation is a POST with a JSON body (chat, completions, embeddings,
+  responses, rerank, images, speech, Anthropic messages). Audio transcription is
+  not offered here because it is a multipart upload, which a browser page can
+  send without a preflight. Streaming responses pass through unbuffered.
+- When the agent has no model access the address answers 503
+  `ai_credential_unavailable` and points to Tunnex; the control plane's reason
+  is not repeated on the host.
 - Access is unchanged: the gateway still decides per request from the agent's
   group policy and assignment. A process on the agent host can already use the
   agent's MCP tools through the same listener; this gives it the agent's models
