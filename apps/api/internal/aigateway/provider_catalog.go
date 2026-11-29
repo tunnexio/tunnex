@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 )
 
 type ProviderCatalogInput struct {
@@ -49,8 +48,8 @@ func (s *Policies) SearchProviderCatalog(ctx context.Context, org, actor uuid.UU
 		}
 	}
 	b := s.probes
-	if !b.admit(org, time.Now()) {
-		return ProviderModelPage{}, apierr.New(429, "ai_provider_probe_limited", "AI provider connection test limit reached")
+	if ok, wait := b.admit(org, time.Now(), operationCatalog); !ok {
+		return ProviderModelPage{}, probeLimited(wait)
 	}
 	defer b.release(org)
 	engine, ok := s.engine.(DraftProviderOperationsEngine)
@@ -112,7 +111,7 @@ func (s *Policies) liveSavedCatalog(ctx context.Context, org uuid.UUID, p Provid
 	}
 	// The draft catalog's limiter: a full window falls back instead of failing.
 	b := s.probes
-	if !b.admit(org, time.Now()) {
+	if ok, _ := b.admit(org, time.Now(), operationCatalog); !ok {
 		return ProviderModelPage{}, false
 	}
 	defer b.release(org)

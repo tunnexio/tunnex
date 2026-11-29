@@ -98,3 +98,19 @@ describe("one name for a server across the agent page", () => {
     expect(document.body.textContent).not.toContain("acme-backoffice");
   });
 });
+
+// AI-UX-2 D4: with MCP off, Activity offers to turn it on and reports no failure.
+describe("agent Activity tab while MCP is off", () => {
+  it("shows the enable control, not an error, and does not ask for calls", async () => {
+    const base = get.getMockImplementation()!;
+    get.mockImplementation(async (path: string, ...rest: unknown[]) => path.endsWith("/agent-features")
+      ? { data: { items: [{ key: "runtime_sync", enabled: true, available: true, required_plan: null }, { key: "mcp", enabled: false, available: true, required_plan: null }] } }
+      : base(path, ...rest));
+    open("activity");
+    expect(await screen.findByText(/Turn on MCP/)).toBeTruthy();
+    expect(screen.queryByText(/MCP calls could not be loaded/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(get.mock.calls.some(([path]) => String(path).endsWith("/mcp-tool-activity"))).toBe(false);
+  });
+});
+

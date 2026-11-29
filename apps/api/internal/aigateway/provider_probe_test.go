@@ -97,24 +97,24 @@ func TestAIProviderProbeBounds(t *testing.T) {
 	b := &providerOperations{windows: map[uuid.UUID]probeWindow{}}
 	now := time.Now()
 	org := uuid.New()
-	if !b.admit(org, now) || b.admit(org, now) {
+	if !probeOK(b, org, now) || probeOK(b, org, now) {
 		t.Fatal("per org")
 	}
 	ids := []uuid.UUID{org}
 	for i := 0; i < 7; i++ {
 		id := uuid.New()
 		ids = append(ids, id)
-		if !b.admit(id, now) {
+		if !probeOK(b, id, now) {
 			t.Fatal("global premature")
 		}
 	}
-	if b.admit(uuid.New(), now) {
+	if probeOK(b, uuid.New(), now) {
 		t.Fatal("global overflow")
 	}
 	for _, id := range ids {
 		b.release(id)
 	}
-	if !b.admit(org, now.Add(time.Minute)) {
+	if !probeOK(b, org, now.Add(time.Minute)) {
 		t.Fatal("window recovery")
 	}
 	b.release(org)
@@ -122,10 +122,10 @@ func TestAIProviderProbeBounds(t *testing.T) {
 	for i := 0; i < 4096; i++ {
 		b.windows[uuid.New()] = probeWindow{start: now, attempts: 6}
 	}
-	if b.admit(uuid.New(), now) {
+	if probeOK(b, uuid.New(), now) {
 		t.Fatal("map overflow")
 	}
-	if !b.admit(uuid.New(), now.Add(time.Minute)) {
+	if !probeOK(b, uuid.New(), now.Add(time.Minute)) {
 		t.Fatal("map expiry")
 	}
 }
@@ -173,7 +173,7 @@ func TestAIProviderProbeCancellationAdmission(t *testing.T) {
 	if err := <-done; usageStatus(err) != 503 {
 		t.Fatal("cancellation", err)
 	}
-	if !s.probes.admit(org, time.Now()) {
+	if !probeOK(s.probes, org, time.Now()) {
 		t.Fatal("cancellation leaked slot")
 	}
 	s.probes.release(org)
@@ -190,4 +190,48 @@ func configureNativeTestEngine(s *Policies, raw string) error {
 func testEngineAdminAuth(r *http.Request) bool {
 	user, password, ok := r.BasicAuth()
 	return ok && user == "fixture-admin" && password == "fixture-admin-password"
+}
+
+func probeOK(b *providerOperations, org uuid.UUID, now time.Time) bool {
+	ok, _ := b.admit(org, now, operationProbe)
+	return ok
+}
+
+// A model search must not spend the connection test budget, and a refusal must
+// say how long to wait (AI-UX-2 D1).
+func TestAIProviderOperationBudgetsAreSeparate(t *testing.T) {
+	b := &providerOperations{windows: map[uuid.UUID]probeWindow{}}
+	now := time.Now()
+	org := uuid.New()
+	for i := 0; i < catalogPerMinute; i++ {
+		if ok, _ := b.admit(org, now, operationCatalog); !ok {
+			t.Fatalf("catalog %d refused", i)
+		}
+		b.release(org)
+	}
+	if ok, wait := b.admit(org, now.Add(20*time.Second), operationCatalog); ok || wait != 40*time.Second {
+		t.Fatalf("catalog overflow: ok=%v wait=%v", ok, wait)
+	}
+	for i := 0; i < probesPerMinute; i++ {
+		if ok, _ := b.admit(org, now.Add(20*time.Second), operationProbe); !ok {
+			t.Fatalf("probe %d refused after searches", i)
+		}
+		b.release(org)
+	}
+	ok, wait := b.admit(org, now.Add(45*time.Second), operationProbe)
+	if ok || wait != 15*time.Second {
+		t.Fatalf("probe overflow: ok=%v wait=%v", ok, wait)
+	}
+	if e := probeLimited(wait); e.Status != 429 || e.RetryAfter != 15 || e.Code != "ai_provider_probe_limited" {
+		t.Fatalf("refusal: %+v", e)
+	}
+	if e := probeLimited(1500 * time.Millisecond); e.RetryAfter != 2 {
+		t.Fatalf("round up: %d", e.RetryAfter)
+	}
+	if ok, _ := b.admit(org, now.Add(time.Minute), operationProbe); !ok {
+		t.Fatal("window recovery")
+	}
+	if ok, wait := b.admit(org, now.Add(time.Minute), operationCatalog); ok || wait != time.Second {
+		t.Fatalf("single flight: ok=%v wait=%v", ok, wait)
+	}
 }

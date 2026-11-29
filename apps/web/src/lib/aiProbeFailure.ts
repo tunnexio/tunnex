@@ -1,7 +1,15 @@
 type Notice = { title: string; description: string };
 const failed = "Connection test failed";
 
-export function aiProbeFailure(httpStatus?: number, failure?: unknown, apiCode?: string): Notice {
+// Retry-After of a Tunnex 429, in whole seconds; undefined when absent or not a
+// sane number, so the caller falls back to the generic wait text.
+export function retryAfterSeconds(value: string | null | undefined): number | undefined {
+  if (!value || !/^\d{1,4}$/.test(value.trim())) return undefined;
+  const n = Number(value.trim());
+  return n >= 1 && n <= 3600 ? n : undefined;
+}
+
+export function aiProbeFailure(httpStatus?: number, failure?: unknown, apiCode?: string, retryAfter?: number): Notice {
   // The API envelope and the upstream response are different HTTP exchanges.
   if (httpStatus && httpStatus >= 400) {
     if (httpStatus === 503 && apiCode === "ai_provider_egress_unavailable") return {
@@ -12,7 +20,7 @@ export function aiProbeFailure(httpStatus?: number, failure?: unknown, apiCode?:
       title: `${failed} · Endpoint network policy denied`,
       description: "The installation network policy does not permit this endpoint. Ask your installation administrator to approve its network access, then retry. No request was sent to the provider.",
     };
-    const description = httpStatus === 429 ? "Too many connection tests. Wait a minute and retry."
+    const description = httpStatus === 429 ? `Tunnex limits how often connection tests can run. ${retryAfter ? `Try again in ${retryAfter} second${retryAfter === 1 ? "" : "s"}.` : "Wait a minute and retry."} Nothing was sent to the provider.`
       : httpStatus === 401 ? "Your Tunnex session has expired. Sign in and retry."
       : httpStatus === 403 ? "Tunnex denied this test. Check your AI management permissions."
       : httpStatus === 409 ? "Saved credentials changed, are disabled, or have not applied. Refresh, or enable and save the credentials, then retry."
