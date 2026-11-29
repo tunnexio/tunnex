@@ -220,7 +220,7 @@ name: it is the "who to ask" contact list, not an access decision.
   - `agent_template:view` (also AI Agents admin): agent groups and members,
     MCP profiles and assignments, an agent group's MCP tool policy, policy
     templates, versions and assignments.
-  - `alerting:view`: alert delivery setting, destinations (host and keyed
+  - `alerting:view` (also network admin, OBS-UX-1 D10): alert delivery setting, destinations (host and keyed
     fingerprint only), subscriptions, deliveries (stable error codes only),
     occurrences.
   - `mfa:view`: organization MFA enforcement.

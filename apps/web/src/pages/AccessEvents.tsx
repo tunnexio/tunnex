@@ -12,7 +12,8 @@ import { useOrg } from "../lib/useOrg";
 import { useAuth } from "../lib/auth";
 import { api, loadOne, type Device, type Loaded, type Member, type Org } from "../lib/api";
 import { relativeAge } from "../lib/format";
-import { ATTRIBUTION_NOTE, accessIdentityOptions, accessIdentityQuery, parseAccessIdentityValue, accessIdentityValue, causeFor, collectorStateLabel, collectorStateTone, decisionLabel, decisionTone, destinationFor, emptyAccessEventsNote, eventTimeline, nextCursor, retentionNote, sourceFor, type AccessIdentityLabels, type AccessIdentityKind, type AccessEvent, type AccessLogHealth } from "../lib/flowlogview";
+import { ATTRIBUTION_NOTE, NO_DAY_RANGE, ZERO_TRUST_OFF_EMPTY, ZERO_TRUST_OFF_NOTE, accessIdentityOptions, accessIdentityQuery, parseAccessIdentityValue, accessIdentityValue, collectorStateLabel, collectorStateTone, dayRangeError, dayRangeStart, decisionLabel, decisionTone, destinationResourceName, emptyAccessEventsNote, eventTimeline, gatewayLabel, namedDestinationFor, nextCursor, reasonFor, retentionNote, retentionWindowNote, sourceFor, withinDayRange, type AccessEventNames, type AccessIdentityLabels, type AccessIdentityKind, type AccessEvent, type AccessLogHealth, type DayRange } from "../lib/flowlogview";
+import { collectForExport, downloadCSV, exportNote, toCSV, type ExportPage } from "../lib/csvexport";
 import type { AgentRow } from "../lib/agentview";
 import "../app-access-workspace.css";
 import "../access-events-workspace.css";
@@ -21,7 +22,8 @@ const IDENTITY_PAGE = 100;
 const UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 type EventPage = { rows: AccessEvent[]; next: ReturnType<typeof nextCursor> };
 const outcomeTitle = (decision: AccessEvent["decision"]) => ({ allow:"Allowed", deny:"Denied", deny_aggregate:"Aggregated denies", terminated:"Terminated", gap:"Integrity gap" })[decision];
-const eventReason = (event: AccessEvent) => { const reason = causeFor(event,() => null); return reason === "n/a" ? event.decision_reason?.replace(/_/g," ") || "Reason not recorded" : reason; };
+const EXPORT_PAGE = 200;
+const validEvents = (fetched: AccessEvent[]) => !fetched.some(event => !event || typeof event.id !== "string" || !event.id || !["allow","deny","deny_aggregate","terminated","gap"].includes(event.decision) || !Number.isFinite(Date.parse(event.created_at)) || !Number.isFinite(Date.parse(event.occurred_at))) && new Set(fetched.map(event => event.id)).size === fetched.length;
 type AgentPage = { items?: AgentRow[]; next_cursor?: string | null };
 
 function currentMemberLabel(member: Member): string {
@@ -102,11 +104,20 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
   const [beamShareDraft, setBeamShareDraft] = useState("");
   const [selected, setSelected] = useState<AccessEvent | null>(null);
   const [stage, setStage] = useState<"overview" | "evidence">("overview");
+  // OBS-UX-1: what the page reads once per visit to say more than ids. Each is absent when it could not
+  // be read, and the page then shows what it showed before.
+  const [zeroTrustOff, setZeroTrustOff] = useState(false);
+  const [resourceNames, setResourceNames] = useState<Map<string, string> | null>(null);
+  const [ruleIDs, setRuleIDs] = useState<Set<string> | null>(null);
+  const [retention, setRetention] = useState<{ days: number; rowCap: number } | null>(null);
+  const [range, setRange] = useState<DayRange>(NO_DAY_RANGE), [rangeDraft, setRangeDraft] = useState<DayRange>(NO_DAY_RANGE);
+  const [exporting, setExporting] = useState(false), [exportStatus, setExportStatus] = useState<{ text: string; failed: boolean } | null>(null);
+  const contextEpoch = useRef(0);
   const cache = useRef<EventPage[]>([]);
   const pending = useRef<{ index: number; cursor: ReturnType<typeof nextCursor> }>({ index: 0, cursor: null });
   const queryEpoch = useRef(0), healthEpoch = useRef(0), identityEpoch = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => () => { queryEpoch.current++; healthEpoch.current++; identityEpoch.current++; }, []);
+  useEffect(() => () => { queryEpoch.current++; healthEpoch.current++; identityEpoch.current++; contextEpoch.current++; }, []);
   useEffect(() => { if (selected) heading.current?.focus(); }, [selected?.id, stage]);
 
   const resetPage = useCallback(() => {
@@ -156,11 +167,26 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
     if (!valid) { setHealth(null); setHealthError("Could not load collector status."); return; }
     setHealth(data as AccessLogHealth);
   }, []);
+  const loadContext = useCallback(async (target: Org) => {
+    const epoch = ++contextEpoch.current;
+    const path = { orgId: target.id };
+    const [mode, resources, rules, kept] = await Promise.all([
+      loadOne(() => api.GET("/api/v1/organizations/{orgId}/zero-trust-mode", { params: { path } })),
+      loadOne(() => api.GET("/api/v1/organizations/{orgId}/resources", { params: { path } })),
+      loadOne(() => api.GET("/api/v1/organizations/{orgId}/policies", { params: { path } })),
+      loadOne(() => api.GET("/api/v1/organizations/{orgId}/access-event-retention", { params: { path } })),
+    ]);
+    if (epoch !== contextEpoch.current) return;
+    setZeroTrustOff(mode.ok && mode.data?.mode === "off");
+    setResourceNames(resources.ok && Array.isArray(resources.data) ? new Map(resources.data.filter(resource => resource && typeof resource.id === "string").map(resource => [resource.id, (typeof resource.label === "string" && resource.label.trim()) || resource.name])) : null);
+    setRuleIDs(rules.ok && Array.isArray(rules.data) ? new Set(rules.data.filter(rule => rule && typeof rule.id === "string").map(rule => rule.id)) : null);
+    setRetention(kept.ok && kept.data && Number.isInteger(kept.data.retention_days) && Number.isInteger(kept.data.row_cap) ? { days: kept.data.retention_days, rowCap: kept.data.row_cap } : null);
+  }, []);
   useEffect(() => {
     if (!org) return;
-    void loadIdentities(org); if (source === "network") void loadHealth(org);
-    return () => { identityEpoch.current++; healthEpoch.current++; };
-  }, [org?.id, loadIdentities, loadHealth, source]);
+    void loadIdentities(org); if (source === "network") { void loadHealth(org); void loadContext(org); }
+    return () => { identityEpoch.current++; healthEpoch.current++; contextEpoch.current++; };
+  }, [org?.id, loadIdentities, loadHealth, loadContext, source]);
 
   const loadPage = useCallback(async (index: number, cursor: ReturnType<typeof nextCursor>) => {
     if (!org) return;
@@ -169,19 +195,21 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
     const result = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/access-events", { params: { path: { orgId: org.id }, query: {
       limit: pageSize + 1, denies_only: deniesOnly || undefined,
       ...(source === "beam" ? { source, share_id: beamShareID || undefined } : {}),
-      ...accessIdentityQuery(associatedDevice ? accessIdentityValue("device", associatedDevice) : identityValue), ...(cursor ?? {}),
+      ...accessIdentityQuery(associatedDevice ? accessIdentityValue("device", associatedDevice) : identityValue), ...(cursor ?? dayRangeStart(range) ?? {}),
     } } }));
     if (epoch !== queryEpoch.current) return;
     setBusy(false);
     if (!result.ok || !Array.isArray(result.data)) { setError(result.ok ? "The server did not return access events." : result.error === "Could not load." ? "Could not load access events." : result.error); return; }
     const fetched = result.data as AccessEvent[];
-    if (fetched.some(event => !event || typeof event.id !== "string" || !event.id || !["allow","deny","deny_aggregate","terminated","gap"].includes(event.decision) || !Number.isFinite(Date.parse(event.created_at)) || !Number.isFinite(Date.parse(event.occurred_at))) || new Set(fetched.map(event => event.id)).size !== fetched.length) { setError("The server returned incomplete access-event evidence. Refresh to try again."); return; }
+    if (!validEvents(fetched)) { setError("The server returned incomplete access-event evidence. Refresh to try again."); return; }
     if (cursor && fetched.some(event => cache.current.slice(0,index).some(item => item.rows.some(previous => previous.id === event.id)))) { setError("Event history did not advance. Refresh before continuing."); return; }
-    const items = fetched.slice(0, pageSize);
-    const next = fetched.length > pageSize ? nextCursor(items) : null;
+    // OBS-UX-1 D4: the list is newest first, so the first row older than the range ends it.
+    const served = fetched.slice(0, pageSize);
+    const { rows: items, ended } = withinDayRange(served, range);
+    const next = !ended && fetched.length > pageSize ? nextCursor(served) : null;
     cache.current = [...cache.current.slice(0,index), { rows: items, next }];
     setRows(items); setPage(index + 1); setHasNext(!!next); setReady(true);
-  }, [org?.id, pageSize, deniesOnly, source, beamShareID, associatedDevice, identityValue]);
+  }, [org?.id, pageSize, deniesOnly, source, beamShareID, associatedDevice, identityValue, range]);
   useEffect(() => { resetPage(); if (org) void loadPage(0,null); }, [loadPage, resetPage, reloadRevision]);
   function changePage(next: number) {
     if (busy || next < 1 || (next > page && !hasNext)) return;
@@ -190,7 +218,33 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
     const cursor = cache.current[next - 2]?.next;
     if (cursor) void loadPage(next - 1,cursor);
   }
-  function refresh() { prepareFilterReload(); if (org) { void loadIdentities(org); if (source === "network") void loadHealth(org); } }
+  function refresh() { prepareFilterReload(); if (org) { void loadIdentities(org); if (source === "network") { void loadHealth(org); void loadContext(org); } } }
+  const clearFilters = () => { prepareFilterReload(); setDeniesOnly(false); setIdentityValue(""); setAssociatedDevice(""); setHistoricalIdentityID(""); setBeamShareDraft(""); setBeamShareID(""); setRange(NO_DAY_RANGE); setRangeDraft(NO_DAY_RANGE); };
+  const rangeError = dayRangeError(rangeDraft);
+  // OBS-UX-1 D9: the network events matching the filters in effect, through the API the page reads.
+  async function exportEvents() {
+    if (!org || exporting) return;
+    const orgId = org.id, filters = { denies_only: deniesOnly || undefined, ...accessIdentityQuery(associatedDevice ? accessIdentityValue("device", associatedDevice) : identityValue) }, days = range;
+    const names: AccessEventNames = eventNames, labelFor = labelsFor;
+    setExporting(true); setExportStatus(null);
+    let ended = false;
+    const result = await collectForExport<AccessEvent, { cursor_ts: string; cursor_id?: string }>(async (cursor): Promise<ExportPage<AccessEvent, { cursor_ts: string; cursor_id?: string }>> => {
+      if (ended) return { ok: true, rows: [], next: null };
+      const page = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/access-events", { params: { path: { orgId }, query: { limit: EXPORT_PAGE, ...filters, ...(cursor ?? dayRangeStart(days) ?? {}) } } }));
+      if (!page.ok) return { ok: false, error: page.error };
+      if (!Array.isArray(page.data) || !validEvents(page.data as AccessEvent[])) return { ok: false, error: "The server returned incomplete access-event evidence." };
+      const fetched = page.data as AccessEvent[], cut = withinDayRange(fetched, days);
+      ended = cut.ended;
+      return { ok: true, rows: cut.rows, next: !cut.ended && fetched.length === EXPORT_PAGE ? nextCursor(fetched) : null };
+    });
+    setExporting(false);
+    if (!result.ok) { setExportStatus({ text: `Could not export access events. ${result.error}`, failed: true }); return; }
+    if (result.rows.length > 0) downloadCSV("access-events", toCSV(
+      ["Observed (UTC)", "Received (UTC)", "Outcome", "Source", "Source address", "Destination", "Destination address", "Port", "Protocol", "Reason", "Denies counted", "Gateway", "Rule ID", "Event ID"],
+      result.rows.map(event => { const labels = labelFor(event); return [event.occurred_at, event.created_at, outcomeTitle(event.decision), labels.agent || labels.device || labels.person || sourceFor(event, labels), event.src_ip, destinationResourceName(event, names) ?? "", event.dst_ip, event.dst_port ?? "", event.protocol, reasonFor(event, names), event.deny_count ?? "", event.node_id ? names.gateways?.get(event.node_id) ?? event.node_id : "", event.rule_id ?? "", event.id]; }),
+    ));
+    setExportStatus({ text: exportNote(result.rows.length, result.truncated), failed: false });
+  }
   const humanDevices = devices.filter(device => device.kind !== "agent");
   const memberLabels = new Map(members.map(member => [member.user_id,currentMemberLabel(member)]));
   const deviceLabels = new Map(humanDevices.map(device => [device.id,device.name]));
@@ -210,7 +264,9 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
   const historicalUUID = historicalIdentityID.trim().toLowerCase();
   const historicalUUIDValid = UUID_PATTERN.test(historicalUUID);
   const historicalUUIDInvalid = historicalIdentityID.length > 0 && !historicalUUIDValid;
-  const hasFilters = deniesOnly || !!identityValue || !!beamShareID;
+  const hasFilters = deniesOnly || !!identityValue || !!beamShareID || !!range.from || !!range.to;
+  const eventNames: AccessEventNames = { resources: resourceNames, rules: ruleIDs, gateways: health?.gateway_collectors ? new Map(health.gateway_collectors.map(collector => [collector.node_id, collector.name])) : null };
+  const showZeroTrustOff = source === "network" && zeroTrustOff;
   const rn = health ? retentionNote(health) : null;
   const outcomeClass = (event: AccessEvent) => { const tone = decisionTone(event.decision); return `event-outcome is-${tone}`; };
   const openEvent = (event: AccessEvent) => { setStage("overview"); setSelected(event); };
@@ -225,16 +281,25 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
         <select aria-label="Source identity" value={identityValue} onChange={event => { prepareFilterReload(); setIdentityValue(event.target.value); setAssociatedDevice(""); }}><option value="">All sources</option>{([ ["People",identities.people], ["Devices", source === "network" ? identities.devices : []], ["AI agents",source === "network" ? identities.agents : []] ] as const).map(([label,items]) => !!items.length && <optgroup key={label} label={label}>{items.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</optgroup>)}</select>
         {identitiesBusy && <span role="status" className="event-muted">Loading current labels…</span>}
         <span className="event-page-meta">{ready ? `${rows.length} records · newest first` : ""}</span>
+        {source === "network" && <Button variant="ghost" disabled={busy || exporting || !ready} onClick={() => void exportEvents()}>{exporting ? "Exporting…" : "Export CSV"}</Button>}
       </div>
+      {exportStatus && <p role={exportStatus.failed ? "alert" : "status"} className="event-health-note" data-testid="access-export-status">{exportStatus.text}</p>}
+      {showZeroTrustOff && <p className="event-health-note is-warn" data-testid="access-zero-trust-off">{ZERO_TRUST_OFF_NOTE}</p>}
       {source === "network" && chosenIdentity?.kind === "person" && <div className="event-associated"><label>Associated device<select aria-label="Associated device" value={associatedDevice} onChange={event => { prepareFilterReload(); setAssociatedDevice(event.target.value); }}><option value="">All activity recorded for this person</option>{associatedDevices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label><span>{associatedDevice ? "Showing this device’s history across recorded owners." : associatedDevices.length ? `${associatedDevices.length} devices currently assigned to this person` : "No currently assigned devices found."}</span></div>}
       <details className="event-disclosure event-filter-disclosure"><summary>More filters{hasFilters && <span>Filters applied</span>}</summary><div className="event-filter-options">
+        <form aria-label="Filter by date received" onSubmit={event => { event.preventDefault(); if (rangeError) return; prepareFilterReload(); setRange({ ...rangeDraft }); }}>
+          <label>Received from<input type="date" aria-label="Received from" value={rangeDraft.from} onChange={event => setRangeDraft(current => ({ ...current, from: event.target.value }))} /></label>
+          <label>Received to<input type="date" aria-label="Received to" value={rangeDraft.to} aria-invalid={!!rangeError || undefined} onChange={event => setRangeDraft(current => ({ ...current, to: event.target.value }))} /></label>
+          <Button variant="ghost" type="submit" disabled={!!rangeError || (rangeDraft.from === range.from && rangeDraft.to === range.to)}>Apply dates</Button>
+          {rangeError ? <p role="alert">{rangeError}</p> : <p className="event-muted">Whole days in your time zone, by the time the control plane received the event.</p>}
+        </form>
         <form aria-label="Filter by historical identity UUID" onSubmit={event => { event.preventDefault(); if (!historicalUUIDValid) return; prepareFilterReload(); setIdentityValue(accessIdentityValue(historicalIdentityKind,historicalUUID)); setAssociatedDevice(""); }}>
           <label>Identity type<select aria-label="Historical identity type" value={historicalIdentityKind} onChange={event => setHistoricalIdentityKind(event.target.value as AccessIdentityKind)}><option value="person">Person</option>{source === "network" && <><option value="device">Device</option><option value="agent">AI agent</option></>}</select></label>
           <label>Historical UUID<input aria-label="Historical identity UUID" aria-invalid={historicalUUIDInvalid || undefined} aria-describedby={historicalUUIDInvalid ? "historical-identity-uuid-error" : undefined} value={historicalIdentityID} onChange={event => setHistoricalIdentityID(event.target.value)} placeholder="Exact identity UUID" spellCheck={false} autoComplete="off" /></label><Button variant="ghost" type="submit" disabled={!historicalUUIDValid}>Apply UUID</Button>
           {historicalUUIDInvalid && <p id="historical-identity-uuid-error" role="alert">Enter a complete UUID in xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx format.</p>}
         </form>
         {source === "beam" && <form onSubmit={event => { event.preventDefault(); const id=beamShareDraft.trim(); if (id && !UUID_PATTERN.test(id)) return; prepareFilterReload(); setBeamShareID(id); }}><label>Share ID<input aria-label="Share ID" value={beamShareDraft} onChange={event => setBeamShareDraft(event.target.value)} maxLength={36} placeholder="Exact share UUID" pattern="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}" /></label><Button variant="ghost" type="submit">Filter share</Button>{beamShareID && <Button variant="ghost" onClick={() => { prepareFilterReload(); setBeamShareDraft(""); setBeamShareID(""); }}>Clear share</Button>}</form>}
-        {hasFilters && <Button variant="ghost" onClick={() => { prepareFilterReload(); setDeniesOnly(false); setIdentityValue(""); setAssociatedDevice(""); setHistoricalIdentityID(""); setBeamShareDraft(""); setBeamShareID(""); }}>Clear filters</Button>}
+        {hasFilters && <Button variant="ghost" onClick={clearFilters}>Clear filters</Button>}
       </div></details>
       {identitiesError && <LoadRetry error={identitiesError} onRetry={() => void loadIdentities(org)} />}
       {error && <LoadRetry error={error} onRetry={() => void loadPage(pending.current.index,pending.current.cursor)} />}
@@ -242,26 +307,26 @@ function AccessEventsWorkspace({ source }: { source: "network" | "beam" }) {
         <table className="event-table" aria-label="Access events" aria-busy={busy}><caption className="sr-only">Access events</caption><colgroup><col style={{width:"17%"}} /><col style={{width:"40%"}} /><col style={{width:"27%"}} /><col style={{width:"16%"}} /></colgroup><thead><tr><th>Outcome</th><th>Flow</th><th>Decision evidence</th><th>Observed</th></tr></thead><tbody>
           {rows.map(event => { const labels=labelsFor(event); const label=labels.agent || labels.device || labels.person; return <tr key={event.id}>
             <td><button type="button" className={outcomeClass(event)} data-decision={event.decision} aria-label={`View ${decisionLabel(event.decision)} event details`} onClick={() => openEvent(event)}>{outcomeTitle(event.decision)}</button></td>
-            <td><button type="button" className="event-flow" onClick={() => openEvent(event)}><span aria-hidden={!!label}>{label || sourceFor(event,labels)}</span>{label && <span className="sr-only">{sourceFor(event,labels)}</span>}<small>→ {destinationFor(event)}</small></button><span className="event-protocol">{event.beam ? "Shared app" : event.protocol}{event.dst_port ? ` · ${event.dst_port}` : ""}</span></td>
-            <td className="event-muted">{eventReason(event)}</td><td><time dateTime={event.occurred_at} title={new Date(event.occurred_at).toLocaleString()}>{relativeAge(event.occurred_at)}</time></td>
+            <td><button type="button" className="event-flow" onClick={() => openEvent(event)}><span aria-hidden={!!label}>{label || sourceFor(event,labels)}</span>{label && <span className="sr-only">{sourceFor(event,labels)}</span>}<small>→ {namedDestinationFor(event,eventNames)}</small></button><span className="event-protocol">{event.beam ? "Shared app" : event.protocol}{event.dst_port ? ` · ${event.dst_port}` : ""}</span></td>
+            <td className="event-muted">{reasonFor(event,eventNames)}</td><td><time dateTime={event.occurred_at} title={new Date(event.occurred_at).toLocaleString()}>{relativeAge(event.occurred_at)}</time></td>
           </tr>; })}
-          {!rows.length && <tr><td colSpan={4}><div className="event-empty"><h2>{page > 1 ? "No events on this page" : hasFilters ? "No matching events" : "No events recorded"}</h2><p>{page > 1 ? "Older records may have expired. Go back or refresh to read the latest activity." : source === "beam" ? "No retained Local Sharing access events match the current filters." : hasFilters ? "No retained access events match the current filters." : emptyAccessEventsNote(health,healthError !== null)}</p>{hasFilters && <Button variant="ghost" onClick={() => { prepareFilterReload(); setDeniesOnly(false); setIdentityValue(""); setAssociatedDevice(""); setBeamShareID(""); setBeamShareDraft(""); }}>Clear filters</Button>}</div></td></tr>}
+          {!rows.length && <tr><td colSpan={4}><div className="event-empty"><h2>{page > 1 ? "No events on this page" : hasFilters ? "No matching events" : "No events recorded"}</h2><p>{page > 1 ? "Older records may have expired. Go back or refresh to read the latest activity." : source === "beam" ? "No retained Local Sharing access events match the current filters." : hasFilters ? "No retained access events match the current filters." : showZeroTrustOff ? ZERO_TRUST_OFF_EMPTY : emptyAccessEventsNote(health,healthError !== null)}</p>{hasFilters && <Button variant="ghost" onClick={clearFilters}>Clear filters</Button>}</div></td></tr>}
         </tbody></table>
         <AppAccessPagination page={page} pageSize={pageSize} count={rows.length} hasNext={hasNext} busy={busy} maxOffset={null} firstItem={cache.current.slice(0,page-1).reduce((n,item) => n + item.rows.length,1)} onPageChange={changePage} onPageSizeChange={size => { prepareFilterReload(); setPageSize(size); }} />
       </>}
       {source === "network" ? <details className="event-disclosure" aria-label="Gateway collector status"><summary><span>Collection health</span><span className={healthError || health?.retention_failed || health?.gateway_collectors?.some(c => ["danger","warn"].includes(collectorStateTone(c.state))) ? "event-health-attention" : undefined}>{healthError ? "Status unavailable" : health?.retention_failed ? "Retention sweep failed" : !health ? "Checking collectors…" : health?.gateway_collectors?.length ? `${health.gateway_collectors.length} collectors · ${health.gateway_collectors.filter(c => ["danger","warn"].includes(collectorStateTone(c.state))).length} need attention` : "No collector reports"}</span></summary>
-        {healthError ? <LoadRetry error={healthError} onRetry={() => void loadHealth(org)} /> : healthBusy && !health ? <Loading label="Loading collector status…" /> : health && <>{rn && <p className={`event-health-note is-${rn.tone}`}>{rn.text}{health.retention_last_sweep ? ` · ${relativeAge(health.retention_last_sweep)}` : ""}</p>}<CollectorInventory health={health} /></>}
+        {healthError ? <LoadRetry error={healthError} onRetry={() => void loadHealth(org)} /> : healthBusy && !health ? <Loading label="Loading collector status…" /> : health && <>{retention && <p className="event-health-note" data-testid="access-retention-window">{retentionWindowNote(retention.days,retention.rowCap)}</p>}{rn && <p className={`event-health-note is-${rn.tone}`}>{rn.text}{health.retention_last_sweep ? ` · ${relativeAge(health.retention_last_sweep)}` : ""}</p>}<CollectorInventory health={health} /></>}
       </details> : <details className="event-disclosure"><summary>About these records</summary><p>Local Sharing access comes from durable control-plane audit records. Retention follows Audit Log policy; network flow sequence and gateway collector health do not apply.</p><p>Reviewer IDs are recorded from authenticated browser authority; names are current labels only. These records contain no gateway flow evidence.</p></details>}
     </div>
     {selected && <section className="event-detail">
       <nav className="event-breadcrumb" aria-label="Access event breadcrumb"><button type="button" onClick={() => setSelected(null)}>{source === "beam" ? "Local Sharing access" : "Network events"}</button><span aria-hidden="true">/</span><span>Event {selected.id.slice(-8)}</span></nav>
-      <div className="event-detail-heading"><div><h1>{outcomeTitle(selected.decision)}</h1><p>{eventReason(selected)}</p></div><time dateTime={selected.occurred_at}>{new Date(selected.occurred_at).toLocaleString()}</time></div>
+      <div className="event-detail-heading"><div><h1>{outcomeTitle(selected.decision)}</h1><p>{reasonFor(selected,eventNames)}</p></div><time dateTime={selected.occurred_at}>{new Date(selected.occurred_at).toLocaleString()}</time></div>
       <div className="event-detail-layout"><nav className="event-detail-path" aria-label="Access event detail sections">{(["overview","evidence"] as const).map(value => <button key={value} type="button" aria-current={stage === value ? "step" : undefined} onClick={() => setStage(value)}>{value === "overview" ? "Overview" : "Evidence"}</button>)}</nav><div className="event-detail-stage"><ResourceSummary title={stage === "overview" ? "Overview" : "Technical evidence"} headingLevel={2} headingRef={heading} footer={<Button variant="ghost" onClick={() => setSelected(null)}>Back to events</Button>}>
         {selected.beam ? (stage === "overview" ? <BeamAccessEvidence event={selected} reviewerLabel={labelsFor(selected).person} /> : <><dl className="event-facts tnx-resource-facts tnx-resource-facts-three"><Fact label="Audit event ID" value={selected.id} /><Fact label="Recorded reviewer ID" value={selected.src_user_id || "Not recorded"} /><Fact label="Share ID" value={selected.beam.share_id} /><Fact label="Recorded" value={selected.created_at} /></dl><p className="event-detail-note">Control-plane audit evidence. Gateway flow and policy evidence do not apply.</p></>) : stage === "overview" ? <>
-          <dl className="event-facts tnx-resource-facts tnx-resource-facts-three"><Fact label="Source" value={labelsFor(selected).agent || labelsFor(selected).device || labelsFor(selected).person || sourceFor(selected,labelsFor(selected))} /><Fact label="Destination" value={destinationFor(selected)} /><Fact label="Protocol" value={`${selected.protocol}${selected.dst_port ? ` · ${selected.dst_port}` : ""}`} /><Fact label="Decision reason" value={eventReason(selected)} /><Fact label="Observed" value={new Date(selected.occurred_at).toLocaleString()} /></dl>
+          <dl className="event-facts tnx-resource-facts tnx-resource-facts-three"><Fact label="Source" value={labelsFor(selected).agent || labelsFor(selected).device || labelsFor(selected).person || sourceFor(selected,labelsFor(selected))} /><Fact label="Destination" value={namedDestinationFor(selected,eventNames)} /><Fact label="Protocol" value={`${selected.protocol}${selected.dst_port ? ` · ${selected.dst_port}` : ""}`} /><Fact label="Decision reason" value={reasonFor(selected,eventNames)} /><Fact label="Observed" value={new Date(selected.occurred_at).toLocaleString()} /></dl>
           <p className="event-detail-note">Names reflect current records. Recorded ownership does not identify who initiated the traffic.</p>
           <div className="event-detail-actions">{(selected.decision === "deny" || selected.decision === "deny_aggregate") && (selected.src_agent_id || selected.src_device_id) && selected.dst_ip && selected.dst_port && (selected.protocol === "tcp" || selected.protocol === "udp") && <Link className={buttonVariants({ variant: "outline" })} to={accessTestLink({ kind: selected.src_agent_id || selected.src_kind === "agent" ? "agent" : "device", id: (selected.src_agent_id || selected.src_device_id)!, destination: selected.dst_ip, protocol: selected.protocol, port: selected.dst_port })}>Why was this denied?</Link>}{selected.src_user_id && <Button variant="ghost" onClick={() => { const id=selected.src_user_id!; prepareFilterReload(); setAssociatedDevice(""); setIdentityValue(accessIdentityValue("person",id)); }}>Filter by this person</Button>}{(selected.src_agent_id || selected.src_device_id) && <Button variant="ghost" onClick={() => { const event=selected; prepareFilterReload(); setAssociatedDevice(""); setIdentityValue(accessIdentityValue(event.src_agent_id || event.src_kind === "agent" ? "agent" : "device",event.src_agent_id || event.src_device_id!)); }}>Filter by this {selected.src_agent_id || selected.src_kind === "agent" ? "agent" : "device"}</Button>}</div>
-        </> : <><dl className="event-facts tnx-resource-facts tnx-resource-facts-three"><Fact label="Event ID" value={selected.id} /><Fact label="Sequence" value={selected.seq} /><Fact label="Ingested" value={selected.created_at} /><Fact label="Policy" value={selected.policy_version ? `v${selected.policy_version}` : "not recorded"} /><Fact label="Policy hash" value={selected.policy_hash ?? "not recorded"} /><Fact label="Source config" value={selected.src_config_revision ?? "not recorded"} /><Fact label="Gateway" value={selected.node_id ?? "not recorded"} /><Fact label="Rule ID" value={selected.rule_id ?? "not recorded"} /></dl><h3>Evidence trace</h3><ol className="event-trace">{eventTimeline(selected).map(item => <li key={item}>{item}</li>)}</ol><p className="event-detail-note">{ATTRIBUTION_NOTE}</p></>}
+        </> : <><dl className="event-facts tnx-resource-facts tnx-resource-facts-three"><Fact label="Event ID" value={selected.id} /><Fact label="Sequence" value={selected.seq} /><Fact label="Ingested" value={selected.created_at} /><Fact label="Policy" value={selected.policy_version ? `v${selected.policy_version}` : "not recorded"} /><Fact label="Policy hash" value={selected.policy_hash ?? "not recorded"} /><Fact label="Source config" value={selected.src_config_revision ?? "not recorded"} /><Fact label="Gateway" value={gatewayLabel(selected.node_id,eventNames)} /><Fact label="Rule ID" value={selected.rule_id ?? "not recorded"} /></dl><h3>Evidence trace</h3><ol className="event-trace">{eventTimeline(selected).map(item => <li key={item}>{item}</li>)}</ol><p className="event-detail-note">{ATTRIBUTION_NOTE}</p></>}
       </ResourceSummary>
       </div></div>
     </section>}

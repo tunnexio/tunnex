@@ -77,8 +77,9 @@ describe("RBAC-1 navigation per role", () => {
     expect(visible("agents-admin")).toEqual(["/access", "/access-events", "/agents", "/approvals", "/mcp", "/users/groups"].sort());
     expect(seesOrgAudit(["agents-admin"])).toBe(false);
   });
-  it("network admin sees the network and devices, not people, AI or agents", () => {
-    expect(visible("network-admin")).toEqual(["/access", "/access-events", "/devices/approvals", "/devices/posture", "/gateways", "/kubernetes", "/sites", "/users/groups"].sort());
+  // OBS-UX-1 D10: Alerts lists the failures of what this role runs.
+  it("network admin sees the network, devices and Alerts, not people, AI or agents", () => {
+    expect(visible("network-admin")).toEqual(["/access", "/access-events", "/alerts", "/devices/approvals", "/devices/posture", "/gateways", "/kubernetes", "/sites", "/users/groups"].sort());
     expect(administersNetwork(["network-admin"])).toBe(true);
     expect(seesOrgAudit(["network-admin"])).toBe(false);
   });

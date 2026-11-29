@@ -31,7 +31,7 @@ var rbac1Grants = map[string][]Permission{
 		PermFQDNResourceView, PermGatewayManage, PermIPsecManage, PermK8sAPIManage, PermK8sHAManage,
 		PermK8sHAView, PermK8sManage, PermK8sScopeApprove, PermK8sScopeManage, PermK8sScopeView, PermMemberList,
 		PermOrgView, PermPolicyRuleManage, PermPolicyView, PermResourceManage, PermSiteManage,
-		PermDeviceHealthView, PermSiteView, PermK8sView,
+		PermDeviceHealthView, PermSiteView, PermK8sView, PermAlertingView,
 	},
 	RoleHelpdesk: {
 		PermDeviceApprove, PermDeviceRestore, PermDeviceView, PermMemberList, PermMfaReset, PermOrgView,
@@ -228,7 +228,9 @@ func TestRBAC1CanManageMembershipSharedFixture(t *testing.T) {
 // manages the area; never by member, helpdesk (unless it manages the area) or the agent.
 func TestRBAC1ViewPermissionsReachTheAuditor(t *testing.T) {
 	for perm, managers := range map[Permission][]string{
-		PermAgentTemplateView: {RoleAgentsAdmin}, PermAlertingView: nil, PermMfaView: nil,
+		PermAgentTemplateView: {RoleAgentsAdmin}, PermMfaView: nil,
+		// OBS-UX-1 D10: alerts are about what network admin runs (gateways, sites, IPsec, Kubernetes).
+		PermAlertingView:     {RoleNetworkAdmin},
 		PermDeviceHealthView: {RoleNetworkAdmin}, PermSiteView: {RoleNetworkAdmin},
 		PermK8sView: {RoleNetworkAdmin, RoleOperator}, PermInvitationView: nil,
 	} {

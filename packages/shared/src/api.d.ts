@@ -14750,6 +14750,8 @@ export interface components {
             action: string;
             target_type?: string;
             target_id?: string;
+            /** @description Today's name of the target, when it is a kind the audit log names and it still exists in the organization being read. Not the name at the time of the event. Vault credentials and Local Sharing shares are never named here. */
+            target_name?: string;
             details: {
                 [key: string]: unknown;
             };

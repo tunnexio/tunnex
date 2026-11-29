@@ -486,6 +486,8 @@ var rolePermissions = map[string]map[Permission]bool{
 		PermDeviceView: true, PermDeviceApprove: true, PermDeviceApprovalManage: true, PermDeviceRestore: true,
 		PermDeviceTransfer: true, PermDeviceHealthManage: true,
 		PermDeviceHealthView: true, PermSiteView: true, PermK8sView: true,
+		// OBS-UX-1 D10: the failures of what this role runs are listed on Alerts. Read-only.
+		PermAlertingView: true,
 	},
 	// RoleHelpdesk (RBAC-1) helps people get connected. Its device and MFA actions refuse a person who holds
 	// an admin-grade role (HelpdeskCeilingApplies); the handlers enforce that.

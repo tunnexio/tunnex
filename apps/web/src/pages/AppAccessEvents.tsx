@@ -7,6 +7,7 @@ import { useAuth } from "../lib/auth";
 import { relativeAge } from "../lib/format";
 import { Button, ErrorText, Loading, RefreshButton } from "../components/ui";
 import AccessEventSources from "../components/AccessEventSources";
+import { useAppAccessEventNames } from "../lib/appAccessEventNames";
 import AppAccessPagination from "../components/AppAccessPagination";
 import { ResourceSummary } from "../components/ResourceSummary";
 import "../app-access-workspace.css";
@@ -53,7 +54,7 @@ export const eventReasonText: Record<string, string> = {
   connection_closed: "Connection closed", self: "Ended by the user", admin: "Ended by an administrator", recovery: "Recovered after a restart",
   infrastructure_unavailable: "Gateway or proxy unavailable", dropped_events: "Some events were not recorded",
 };
-const appLabel = (id: string) => `${id.slice(0,4)}…${id.slice(-8)}`;
+const shortId = (id: string) => `${id.slice(0,4)}…${id.slice(-8)}`;
 
 export default function AppAccessEvents() {
   const { org } = useOrg();
@@ -76,6 +77,11 @@ function ApplicationEventsWorkspace() {
   const cache=useRef<Feed[]>([]), epoch=useRef(0);
   const pending=useRef<{ index:number;cursor?:Cursor }>({index:0});
   const heading=useRef<HTMLHeadingElement>(null);
+  // OBS-UX-1 D3: today's application and people names. When a list cannot be read, or the application
+  // or person no longer exists, the shortened id is shown as before.
+  const { appNames,people }=useAppAccessEventNames(org?.id,refresh);
+  const appLabel=(id:string) => appNames.get(id.toLowerCase()) ?? shortId(id);
+  const personLabel=(id?:string) => id ? people.get(id.toLowerCase()) ?? shortId(id) : "Not recorded";
   useEffect(() => { if (selected) heading.current?.focus(); },[selected?.id,stage]);
   async function load(index=0,cursor?:Cursor) {
     if (!org || !valid) return;
@@ -130,17 +136,17 @@ function ApplicationEventsWorkspace() {
       {!valid && <ErrorText>This event link has an invalid filter. Correct the IDs before loading history.</ErrorText>}
       {error && <div><ErrorText>{error}</ErrorText><Button variant="ghost" disabled={!valid || busy} onClick={() => void load(pending.current.index,pending.current.cursor)}>Retry application events</Button></div>}
       {!feed && busy ? <Loading label="Loading application events…" /> : feed && <>
-        <table className="event-table" aria-label="Application access event history" aria-busy={busy}><caption className="sr-only">Application access event history</caption><colgroup><col style={{width:"19%"}} /><col style={{width:"20%"}} /><col style={{width:"27%"}} /><col style={{width:"21%"}} /><col style={{width:"13%"}} /></colgroup><thead><tr><th>Outcome</th><th>Application</th><th>Event</th><th>Reason</th><th>Recorded</th></tr></thead><tbody>{feed.items.map(event => <tr key={event.id}>
+        <table className="event-table" aria-label="Application access event history" aria-busy={busy}><caption className="sr-only">Application access event history</caption><colgroup><col style={{width:"15%"}} /><col style={{width:"19%"}} /><col style={{width:"17%"}} /><col style={{width:"18%"}} /><col style={{width:"19%"}} /><col style={{width:"12%"}} /></colgroup><thead><tr><th>Outcome</th><th>Application</th><th>Person</th><th>Event</th><th>Reason</th><th>Recorded</th></tr></thead><tbody>{feed.items.map(event => <tr key={event.id}>
           <td><button type="button" className={`event-outcome is-${["denied","failed"].includes(event.outcome) ? "bad" : event.outcome === "allowed" ? "ok" : "neutral"}`} aria-label={`View ${label(event.kind)} event`} onClick={() => { setSelected(event); setStage("overview"); }}>{label(event.outcome)}</button></td>
           <td><Link className="event-flow" title={event.app_id} to={`/app-access/applications/${event.app_id}`}>{appLabel(event.app_id)}</Link></td>
-          <td>{label(event.kind)}</td><td className="event-muted">{(eventReasonText[event.reason] ?? "Other")}</td><td><time dateTime={event.created_at} title={new Date(event.created_at).toLocaleString()}>{relativeAge(event.created_at)}</time></td>
-        </tr>)}{!feed.items.length && <tr><td colSpan={5}><div className="event-empty"><h2>{page > 1 ? "No events on this page" : active ? "No matching events" : "No events recorded"}</h2><p>{page > 1 ? "Older records may have expired. Go back or refresh to read the latest activity." : "No application events match this view."}</p></div></td></tr>}</tbody></table>
+          <td title={event.user_id}>{personLabel(event.user_id)}</td><td>{label(event.kind)}</td><td className="event-muted">{(eventReasonText[event.reason] ?? "Other")}</td><td><time dateTime={event.created_at} title={new Date(event.created_at).toLocaleString()}>{relativeAge(event.created_at)}</time></td>
+        </tr>)}{!feed.items.length && <tr><td colSpan={6}><div className="event-empty"><h2>{page > 1 ? "No events on this page" : active ? "No matching events" : "No events recorded"}</h2><p>{page > 1 ? "Older records may have expired. Go back or refresh to read the latest activity." : "No application events match this view."}</p></div></td></tr>}</tbody></table>
         <AppAccessPagination page={page} pageSize={size} count={feed.items.length} hasNext={!!feed.next_cursor} busy={busy} maxOffset={null} firstItem={cache.current.slice(0,page-1).reduce((n,item) => n+item.items.length,1)} onPageChange={changePage} onPageSizeChange={value => { epoch.current++; setFeed(null); setSize(value); }} />
         <details className="event-disclosure"><summary><span>Telemetry health</span><span className={feed.telemetry.available && (feed.telemetry.dropped || feed.telemetry.storage_failures) ? "event-health-attention" : undefined}>{feed.telemetry.available ? feed.telemetry.dropped || feed.telemetry.storage_failures ? "Needs attention" : "Counters available" : "Counters unavailable"}</span></summary><p>{feed.telemetry.available ? `Telemetry for this organization since this service started: ${feed.telemetry.emitted} recorded · ${feed.telemetry.dropped} dropped · ${feed.telemetry.storage_failures} storage failures.` : "Current telemetry counters are unavailable. Stored event history remains available; zero loss has not been confirmed."}</p><p>Application decision records remain available under the event permission when Applications or VPN Zero Trust is off. Decision telemetry can lose records; mutation audits are recorded separately.</p></details>
       </>}
     </div>
     {selected && <section className="event-detail"><nav className="event-breadcrumb" aria-label="Application event breadcrumb"><button onClick={() => setSelected(null)}>Application events</button><span aria-hidden="true">/</span><span>Event {selected.id.slice(-8)}</span></nav><div className="event-detail-heading"><div><h1>{label(selected.kind)}</h1><p>{label(selected.outcome)} · {eventReasonText[selected.reason] ?? "Other"}</p></div><time>{new Date(selected.created_at).toLocaleString()}</time></div><div className="event-detail-layout"><nav className="event-detail-path" aria-label="Application event detail sections">{(["overview","evidence"] as const).map(value => <button key={value} aria-current={stage === value ? "step" : undefined} onClick={() => setStage(value)}>{value === "overview" ? "Overview" : "Evidence"}</button>)}</nav><div className="event-detail-stage"><ResourceSummary title={stage === "overview" ? "Overview" : "Technical evidence"} headingLevel={2} headingRef={heading} footer={<Button variant="ghost" onClick={() => setSelected(null)}>Back to events</Button>}><dl className="event-facts tnx-resource-facts">
-      {stage === "overview" ? <><Fact wide label="Application" value={<Link to={`/app-access/applications/${selected.app_id}`}>{appLabel(selected.app_id)}</Link>} /><Fact label="Event" value={label(selected.kind)} /><Fact label="Outcome" value={label(selected.outcome)} /><Fact label="Reason" value={eventReasonText[selected.reason] ?? "Other"} /><Fact label="Recorded" value={new Date(selected.created_at).toLocaleString()} /></> : <><Fact label="Event ID" value={selected.id} /><Fact label="Recorded user" value={selected.user_id || "Not recorded"} /><Fact label="Session" value={selected.session_id || "Not recorded"} /><Fact label="Gateway" value={selected.gateway_id || "Not recorded"} /><Fact label="Proxy" value={selected.proxy_id || "Not recorded"} /><Fact label="Stream" value={selected.stream_id || "Not recorded"} /><Fact label="Revision" value={selected.revision ?? "Not recorded"} /><Fact label="Installation" value={selected.installation_generation} /><Fact label="Serving generation" value={selected.serving_generation || "Not recorded"} /></>}
+      {stage === "overview" ? <><Fact wide label="Application" value={<Link to={`/app-access/applications/${selected.app_id}`}>{appLabel(selected.app_id)}</Link>} /><Fact label="Person" value={personLabel(selected.user_id)} /><Fact label="Event" value={label(selected.kind)} /><Fact label="Outcome" value={label(selected.outcome)} /><Fact label="Reason" value={eventReasonText[selected.reason] ?? "Other"} /><Fact label="Recorded" value={new Date(selected.created_at).toLocaleString()} /></> : <><Fact label="Event ID" value={selected.id} /><Fact label="Recorded user" value={selected.user_id || "Not recorded"} /><Fact label="Session" value={selected.session_id || "Not recorded"} /><Fact label="Gateway" value={selected.gateway_id || "Not recorded"} /><Fact label="Proxy" value={selected.proxy_id || "Not recorded"} /><Fact label="Stream" value={selected.stream_id || "Not recorded"} /><Fact label="Revision" value={selected.revision ?? "Not recorded"} /><Fact label="Installation" value={selected.installation_generation} /><Fact label="Serving generation" value={selected.serving_generation || "Not recorded"} /></>}
       </dl></ResourceSummary></div></div></section>}
   </section>;
 }
