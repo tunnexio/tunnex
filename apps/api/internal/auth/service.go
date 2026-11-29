@@ -53,6 +53,8 @@ type Service struct {
 	baseURL string
 	revoker SessionRevoker
 	logger  *slog.Logger
+	// refusedDone, when set by a test, receives the completion of each background refusal audit.
+	refusedDone func(<-chan struct{})
 }
 
 // NewService builds the auth service.
@@ -170,6 +172,31 @@ func (s *Service) Authenticate(ctx context.Context, email, pw string) (sqlc.User
 func (s *Service) signInFailed(ctx context.Context, userID uuid.UUID, reason string) {
 	if _, err := accountaudit.SignInFailed(ctx, s.q, userID, reason); err != nil && s.logger != nil {
 		s.logger.Warn("sign_in_failure_audit_failed", slog.String("user_id", userID.String()), slog.String("error", err.Error()))
+	}
+}
+
+// SignInRefused audits a sign-in that was refused before the password was looked at (AUTH-SEC-1), when
+// the email belongs to an account. It returns at once and does its work in the background, so the
+// refusal takes the same time for an email with and without an account. Best effort.
+func (s *Service) SignInRefused(ctx context.Context, email, reason string) {
+	if s == nil || s.q == nil {
+		return
+	}
+	email = normalizeEmail(email)
+	// The request's context ends with the request; the audit context keeps only its values (the caller's address).
+	background, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		user, err := s.q.GetUserByEmail(background, email)
+		if err != nil {
+			return
+		}
+		s.signInFailed(background, user.ID, reason)
+	}()
+	if s.refusedDone != nil {
+		s.refusedDone(done)
 	}
 }
 

@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -108,9 +111,32 @@ func (s apiServer) Login(ctx context.Context, req api.LoginRequestObject) (api.L
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body is required")
 	}
-	user, err := s.auth.Authenticate(accountAuditContext(ctx), string(req.Body.Email), req.Body.Password)
+	// AUTH-SEC-1: failed sign-ins are budgeted per account and address, and per address. A spent budget
+	// answers before the password is looked at, the same for an email with and without an account.
+	email, address := string(req.Body.Email), signInAddress(ctx)
+	if s.sessions != nil {
+		allowed, wait, lerr := s.sessions.SignInAllowed(ctx, email, address)
+		if lerr != nil {
+			return nil, apierr.New(http.StatusServiceUnavailable, "sign_in_unavailable", "Sign-in could not be checked. Please retry.")
+		}
+		if !allowed {
+			// Recorded for an existing account (OBS-SEC-1 D3), off the request path so the answer takes
+			// the same time whether or not the email has one.
+			s.auth.SignInRefused(accountAuditContext(ctx), email, accountaudit.ReasonRateLimited)
+			return nil, signInRateLimited(wait)
+		}
+	}
+	user, err := s.auth.Authenticate(accountAuditContext(ctx), email, req.Body.Password)
 	if err != nil {
+		var refused *apierr.Error
+		if s.sessions != nil && errors.As(err, &refused) && (refused.Code == "invalid_credentials" || refused.Code == "account_deactivated") {
+			// Best effort: a failure that cannot be counted is still answered as the failure it is.
+			_ = s.sessions.RecordSignInFailure(ctx, email, address)
+		}
 		return nil, err
+	}
+	if s.sessions != nil {
+		_ = s.sessions.ClearSignInFailures(ctx, email, address)
 	}
 	reqID := middleware.GetReqID(ctx)
 
@@ -156,6 +182,30 @@ func (s apiServer) Login(ctx context.Context, req api.LoginRequestObject) (api.L
 		result.EnrollmentRequired = &tr
 	}
 	return loginResponse{body: result, sess: sess, setCookie: true, secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), requestID: reqID}, nil
+}
+
+// signInAddress is the caller's address through the trusted proxy chain, or "" when it is unknown.
+func signInAddress(ctx context.Context) string {
+	state, _ := ctx.Value(requestTransportKey{}).(requestTransportState)
+	if !state.clientAddr.IsValid() {
+		return ""
+	}
+	return state.clientAddr.String()
+}
+
+func signInRateLimited(wait time.Duration) error {
+	seconds := int(wait.Round(time.Second) / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	minutes := (seconds + 59) / 60
+	unit := "minutes"
+	if minutes == 1 {
+		unit = "minute"
+	}
+	e := apierr.New(http.StatusTooManyRequests, "sign_in_rate_limited", fmt.Sprintf("Too many failed sign-ins. Try again in %d %s.", minutes, unit))
+	e.RetryAfter = seconds
+	return e
 }
 
 func authUser(user sqlc.User) api.AuthUser {
