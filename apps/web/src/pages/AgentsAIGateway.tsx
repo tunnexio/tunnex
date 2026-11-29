@@ -15,6 +15,7 @@ import { AIProviderWorkspace } from "../components/AIProviderWorkspace";
 import { AIWorkloads } from "../components/AIWorkloads";
 import { AIUsagePage } from "../components/AIUsageWorkspace";
 import { AIGatewayOffBanner, useAIGatewayStatus } from "../components/AIGatewayOffBanner";
+import { TeamMembersAccess } from "../components/TeamMembersAccess";
 import { Button, Card, Field, Input, Loading, Modal, PageHeader, Select, RefreshButton } from "../components/ui";
 import AppAccessRowMenu from "../components/AppAccessRowMenu";
 import AppAccessPagination from "../components/AppAccessPagination";
@@ -319,6 +320,7 @@ export function AIGatewayWorkspace({ orgId, canManage = false, serverAdmin = fal
         <Field label="Policy team"><Select value={teamID} disabled={busy} onChange={(event) => setTeamID(event.target.value)}><option value="">Choose a group</option>{data.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></Field>
         {!teamID && <p>Select a group to configure exact models and provider credentials.</p>}
         {teamID && <TeamEditor key={`${teamID}:${team?.revision ?? 0}`} team={team} providers={data.providers} busy={busy} save={(body) => mutate(() => api.PUT("/api/v1/organizations/{orgId}/ai-gateway/teams/{teamId}", { params: { path: { orgId, teamId: teamID } }, body }))} />}
+        {teamID && team && <TeamMembersAccess key={`members:${teamID}:${team.revision}:${data.assignments.length}`} orgId={orgId} teamID={teamID} assignments={data.assignments} agentName={agentName} disabled={busy} onChanged={reload} />}
       </>}
       {data.teams.some((t) => !data.groups.some((g) => g.id === t.team_id)) && <details><summary>Retained policies</summary>{data.teams.filter((t) => !data.groups.some((g) => g.id === t.team_id)).map((t) => <p key={t.team_id}>{teamName(t.team_id)}, retained policy revision {t.revision}.</p>)}</details>}
     </div></Modal>}

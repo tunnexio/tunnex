@@ -6,7 +6,7 @@ import { can } from "../lib/rbac";
 import { useAuth } from "../lib/auth";
 import { useOrg } from "../lib/useOrg";
 import { Button, Field, Input, Loading, Modal, Select, RefreshButton } from "./ui";
-import { HelpTooltip, modelDisplayName } from "./HelpTooltip";
+import { HelpTooltip, ModelApiId, modelDisplayName } from "./HelpTooltip";
 import { toast } from "./Toasts";
 import { AIChatPlayground } from "./AIChatPlayground";
 import { AIModelConnectionDetails } from "./AIModelConnectionDetails";
@@ -299,7 +299,7 @@ function GroupAccessPanel({ orgId, canManage, initialConnection = "", initialMod
           ]} /></td>}
         </tr>
         {open && <tr className="ai-access-group-models"><td colSpan={canManage ? 4 : 3}><ul aria-label={`Models for ${row.name}`} className="grid gap-1">{row.grants.map((grant) => <li key={grant.id} className="flex flex-wrap items-center justify-between gap-2">
-          <span title={grant.model}>{modelDisplayName(grant.model)}</span>
+          <span title={grant.model}>{modelDisplayName(grant.model)}<ModelApiId model={grant.model} /></span>
           <span className="flex items-center gap-2"><span className="ai-secondary-status">{grant.enabled && grant.group_id ? grant.status : "Revoked"}</span>
           {canManage && <AppAccessRowMenu label={`Actions for ${grant.group_name ?? "Deleted group"} · ${modelDisplayName(grant.model)}`} actions={[{
             key: grant.enabled ? "revoke" : "restore", label: grant.enabled ? "Revoke access" : "Restore access", danger: grant.enabled,

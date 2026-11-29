@@ -21,3 +21,9 @@ export function HelpTooltip({ children, label = "More information" }: { children
 export function modelDisplayName(model: string) {
   return model.replace(/^(?:custom-[a-f0-9-]{36}|openai|anthropic|gemini|openrouter|groq|mistral|cerebras|xai|deepseek)\//, "");
 }
+
+// The id a caller sends as `model`. Tables show the short name; this line shows
+// the provider-prefixed id under it whenever the two differ (AI-UX-2 D7).
+export function ModelApiId({ model }: { model: string }) {
+  return modelDisplayName(model) === model ? null : <code className="ai-model-api-id" title="Send this id as the model in API calls">{model}</code>;
+}

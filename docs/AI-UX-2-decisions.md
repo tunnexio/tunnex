@@ -16,7 +16,7 @@ left the administrator stuck, misled or silently refused.
 | 4 | Agent, Activity | Red alert "MCP calls could not be loaded: Turn on MCP for this organization first." | `opt_in_required` is rendered as a failure |
 | 5 | Agents, Model access | A saved group policy gives no agent any model; the agent is refused with `ai_policy_denied` until a second "Assign agent" step that nothing points to | Team policy and per-agent assignment are separate writes and the page does not connect them |
 | 6 | Agent host | An agent has no documented or built-in way to call a model. The VPN endpoint refuses agents; the real path needs the root-only runtime credential, a call to `/api/v1/agent/runtime/ai-credential` and a five-minute token | No runtime helper and no console snippet |
-| 7 | VPN endpoint | `model: "gemini-flash-lite-latest"`, the name every console table shows, is refused; only `gemini/gemini-flash-lite-latest` works | Grants store the provider-prefixed id, lookup is exact, tables strip the prefix |
+| 7 | Any endpoint | `model: "gemini-flash-lite-latest"`, the name every console table shows, is refused; only `gemini/gemini-flash-lite-latest` works | Ids are provider-prefixed; tables strip the prefix for display |
 
 ## Decisions
 
@@ -84,14 +84,17 @@ The managed runtime already listens on `127.0.0.1:17100` for MCP. It gains
 Hosts with an older runtime keep working as before; the snippet says the address
 needs the current runtime and points to "Update runtime".
 
-### D7. A bare model name resolves when it is unambiguous
+### D7. Tables show the id a caller must send
 
-On the member paths (VPN endpoint, Playground, public endpoint), when no grant
-matches the requested id exactly and the id contains no `/`, the resolver looks
-for the caller's active grants whose id ends in `/<name>`. Exactly one match is
-used; none or several are refused as today. The response and the request log
-carry the full id. Tables keep the short name with the full id in the tooltip,
-and the connection panel keeps showing the full id.
+Models & endpoints and the per-model rows under Access keep the short name and
+add the provider-prefixed id under it, in monospace, whenever the two differ.
+That is the same id the connection panel and the workload page already show.
+
+Rejected: resolving a bare name on the server. The adapter forwards the
+normalized request body to the engine unchanged and accounts usage by the
+requested id; accepting a second spelling means rewriting the body inside the
+security adapter and in the request log. The confusion is that the console
+shows one name and the API needs another, so the console is where it is fixed.
 
 ## Out of scope
 
@@ -101,5 +104,5 @@ and the connection panel keeps showing the full id.
 
 ## Verification
 
-Targeted unit tests per decision (Go for D1, D6, D7; web tests for D1 to D5 and
-the D6 snippet), then a walk on the test deployment before push.
+Targeted unit tests per decision (Go for D1 and D6; web tests for D1 to D5, D7
+and the D6 snippet), then a walk on the test deployment before push.
