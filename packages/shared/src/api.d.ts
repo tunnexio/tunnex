@@ -14525,6 +14525,14 @@ export interface components {
             email: string;
             /** @enum {string} */
             role: "owner" | "admin" | "member" | "ai-admin" | "ai-view" | "auditor" | "agents-admin" | "network-admin" | "helpdesk";
+            /** @description The caller's current password. Required when the invited role is admin-grade (owner, admin, network-admin, agents-admin, auditor, ai-admin) and the caller's account has a password; an account with confirmed MFA must also have verified MFA in this session within the last five minutes. */
+            current_password?: string;
+        };
+        InviteResendRequest: {
+            /** Format: email */
+            email: string;
+            /** @description The caller's current password. Required when the pending invitation carries an admin-grade role (RBAC-2 D2). */
+            current_password?: string;
         };
         Member: {
             /** Format: uuid */
@@ -24100,7 +24108,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EmailRequest"];
+                "application/json": components["schemas"]["InviteResendRequest"];
             };
         };
         responses: {

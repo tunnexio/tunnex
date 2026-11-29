@@ -189,7 +189,10 @@ func (s apiServer) CreateInvitation(ctx context.Context, req api.CreateInvitatio
 		return nil, err
 	}
 	p, _ := authctx.PrincipalFrom(ctx)
-	token, err := s.invites.Create(ctx, p.UserID, req.OrgId, string(req.Body.Email), string(req.Body.Role))
+	// RBAC-2 D2: an admin-grade invitation carries the role-change step-up; the service runs it after its
+	// relational checks, so nobody is asked for a password for an invitation that would be refused anyway.
+	token, err := s.invites.Create(ctx, p.UserID, req.OrgId, string(req.Body.Email), string(req.Body.Role),
+		invites.StepUp(s.peopleStepUp(p, req.Body.CurrentPassword, "invite someone with an administrator role")))
 	// ⛔ TWO FACTS, BOTH TRUE: the invitation exists and the email did not leave. This used to answer 202
 	// "Invitation created." whatever happened to delivery — and invitations are now the ONLY way anyone
 	// joins a deployment, so a silently dropped one is a person who never gets in and an operator with no
@@ -262,7 +265,8 @@ func (s apiServer) ResendInvitation(ctx context.Context, req api.ResendInvitatio
 	}
 	p, _ := authctx.PrincipalFrom(ctx)
 	msg := "Invitation re-sent."
-	if err := s.invites.Resend(ctx, p.UserID, req.OrgId, string(req.Body.Email)); err != nil {
+	if err := s.invites.Resend(ctx, p.UserID, req.OrgId, string(req.Body.Email),
+		invites.StepUp(s.peopleStepUp(p, req.Body.CurrentPassword, "re-send an invitation with an administrator role"))); err != nil {
 		if !errors.Is(err, invites.ErrNotDelivered) {
 			return nil, err
 		}

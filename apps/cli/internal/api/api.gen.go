@@ -7429,12 +7429,21 @@ type InviteCreated struct {
 
 // InviteRequest defines model for InviteRequest.
 type InviteRequest struct {
-	Email openapi_types.Email `json:"email"`
-	Role  InviteRequestRole   `json:"role"`
+	// CurrentPassword The caller's current password. Required when the invited role is admin-grade (owner, admin, network-admin, agents-admin, auditor, ai-admin) and the caller's account has a password; an account with confirmed MFA must also have verified MFA in this session within the last five minutes.
+	CurrentPassword *string             `json:"current_password,omitempty"`
+	Email           openapi_types.Email `json:"email"`
+	Role            InviteRequestRole   `json:"role"`
 }
 
 // InviteRequestRole defines model for InviteRequest.Role.
 type InviteRequestRole string
+
+// InviteResendRequest defines model for InviteResendRequest.
+type InviteResendRequest struct {
+	// CurrentPassword The caller's current password. Required when the pending invitation carries an admin-grade role (RBAC-2 D2).
+	CurrentPassword *string             `json:"current_password,omitempty"`
+	Email           openapi_types.Email `json:"email"`
+}
 
 // JoinTokenRequest defines model for JoinTokenRequest.
 type JoinTokenRequest struct {
@@ -11526,7 +11535,7 @@ type MapIdpGroupJSONRequestBody = IdpGroupMapRequest
 type CreateInvitationJSONRequestBody = InviteRequest
 
 // ResendInvitationJSONRequestBody defines body for ResendInvitation for application/json ContentType.
-type ResendInvitationJSONRequestBody = EmailRequest
+type ResendInvitationJSONRequestBody = InviteResendRequest
 
 // RevokeInvitationJSONRequestBody defines body for RevokeInvitation for application/json ContentType.
 type RevokeInvitationJSONRequestBody = EmailRequest
