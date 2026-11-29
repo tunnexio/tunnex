@@ -1335,8 +1335,20 @@ func main() {
 	// rows are claimed before outbound I/O, so serving replicas may all accept
 	// configuration while exactly one process sends a subscribed notification.
 	alertDispatcher := alerts.NewDispatcher(sqlc.New(pool), alerts.NewWebhookSender(sealer, mailer))
-	alertConditions := alerts.NewConditionScanner(alerts.NewPostgresConditionStore(pool), alertPublisher)
+	alertOrganizations := func(ctx context.Context) ([]uuid.UUID, error) {
+		orgs, err := sqlc.New(pool).ListOrganizations(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]uuid.UUID, 0, len(orgs))
+		for _, org := range orgs {
+			ids = append(ids, org.ID)
+		}
+		return ids, nil
+	}
 	productAlertConditions := []*alerts.ProductConditionScanner{
+		// OBS-ALERT-1 D1: agent conditions are recorded and resolved like every other product condition.
+		alerts.NewScopedProductConditionScanner(alerts.NewAgentProductHealthSource(alerts.NewPostgresConditionStore(pool), alertOrganizations), alertPublisher, alerts.AgentKeys()),
 		alerts.NewScopedProductConditionScanner(alerts.NewNodeProductHealthSource(pool, nodeSvc), alertPublisher, alerts.GatewaySiteKeys()),
 		alerts.NewScopedProductConditionScanner(alerts.NewDeviceProductHealthSource(pool), alertPublisher, alerts.DeviceKeys()),
 		alerts.NewScopedProductConditionScanner(alerts.NewKubernetesProductHealthSource(pool, nodeSvc), alertPublisher, alerts.KubernetesKeys()),
@@ -1372,8 +1384,9 @@ func main() {
 					continue
 				}
 				ctx, cancel := context.WithTimeout(electorCtx, time.Minute)
-				if err := alertConditions.RunOnce(ctx); err != nil {
-					logger.Error("alert_condition_tick_failed", slog.String("error", err.Error()))
+				// OBS-ALERT-1 D2: one-off signals leave the active list when their time has passed.
+				if _, err := alertPublisher.CloseExpiredOccurrences(ctx); err != nil {
+					logger.Error("alert_expiry_tick_failed", slog.String("error", err.Error()))
 				}
 				for _, scanner := range productAlertConditions {
 					if err := scanner.RunOnce(ctx); err != nil {

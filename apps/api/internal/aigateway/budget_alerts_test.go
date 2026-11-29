@@ -65,6 +65,21 @@ func TestBudgetAlertsOncePerThresholdPerDay(t *testing.T) {
 	if last.Fields["subject_kind"] != "user_group" || last.Fields["subject_name"] != "Engineering" || last.Fields["threshold_percent"] != "100" || last.Fields["limit_usd"] != "5.00" || last.Fields["spend_usd"] != "7.00" {
 		t.Fatalf("alert fields: %+v", last.Fields)
 	}
+	// OBS-ALERT-1 D2: the alert names its subject and lasts until the UTC day ends, and reaching 100%
+	// ends the 50% and 80% alerts of the same subject and day in the alert centre.
+	if last.Resource == nil || last.Resource.Type != "user_group" || last.Resource.Name != "Engineering" || last.Resource.ID != last.Fields["subject_id"] {
+		t.Fatalf("alert resource: %+v", last.Resource)
+	}
+	if last.ActiveUntil == nil || last.ActiveUntil.Format("2006-01-02T15:04:05Z") <= last.Fields["day"]+"T23:59:59Z" || last.ActiveUntil.UTC().Hour() != 0 {
+		t.Fatalf("alert end: %v for day %s", last.ActiveUntil, last.Fields["day"])
+	}
+	publisher.mu.Lock()
+	closed := append([]string(nil), publisher.closed...)
+	publisher.mu.Unlock()
+	prefix := "ai.budget_threshold ai_budget:user_group:" + last.Fields["subject_id"] + ":" + last.Fields["day"] + ":"
+	if len(closed) != 2 || closed[0] != prefix+"80" || closed[1] != prefix+"50" {
+		t.Fatalf("lower thresholds ended: %v", closed)
+	}
 	var marks int
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM ai_gateway_alert_marks WHERE org_id=$1 AND mark_key LIKE 'budget:user_group:%'`, f.org).Scan(&marks); err != nil || marks != 3 {
 		t.Fatalf("want three marks for today, got %d %v", marks, err)

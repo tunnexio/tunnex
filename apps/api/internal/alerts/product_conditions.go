@@ -2,6 +2,7 @@ package alerts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -58,48 +59,65 @@ func NewScopedProductConditionScanner(source ProductHealthSource, publisher Life
 	return &ProductConditionScanner{source: source, publisher: publisher, keys: append([]EventKey(nil), keys...)}
 }
 
+// RunOnce reconciles every organization it has a snapshot for. A source may
+// return snapshots together with an error naming the organizations it could
+// not read: those have no snapshot, so nothing is inferred for them, and the
+// rest are still reconciled. A failure while reconciling one organization does
+// not stop the next (OBS-ALERT-1 D5). Every failure is reported at the end.
 func (s *ProductConditionScanner) RunOnce(ctx context.Context) error {
 	if s == nil || s.source == nil || s.publisher == nil {
 		return fmt.Errorf("product alert scanner is not configured")
 	}
-	snapshots, err := s.source.Snapshots(ctx)
+	snapshots, sourceErr := s.source.Snapshots(ctx)
+	failures := []error{sourceErr}
+	for _, snapshot := range snapshots {
+		if err := s.reconcile(ctx, snapshot); err != nil {
+			failures = append(failures, organizationFailure(snapshot.OrgID, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func organizationFailure(orgID uuid.UUID, err error) error {
+	return fmt.Errorf("organization %s: %w", orgID, err)
+}
+
+// reconcile resolves what is no longer observed and publishes what is. Its
+// first failure ends this organization's pass: a half-read list of active
+// alerts must not be treated as the whole list.
+func (s *ProductConditionScanner) reconcile(ctx context.Context, snapshot ProductHealthSnapshot) error {
+	current := make(map[string]struct{}, len(snapshot.Events))
+	for _, event := range snapshot.Events {
+		current[string(event.Key)+"\x1f"+event.DedupKey] = struct{}{}
+	}
+	active, err := s.publisher.ListFiringOccurrences(ctx, snapshot.OrgID, s.keys)
 	if err != nil {
 		return err
 	}
-	for _, snapshot := range snapshots {
-		current := make(map[string]struct{}, len(snapshot.Events))
-		for _, event := range snapshot.Events {
-			current[string(event.Key)+"\x1f"+event.DedupKey] = struct{}{}
+	retained := make(map[string]bool, len(snapshot.RetainDedupKeys))
+	for _, key := range snapshot.RetainDedupKeys {
+		retained[key] = true
+	}
+	for _, previous := range active {
+		if retained[previous.DedupKey] {
+			continue
 		}
-		active, err := s.publisher.ListFiringOccurrences(ctx, snapshot.OrgID, s.keys)
-		if err != nil {
+		if _, ok := current[string(previous.Key)+"\x1f"+previous.DedupKey]; ok {
+			continue
+		}
+		previous.State = EventStateResolved
+		previous.Subject = resolvedSubject(previous.Subject)
+		if previous.Fields == nil {
+			previous.Fields = map[string]string{}
+		}
+		previous.Fields["resolution"] = "condition no longer observed"
+		if err := s.publisher.Publish(ctx, previous); err != nil {
 			return err
 		}
-		retained := make(map[string]bool, len(snapshot.RetainDedupKeys))
-		for _, key := range snapshot.RetainDedupKeys {
-			retained[key] = true
-		}
-		for _, previous := range active {
-			if retained[previous.DedupKey] {
-				continue
-			}
-			if _, ok := current[string(previous.Key)+"\x1f"+previous.DedupKey]; ok {
-				continue
-			}
-			previous.State = EventStateResolved
-			previous.Subject = resolvedSubject(previous.Subject)
-			if previous.Fields == nil {
-				previous.Fields = map[string]string{}
-			}
-			previous.Fields["resolution"] = "condition no longer observed"
-			if err := s.publisher.Publish(ctx, previous); err != nil {
-				return err
-			}
-		}
-		for _, event := range snapshot.Events {
-			if err := s.publisher.Publish(ctx, event); err != nil {
-				return err
-			}
+	}
+	for _, event := range snapshot.Events {
+		if err := s.publisher.Publish(ctx, event); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -120,14 +138,16 @@ func (s *DeviceProductHealthSource) Snapshots(ctx context.Context) ([]ProductHea
 		return nil, err
 	}
 	out := make([]ProductHealthSnapshot, 0, len(orgs))
+	var failures []error
 	for _, org := range orgs {
 		rows, err := s.q.ListDevicesByOrg(ctx, org.ID)
 		if err != nil {
-			return nil, err
+			failures = append(failures, organizationFailure(org.ID, err))
+			continue
 		}
 		out = append(out, ProductHealthSnapshot{OrgID: org.ID, Events: deviceEvents(org.ID, rows)})
 	}
-	return out, nil
+	return out, errors.Join(failures...)
 }
 
 func deviceEvents(orgID uuid.UUID, rows []sqlc.ListDevicesByOrgRow) []Event {
@@ -185,27 +205,37 @@ func (s *KubernetesProductHealthSource) Snapshots(ctx context.Context) ([]Produc
 		return nil, err
 	}
 	out := make([]ProductHealthSnapshot, 0, len(orgs))
+	var failures []error
 	for _, org := range orgs {
-		clusters, err := s.q.ListK8sClusterConnectorViewsForOrg(ctx, org.ID)
+		snapshot, err := s.snapshot(ctx, org.ID)
 		if err != nil {
-			return nil, err
+			failures = append(failures, organizationFailure(org.ID, err))
+			continue
 		}
-		services, err := s.q.ListActiveK8sServicesForOrg(ctx, org.ID)
-		if err != nil {
-			return nil, err
-		}
-		nodeRows, err := s.nodes.ListNodes(ctx, org.ID)
-		if err != nil {
-			return nil, err
-		}
-		nodeHealth := s.nodes.PolicyHealthForNodes(ctx, org.ID, nodeRows)
-		freshness, err := s.inventoryFreshness(ctx, org.ID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ProductHealthSnapshot{OrgID: org.ID, Events: kubernetesEvents(org.ID, clusters, services, nodeHealth, freshness, s.now().UTC())})
+		out = append(out, snapshot)
 	}
-	return out, nil
+	return out, errors.Join(failures...)
+}
+
+func (s *KubernetesProductHealthSource) snapshot(ctx context.Context, orgID uuid.UUID) (ProductHealthSnapshot, error) {
+	clusters, err := s.q.ListK8sClusterConnectorViewsForOrg(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	services, err := s.q.ListActiveK8sServicesForOrg(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	nodeRows, err := s.nodes.ListNodes(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	nodeHealth := s.nodes.PolicyHealthForNodes(ctx, orgID, nodeRows)
+	freshness, err := s.inventoryFreshness(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	return ProductHealthSnapshot{OrgID: orgID, Events: kubernetesEvents(orgID, clusters, services, nodeHealth, freshness, s.now().UTC())}, nil
 }
 
 func (s *KubernetesProductHealthSource) inventoryFreshness(ctx context.Context, orgID uuid.UUID) (map[uuid.UUID]time.Time, error) {
@@ -329,30 +359,39 @@ func (s *NodeProductHealthSource) Snapshots(ctx context.Context) ([]ProductHealt
 		return nil, err
 	}
 	out := make([]ProductHealthSnapshot, 0, len(orgs))
+	var failures []error
 	for _, org := range orgs {
-		nodeRows, err := s.nodes.ListNodes(ctx, org.ID)
+		snapshot, err := s.snapshot(ctx, org.ID)
 		if err != nil {
-			return nil, err
+			failures = append(failures, organizationFailure(org.ID, err))
+			continue
 		}
-		active := make([]sqlc.Node, 0, len(nodeRows))
-		for _, node := range nodeRows {
-			if node.Status == "active" {
-				active = append(active, node)
-			}
-		}
-		sites, err := s.q.ListSitesByOrg(ctx, org.ID)
-		if err != nil {
-			return nil, err
-		}
-		siteNames := make(map[uuid.UUID]string, len(sites))
-		for _, site := range sites {
-			siteNames[site.ID] = site.Name
-		}
-		health := s.nodes.PolicyHealthForNodes(ctx, org.ID, active)
-		events := gatewaySiteEvents(org.ID, active, siteNames, health, s.now().UTC())
-		out = append(out, ProductHealthSnapshot{OrgID: org.ID, Events: events})
+		out = append(out, snapshot)
 	}
-	return out, nil
+	return out, errors.Join(failures...)
+}
+
+func (s *NodeProductHealthSource) snapshot(ctx context.Context, orgID uuid.UUID) (ProductHealthSnapshot, error) {
+	nodeRows, err := s.nodes.ListNodes(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	active := make([]sqlc.Node, 0, len(nodeRows))
+	for _, node := range nodeRows {
+		if node.Status == "active" {
+			active = append(active, node)
+		}
+	}
+	sites, err := s.q.ListSitesByOrg(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	siteNames := make(map[uuid.UUID]string, len(sites))
+	for _, site := range sites {
+		siteNames[site.ID] = site.Name
+	}
+	health := s.nodes.PolicyHealthForNodes(ctx, orgID, active)
+	return ProductHealthSnapshot{OrgID: orgID, Events: gatewaySiteEvents(orgID, active, siteNames, health, s.now().UTC())}, nil
 }
 
 func gatewaySiteEvents(orgID uuid.UUID, gatewayRows []sqlc.Node, siteNames map[uuid.UUID]string, health map[uuid.UUID]nodes.PolicyHealth, now time.Time) []Event {

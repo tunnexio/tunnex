@@ -2,6 +2,7 @@ package alerts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -34,27 +35,38 @@ func (s *IPsecProductHealthSource) Snapshots(ctx context.Context) ([]ProductHeal
 		return nil, err
 	}
 	snapshots := make([]ProductHealthSnapshot, 0, len(orgs))
+	var failures []error
 	for _, org := range orgs {
-		connections, err := s.reader.List(ctx, org.ID)
+		snapshot, err := s.snapshot(ctx, org.ID)
 		if err != nil {
-			return nil, err
-		}
-		snapshot := ProductHealthSnapshot{OrgID: org.ID}
-		for _, c := range connections {
-			if c.DesiredIntent != "enabled" || c.DeletedAt != nil {
-				continue
-			}
-			status, err := s.reader.ReadStatus(ctx, org.ID, c.ID)
-			if err != nil {
-				return nil, err
-			} // Never resolve incidents after a failed read.
-			events, retain := ipsecConditions(c, status)
-			snapshot.Events = append(snapshot.Events, events...)
-			snapshot.RetainDedupKeys = append(snapshot.RetainDedupKeys, retain...)
+			// Never resolve incidents after a failed read: no snapshot for this organization.
+			failures = append(failures, organizationFailure(org.ID, err))
+			continue
 		}
 		snapshots = append(snapshots, snapshot)
 	}
-	return snapshots, nil
+	return snapshots, errors.Join(failures...)
+}
+
+func (s *IPsecProductHealthSource) snapshot(ctx context.Context, orgID uuid.UUID) (ProductHealthSnapshot, error) {
+	connections, err := s.reader.List(ctx, orgID)
+	if err != nil {
+		return ProductHealthSnapshot{}, err
+	}
+	snapshot := ProductHealthSnapshot{OrgID: orgID}
+	for _, c := range connections {
+		if c.DesiredIntent != "enabled" || c.DeletedAt != nil {
+			continue
+		}
+		status, err := s.reader.ReadStatus(ctx, orgID, c.ID)
+		if err != nil {
+			return ProductHealthSnapshot{}, err
+		}
+		events, retain := ipsecConditions(c, status)
+		snapshot.Events = append(snapshot.Events, events...)
+		snapshot.RetainDedupKeys = append(snapshot.RetainDedupKeys, retain...)
+	}
+	return snapshot, nil
 }
 
 // ReadStatus is the authority for freshness, report ownership and revision checks.

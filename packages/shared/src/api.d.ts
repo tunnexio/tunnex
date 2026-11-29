@@ -11333,7 +11333,7 @@ export interface components {
         /** @enum {string} */
         AlertOccurrenceState: "firing" | "resolved";
         /** @enum {string} */
-        AlertResourceType: "agent" | "gateway" | "site" | "device" | "kubernetes_cluster" | "kubernetes_service" | "ipsec_connection";
+        AlertResourceType: "agent" | "gateway" | "site" | "device" | "kubernetes_cluster" | "kubernetes_service" | "ipsec_connection" | "ai_workload" | "user_group" | "agent_group";
         AlertOccurrence: {
             /** Format: uuid */
             id: string;

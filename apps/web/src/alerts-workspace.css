@@ -139,3 +139,7 @@
 .alert-signal-summary .alert-signal-options { gap:6px; margin-bottom:18px; }
 .alert-signal-summary .alert-signal-options label { min-height:38px; padding:8px 0; border-bottom:0; }
 .alert-signal-summary .alerts-read-state { padding:4px 0; }
+
+/* OBS-ALERT-1 D7: Active says when alerts are sent nowhere. */
+.alerts-delivery-notice { margin:0 0 12px; padding:8px 12px; border:1px solid var(--tnx-divider); border-radius:6px; font-size:12px; line-height:1.6; color:var(--tnx-text-secondary); }
+.alerts-delivery-notice button { padding:0; border:0; background:none; color:var(--tnx-text-heading); font:inherit; text-decoration:underline; cursor:pointer; }
