@@ -54,8 +54,8 @@ alert. Other errors stay alerts.
 
 After a team policy is saved, the page lists the active members of that group
 that have no assignment and offers one action, "Give N agents access", which
-writes the default assignment (inherit all team models) for each. The Group
-policies table shows "N of M members have access" per group. No server-side
+writes the default assignment (inherit all team models) for each. The dialog
+states "N of M active members of this group can use these models". No server-side
 automatic assignment: an administrator still decides which agent may call a
 model, and an agent added to the group later is still off until assigned.
 
@@ -141,5 +141,21 @@ The control plane answers 401 there for an agent credential (that route serves
 workloads only), so the model list was removed from the loopback address rather
 than shipped broken.
 
-Not walked on a deployment: D1 to D5 and D7 are console and limiter changes
-covered by the tests above; they need a control plane built from this branch.
+### Walk of the console and limiter changes on the test deployment
+
+Branch build `62978615` (API and web) on the test control plane, 2026-11-29.
+
+| Decision | Check | Result |
+|---|---|---|
+| D1 | Eight connection tests in a row through the public origin | six succeed, then 429 `ai_provider_probe_limited` with `Retry-After: 57` |
+| D1 | Model search in Add Model while the test budget is spent | live "Provider catalog" result, no fallback list |
+| D1 | Test Connect while limited | "Tunnex limits how often connection tests can run. Try again in 33 seconds. Nothing was sent to the provider."; the button reads "Test Connect in 32s" and is disabled |
+| D2 | Usage & cost, Requests | table spans the panel, columns separated |
+| D5 | Save a policy for a group with one unassigned active agent | "0 of 1 active member…", "Give 1 agent access"; after it, "1 of 1" and the assignment is `applied` |
+| D6 | Agent Access tab with an applied assignment | "Use a model" with the local base URL, the model id and the example |
+| D7 | Models & endpoints | provider-prefixed id under each model name |
+
+Changed after this walk: spacing of the members panel in the policy dialog.
+
+Not walked on a deployment: D3 (the test deployment has no revoked gateway) and
+D4 (MCP is on there); both are covered by the web tests.
