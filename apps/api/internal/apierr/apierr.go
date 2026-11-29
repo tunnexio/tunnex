@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5/middleware"
 	applog "github.com/tunnexio/tunnex/apps/api/internal/log"
@@ -25,6 +26,8 @@ type Error struct {
 	Code    string
 	Message string
 	Details []Detail
+	// RetryAfter, when positive, is sent as the Retry-After header in seconds.
+	RetryAfter int
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -82,6 +85,9 @@ func Write(w http.ResponseWriter, r *http.Request, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	if reqID != "" {
 		w.Header().Set("X-Request-Id", reqID)
+	}
+	if apiErr.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 	}
 	w.WriteHeader(apiErr.Status)
 	_ = json.NewEncoder(w).Encode(body)

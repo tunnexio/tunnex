@@ -139,3 +139,8 @@
 .tnx-modal-body .ai-gateway-editor .ai-provider-logo-custom { color:var(--tnx-text-secondary); }
 .tnx-modal-body .ai-gateway-editor .ai-provider-picker [role=option] button > span:first-child { gap:9px; }
 .tnx-modal-body .ai-gateway-editor .ai-provider-picker > .relative > .pointer-events-none.left-3 { top:33px; }
+/* AI-UX-2 D7: the id a caller sends, under the short model name. */
+.ai-model-api-id { display:block; margin-top:2px; font-family:var(--font-mono, ui-monospace, monospace); font-size:11px; color:var(--color-ink-tertiary, #8a8a8a); overflow-wrap:anywhere; }
+/* AI-UX-2 D5: members of an agent group with and without model access. */
+.ai-team-members-access { display:grid; gap:10px; justify-items:start; margin:20px 0 0; padding:16px 0 0; border-top:1px solid rgba(255,255,255,.1); }
+.ai-team-members-access h3,.ai-team-members-access p { margin:0; }

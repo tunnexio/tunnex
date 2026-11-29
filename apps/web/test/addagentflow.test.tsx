@@ -22,6 +22,21 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("Add Agent flow", () => {
+  // AI-UX-2 D3: a revoked gateway cannot carry a new agent.
+  it("offers active gateways only", async () => {
+    get.mockImplementation(async (path: string) => path.endsWith("/nodes") ? { data: [{ id: "gateway-a", name: "Gateway A", status: "active" }, { id: "gateway-old", name: "Old gateway", status: "revoked" }] } : features(true));
+    render(<AddAgentFlow orgId="org-a" enabled onDismiss={vi.fn()} />);
+    const select = await screen.findByLabelText("Gateway");
+    expect(within(select).getAllByRole("option").map(option => option.textContent)).toEqual(["Select a gateway", "Gateway A, active"]);
+  });
+
+  it("says so when every gateway is revoked", async () => {
+    get.mockImplementation(async (path: string) => path.endsWith("/nodes") ? { data: [{ id: "gateway-old", name: "Old gateway", status: "revoked" }] } : features(true));
+    render(<AddAgentFlow orgId="org-a" enabled onDismiss={vi.fn()} />);
+    expect(await screen.findByText(/No active gateway available/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Set up a gateway" })).toBeTruthy();
+  });
+
   it("validates only on continue, reviews before the token mutation, and shows the command once", async () => {
     const dismiss = vi.fn();
     render(<AddAgentFlow orgId="org-a" enabled onDismiss={dismiss} />);

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,15 +54,20 @@ func TestAIProviderDraftCatalog(t *testing.T) {
 	}
 	in := ProviderCatalogInput{Provider: "azure_foundry", EndpointURL: "https://resource.cognitiveservices.azure.com/openai/", Secret: "fixture-private-key", Query: "gpt", Limit: 50}
 	org, actor := uuid.New(), uuid.New()
-	for i := 0; i < 6; i++ {
+	for i := 0; i < catalogPerMinute; i++ {
 		page, err := s.SearchProviderCatalog(context.Background(), org, actor, in)
 		if err != nil || page.Total != 1 || len(page.Models) != 1 || page.Models[0].ID != "gpt-5" {
 			t.Fatal(page, err)
 		}
 	}
-	if _, err := s.SearchProviderCatalog(context.Background(), org, actor, in); usageStatus(err) != 429 || calls != 6 {
-		t.Fatal("shared rate bound", err)
+	if _, err := s.SearchProviderCatalog(context.Background(), org, actor, in); usageStatus(err) != 429 || calls != catalogPerMinute {
+		t.Fatal("catalog rate bound", err)
 	}
+	// Model search has its own budget: a connection test is still accepted.
+	if ok, _ := s.probes.admit(org, time.Now(), operationProbe); !ok {
+		t.Fatal("search spent the connection test budget")
+	}
+	s.probes.release(org)
 	for _, change := range []func(*ProviderCatalogInput){
 		func(i *ProviderCatalogInput) { i.Mode = ModelMode("unknown") },
 		func(i *ProviderCatalogInput) { i.Provider = "openai" }, func(i *ProviderCatalogInput) { i.Secret = "" },
@@ -84,7 +90,7 @@ func TestAIProviderDraftCatalog(t *testing.T) {
 	if _, err := s.SearchProviderCatalog(context.Background(), org, uuid.Nil, in); usageStatus(err) != 403 {
 		t.Fatal("missing actor", err)
 	}
-	if calls != 6 {
+	if calls != catalogPerMinute {
 		t.Fatal("invalid draft reached engine")
 	}
 }

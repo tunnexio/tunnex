@@ -59,9 +59,24 @@ func isProbeTimeout(err error) bool {
 	return errors.As(err, &networkErr) && networkErr.Timeout()
 }
 
+// providerOperation separates the two budgets of the provider operations
+// limiter: connection tests are scarce, model search is typed interactively.
+type providerOperation int
+
+const (
+	operationProbe providerOperation = iota
+	operationCatalog
+)
+
+const (
+	probesPerMinute  = 6
+	catalogPerMinute = 30
+)
+
 type probeWindow struct {
 	start    time.Time
 	attempts int
+	catalog  int
 	active   bool
 }
 type providerOperations struct {
@@ -88,7 +103,10 @@ type DraftProviderOperationsEngine interface {
 	DraftProviderCatalog(context.Context, ProviderCatalogInput) (ProviderModelPage, error)
 }
 
-func (b *providerOperations) admit(org uuid.UUID, now time.Time) bool {
+// admit reports whether one provider operation may start now and, when it may
+// not, how long the caller should wait. One operation runs per organization and
+// eight in total; each kind has its own count in the organization's minute.
+func (b *providerOperations) admit(org uuid.UUID, now time.Time, kind providerOperation) (bool, time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for id, w := range b.windows {
@@ -97,17 +115,36 @@ func (b *providerOperations) admit(org uuid.UUID, now time.Time) bool {
 		}
 	}
 	w, exists := b.windows[org]
-	if b.active >= 8 || w.active || w.attempts >= 6 || (!exists && len(b.windows) >= 4096) {
-		return false
+	if b.active >= 8 || w.active || (!exists && len(b.windows) >= 4096) {
+		return false, time.Second
+	}
+	used, limit := &w.attempts, probesPerMinute
+	if kind == operationCatalog {
+		used, limit = &w.catalog, catalogPerMinute
+	}
+	if *used >= limit {
+		wait := time.Minute - now.Sub(w.start)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return false, wait
 	}
 	if !exists {
 		w.start = now
 	}
-	w.attempts++
+	*used++
 	w.active = true
 	b.windows[org] = w
 	b.active++
-	return true
+	return true, 0
+}
+
+// probeLimited is the refusal of the provider operations limiter. Retry-After
+// lets the console say when the next attempt will be accepted.
+func probeLimited(wait time.Duration) *apierr.Error {
+	e := apierr.New(429, "ai_provider_probe_limited", "AI provider connection test limit reached")
+	e.RetryAfter = int((wait + time.Second - 1) / time.Second)
+	return e
 }
 func (b *providerOperations) release(org uuid.UUID) {
 	b.mu.Lock()
@@ -152,8 +189,8 @@ func (s *Policies) ProbeProvider(ctx context.Context, org, actor uuid.UUID, in P
 		}
 	}
 	b := s.probes
-	if !b.admit(org, time.Now()) {
-		return ProviderProbeResult{}, apierr.New(429, "ai_provider_probe_limited", "AI provider connection test limit reached")
+	if ok, wait := b.admit(org, time.Now(), operationProbe); !ok {
+		return ProviderProbeResult{}, probeLimited(wait)
 	}
 	defer b.release(org)
 	engine, ok := s.engine.(DraftProviderOperationsEngine)
@@ -194,8 +231,8 @@ func (s *Policies) probeSavedProvider(ctx context.Context, org, actor uuid.UUID,
 		return ProviderProbeResult{}, aiUnavailable()
 	}
 	b := s.probes
-	if !b.admit(org, time.Now()) {
-		return ProviderProbeResult{}, apierr.New(429, "ai_provider_probe_limited", "AI provider connection test limit reached")
+	if ok, wait := b.admit(org, time.Now(), operationProbe); !ok {
+		return ProviderProbeResult{}, probeLimited(wait)
 	}
 	defer b.release(org)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)

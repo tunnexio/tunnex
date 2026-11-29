@@ -170,7 +170,9 @@ func RunManagedAgent(ctx context.Context, opts ManagedRuntimeOptions) error {
 	proxyErr := make(chan error, 1)
 	if opts.MCPProxyListen != "" {
 		go func() {
-			proxyErr <- StartManagedMCPServersProxy(ctx, opts.MCPProxyListen, source.MCPProxyGateway, source.MCPProxyServers, source.MCPProxyUpstream, source.MCPProxyPolicy, func(proxyCtx context.Context) (string, error) {
+			// The model address is best effort: without it MCP still serves.
+			models, _ := aiLoopbackHandler(opts.MCPProxyListen, source.server, source.AICredential, nil)
+			proxyErr <- StartManagedLoopback(ctx, opts.MCPProxyListen, models, source.MCPProxyGateway, source.MCPProxyServers, source.MCPProxyUpstream, source.MCPProxyPolicy, func(proxyCtx context.Context) (string, error) {
 				return source.MCPProxyAuthorization(proxyCtx, source.currentMCPUpstream())
 			}, source.MCPProxyStepUp)
 		}()
@@ -547,6 +549,20 @@ func (s *managedRuntimeSource) MCPProxyAuthorization(ctx context.Context, endpoi
 	}
 	s.mcpToken, s.mcpTokenExpires, s.mcpTokenEndpoint = *response.JSON200.AccessToken, response.JSON200.ExpiresAt, endpoint
 	return s.mcpToken, nil
+}
+
+// AICredential issues the agent's short-lived AI Gateway credential with the
+// runtime credential. The control plane refuses it unless the agent has model
+// access (AI-UX-2 D6).
+func (s *managedRuntimeSource) AICredential(ctx context.Context) (string, time.Time, error) {
+	response, err := s.client.IssueAICredentialWithResponse(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if response.JSON201 == nil || response.JSON201.Token == "" {
+		return "", time.Time{}, fmt.Errorf("AI credential request failed with HTTP %d", response.StatusCode())
+	}
+	return response.JSON201.Token, response.JSON201.ExpiresAt, nil
 }
 
 func wireGuardRotationState(state *api.ManagedAgentConfigWireguardRotationState) *string {

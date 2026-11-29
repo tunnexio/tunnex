@@ -83,15 +83,22 @@ func TestAISavedProviderCatalogPostgres(t *testing.T) {
 	})
 	t.Run("limiter-falls-back-without-engine-call", func(t *testing.T) {
 		reset()
-		for i := 0; i < 6; i++ {
+		// Model search has its own budget (AI-UX-2 D1); past it the list falls
+		// back to the reference models without calling the engine.
+		for i := 0; i < catalogPerMinute; i++ {
 			if _, live, err := f.policies.SavedProviderModels(ctx, f.org, p.ID, "groq", ModeChat, "", 50, 0); err != nil || !live {
 				t.Fatal("within limit", err)
 			}
 		}
 		before := e.calls
 		if _, live, err := f.policies.SavedProviderModels(ctx, f.org, p.ID, "groq", ModeChat, "", 50, 0); err != nil || live || e.calls != before {
-			t.Fatal("limiter not shared", live, err)
+			t.Fatal("catalog limiter did not fall back", live, err)
 		}
+		// Searching never spends the connection test budget.
+		if ok, _ := f.policies.probes.admit(f.org, time.Now(), operationProbe); !ok {
+			t.Fatal("search spent the connection test budget")
+		}
+		f.policies.probes.release(f.org)
 	})
 	t.Run("operations-off-falls-back", func(t *testing.T) {
 		f.policies.probes = nil

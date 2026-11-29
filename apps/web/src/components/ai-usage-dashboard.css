@@ -97,3 +97,8 @@
 .ai-request-log { display:grid; gap:12px; margin-top:12px; }
 .ai-request-log .ai-gateway-filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .ai-request-log td small { font-size:12px; }
+/* AI-UX-2 D2: the request table uses the panel's full width. */
+.ai-request-log .ai-gateway-table { width:100%; min-width:720px; font-size:12px; }
+.ai-request-log .ai-gateway-table th,.ai-request-log .ai-gateway-table td { padding:10px 14px 10px 0; text-align:left; vertical-align:top; }
+.ai-request-log .ai-gateway-table th:last-child,.ai-request-log .ai-gateway-table td:last-child { padding-right:0; }
+.ai-request-log .ai-usage-table-scroll { min-width:0; overflow-x:auto; }

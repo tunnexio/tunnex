@@ -8,10 +8,10 @@ import AppAccessRowMenu, { type AppAccessRowMenuAction } from "./AppAccessRowMen
 import { NetworkDetailList } from "./NetworkDetailList";
 import "../ai-gateway-workspace.css";
 import "./ai-provider-workspace.css";
-import { HelpTooltip, modelDisplayName } from "./HelpTooltip";
+import { HelpTooltip, ModelApiId, modelDisplayName } from "./HelpTooltip";
 import { EntityPicker } from "./EntityPicker";
 import { parseFoundryEndpoint } from "../lib/aiFoundryEndpoint";
-import { aiProbeFailure } from "../lib/aiProbeFailure";
+import { aiProbeFailure, retryAfterSeconds } from "../lib/aiProbeFailure";
 import { AIGatewayOffBanner, useAIGatewayStatus } from "./AIGatewayOffBanner";
 import { AIGroupAccess } from "./AIUserAccess";
 import { AIModelConnectionDetails } from "./AIModelConnectionDetails";
@@ -219,7 +219,7 @@ function ProviderWorkspace({ orgId, canManage = true, canManageTransport = false
       { key: "check", label: "Check catalog", disabledReason: managementBlock, onSelect: () => checkCatalog(c) },
     ] : []),
   ];
-  const modelTable = (rows: typeof modelRows) => <div className="ai-gateway-table-scroll"><table className="ai-gateway-table"><caption className="sr-only">Configured models</caption><thead><tr><th>Model</th><th>Provider · mode</th><th>Credential</th><th>Price <HelpTooltip label="About model prices">Input / output, USD per million tokens. Custom prices are set here; others come from the bundled catalog. Daily limits refuse a model with an unknown price unless AI Gateway settings allow it.</HelpTooltip></th><th>State</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.map(({ connection: c, model }) => <tr key={`${c.id}:${model}`}><th scope="row"><button className="ai-item-button" title={model} aria-label={`View model ${model}`} onClick={() => openModel(c, model)}>{modelDisplayName(model)}</button></th><td><span className="ai-gateway-provider-identity"><ProviderLogo provider={c.provider} /><span><span>{providerName(c.provider)}</span><small>{modeLabel(c.model_modes?.[model] ?? "chat").split(", ")[0]}</small></span></span></td><td><button className="ai-item-button ai-gateway-muted" onClick={() => openCredential(c)}>{c.name}</button></td><td><ModelPriceCell info={prices.byModel[model]} failed={prices.failed} /></td><td>{stateTag(c)}</td><td><AppAccessRowMenu label={`Model actions for ${model} · ${c.name}`} actions={modelActions(c, model)} /></td></tr>)}</tbody></table></div>;
+  const modelTable = (rows: typeof modelRows) => <div className="ai-gateway-table-scroll"><table className="ai-gateway-table"><caption className="sr-only">Configured models</caption><thead><tr><th>Model</th><th>Provider · mode</th><th>Credential</th><th>Price <HelpTooltip label="About model prices">Input / output, USD per million tokens. Custom prices are set here; others come from the bundled catalog. Daily limits refuse a model with an unknown price unless AI Gateway settings allow it.</HelpTooltip></th><th>State</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.map(({ connection: c, model }) => <tr key={`${c.id}:${model}`}><th scope="row"><button className="ai-item-button" title={model} aria-label={`View model ${model}`} onClick={() => openModel(c, model)}>{modelDisplayName(model)}</button><ModelApiId model={model} /></th><td><span className="ai-gateway-provider-identity"><ProviderLogo provider={c.provider} /><span><span>{providerName(c.provider)}</span><small>{modeLabel(c.model_modes?.[model] ?? "chat").split(", ")[0]}</small></span></span></td><td><button className="ai-item-button ai-gateway-muted" onClick={() => openCredential(c)}>{c.name}</button></td><td><ModelPriceCell info={prices.byModel[model]} failed={prices.failed} /></td><td>{stateTag(c)}</td><td><AppAccessRowMenu label={`Model actions for ${model} · ${c.name}`} actions={modelActions(c, model)} /></td></tr>)}</tbody></table></div>;
   const pager = (kind: "models" | "credentials") => { const isModels = kind === "models", rows = isModels ? visibleModels : visibleCredentials, page = isModels ? displayedModelPage : displayedCredentialPage, total = isModels ? modelRows.length : credentialRows.length; return <AppAccessPagination page={page} pageSize={pageSize} count={rows.length} hasNext={page * pageSize < total} busy={loading || busy} maxOffset={null} onPageChange={isModels ? setModelPage : setCredentialPage} onPageSizeChange={size => { setPageSize(size); setModelPage(1); setCredentialPage(1); }} />; };
   return <section className="ai-provider-workspace ai-gateway-provider" aria-label="Models and endpoints">
     {pricing && canManage && <ModelPriceDialog orgId={orgId} model={pricing.model} mode={pricing.mode} info={prices.byModel[pricing.model]} onClose={() => setPricing(null)} onSaved={() => { setPricing(null); prices.reload(); }} />}
@@ -419,6 +419,13 @@ function ProviderEditor({ draft, error, orgId, connection: initialConnection, de
   const valid = validationIssues.length === 0;
   const [testing, setTesting] = useState(false), [testStatus, setTestStatus] = useState<"idle" | "success" | "error">("idle");
   const [testFailure, setTestFailure] = useState(() => aiProbeFailure(200));
+  // A Tunnex 429 says when the next test is accepted; the button waits for it.
+  const [retryAt, setRetryAt] = useState(0), [retryLeft, setRetryLeft] = useState(0);
+  useEffect(() => {
+    if (!retryAt) { setRetryLeft(0); return; }
+    const tick = () => { const left = Math.ceil((retryAt - Date.now()) / 1000); if (left <= 0) { setRetryAt(0); setRetryLeft(0); } else setRetryLeft(left); };
+    tick(); const timer = window.setInterval(tick, 1000); return () => window.clearInterval(timer);
+  }, [retryAt]);
   const [testedAt, setTestedAt] = useState(0);
   const [modelResults, setModelResults] = useState<Record<string, string>>({});
   const testGeneration = useRef(0);
@@ -432,7 +439,7 @@ function ProviderEditor({ draft, error, orgId, connection: initialConnection, de
   const testHelpId = `${formId}-test-help`;
   const canSave = valid && (!needsTest || supportedModes.includes(probeMode)) && (!needsTest || testStatus === "success" && Date.now() - testedAt < 300000);
   async function testConnection() {
-    if (!provider || testBlockers.length > 0 || testing) return;
+    if (!provider || testBlockers.length > 0 || testing || retryLeft > 0) return;
     const generation = ++testGeneration.current;
     setTesting(true); setTestStatus("idle");
     let allPassed = true;
@@ -446,7 +453,9 @@ function ProviderEditor({ draft, error, orgId, connection: initialConnection, de
           const r = await api.POST("/api/v1/organizations/{orgId}/ai-gateway/providers/test-connection", { params: { path: { orgId } }, body: { provider, model, mode: modelMode(selected), ...(connection && !secret ? { connection_id: connection.id, expected_revision: connection.revision } : { api_key: secret, ...(usesEndpoint ? { endpoint_url: selectedEndpoint } : {}) }) } });
           if (!active.current || generation !== testGeneration.current) return;
           const success = !r.error && r.response?.status === 200 && r.data?.status === "success";
-          const notice = aiProbeFailure(r.response?.status, r.data?.failure, r.error?.error?.code);
+          const wait = r.response?.status === 429 ? retryAfterSeconds(r.response.headers?.get("Retry-After")) : undefined;
+          if (wait) setRetryAt(Date.now() + wait * 1000);
+          const notice = aiProbeFailure(r.response?.status, r.data?.failure, r.error?.error?.code, wait);
           setModelResults(current => ({ ...current, [selected]: success ? "Passed" : notice.title + ". " + notice.description }));
           if (success && !testedAt) setTestedAt(Date.now());
           if (!success) { allPassed = false; setTestFailure(notice); if (r.response?.status === 429) break; }
@@ -465,7 +474,7 @@ function ProviderEditor({ draft, error, orgId, connection: initialConnection, de
 
   const nextAllowed = step === 0 ? Boolean(provider && (definition || initialConnection)) : step === 1 ? (!usesEndpoint || !!selectedEndpoint && foundryFormatValid) && (connection && !secret || secretValid) && name.trim().length <= 80 : valid;
   const dismiss = () => onCancel({ step, provider, endpoint, existingID, name, secret, models, enabled, mode, selectedModes, manualModel, query });
-  const actions = <><Button variant="ghost" type="button" disabled={busy} onClick={dismiss}>Cancel</Button>{wizard && step > 0 && <Button variant="ghost" type="button" disabled={busy || testing} onClick={() => setStep(step - 1)}>Back</Button>}{wizard && step < 3 ? <Button type="button" disabled={busy || !nextAllowed} onClick={() => setStep(step + 1)}>Continue</Button> : <>{needsTest && <Button variant="ghost" type="button" disabled={busy || testing || testBlockers.length > 0} aria-describedby={testBlockers.length ? testHelpId : undefined} onClick={() => void testConnection()}>{testing ? "Testing connection…" : "Test Connect"}</Button>}<Button form={formId} type="submit" disabled={busy || !canSave}>{modelOnly ? "Add Model" : connection ? "Save credentials" : "Create credentials"}</Button></>}</>;
+  const actions = <><Button variant="ghost" type="button" disabled={busy} onClick={dismiss}>Cancel</Button>{wizard && step > 0 && <Button variant="ghost" type="button" disabled={busy || testing} onClick={() => setStep(step - 1)}>Back</Button>}{wizard && step < 3 ? <Button type="button" disabled={busy || !nextAllowed} onClick={() => setStep(step + 1)}>Continue</Button> : <>{needsTest && <Button variant="ghost" type="button" disabled={busy || testing || retryLeft > 0 || testBlockers.length > 0} aria-describedby={testBlockers.length ? testHelpId : undefined} onClick={() => void testConnection()}>{testing ? "Testing connection…" : retryLeft > 0 ? `Test Connect in ${retryLeft}s` : "Test Connect"}</Button>}<Button form={formId} type="submit" disabled={busy || !canSave}>{modelOnly ? "Add Model" : connection ? "Save credentials" : "Create credentials"}</Button></>}</>;
   const editor = (
     <div className="ai-provider-workspace"><form id={formId} className="ai-provider-editor ai-gateway-editor" aria-label={modelOnly ? "Add model" : connection ? "Edit credentials" : "Add credentials"} onSubmit={(event) => { event.preventDefault(); if (!canSave || busy || !provider || wizard && step !== 3) return; const body = { provider, ...(usesEndpoint ? { endpoint_url: selectedEndpoint } : {}), name: modelOnly && connection ? connection.name : savedName, models: finalModels, model_modes: Object.fromEntries(finalModels.map((model) => [model, modelMode(model)])), enabled: modelOnly && connection ? connection.enabled : enabled, ...(secret ? { api_key: secret } : {}) }; setSecret(""); void onSave(connection ? { ...body, expected_revision: connection.revision } : { ...body, api_key: secret }, connection); }}>
 

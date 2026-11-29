@@ -99,3 +99,7 @@
   .agent-detail-workspace [data-testid=agent-mcp-tool-activity] td[data-column=result]::before { content:"Result"; }
   .agent-detail-workspace [data-testid=agent-mcp-tool-activity] td[data-column=approval]::before { content:"Approval"; }
 }
+/* AI-UX-2 D6: how code on the agent host calls its models. */
+.agent-model-snippet { display:grid; gap:10px; min-width:0; margin:16px 0; }
+.agent-model-snippet h3 { margin:0; }
+.agent-model-snippet-code { margin:0; padding:12px 14px; overflow-x:auto; border:1px solid rgba(255,255,255,.1); border-radius:8px; font-size:12px; line-height:1.5; }
