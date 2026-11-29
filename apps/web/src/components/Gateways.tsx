@@ -234,6 +234,9 @@ export function Gateways({
   const [gatewayEndpointState, setGatewayEndpointState] =
     useState<GatewayEndpointAdminState>("loading");
   const [gatewayEndpointConfigured, setGatewayEndpointConfigured] = useState(false);
+  // OBS-SEC-1 D1: an owner or admin reads the deployment's control address; only a deployment
+  // administrator changes it. The API says which, so the control is never offered and then refused.
+  const [gatewayEndpointCanUpdate, setGatewayEndpointCanUpdate] = useState(false);
   const [gatewayEndpointEditing, setGatewayEndpointEditing] = useState(false);
   const [gatewayEndpointReadError, setGatewayEndpointReadError] = useState<string | null>(null);
   const [gatewayEndpointDraft, setGatewayEndpointDraft] = useState("");
@@ -287,6 +290,7 @@ export function Gateways({
         return;
       }
       setGatewayEndpointState("authorized");
+      setGatewayEndpointCanUpdate(data.can_update === true);
       setGatewayEndpointConfigured(data.configured);
       setGatewayEndpointDraft(data.url);
       setGatewayControlURL(data.configured ? data.url : undefined);
@@ -421,10 +425,15 @@ export function Gateways({
               </span>
             </span>
           </div>
-          {gatewayEndpointState === "authorized" && (
+          {gatewayEndpointState === "authorized" && gatewayEndpointCanUpdate && (
             <Button size="sm" variant="ghost" onClick={() => setGatewayEndpointEditing(true)}>
               {gatewayControlURL ? "Change" : "Customize"}
             </Button>
+          )}
+          {gatewayEndpointState === "authorized" && !gatewayEndpointCanUpdate && (
+            <span className="text-micro text-ink-tertiary" data-testid="gateway-endpoint-read-only">
+              Only a deployment administrator can change this.
+            </span>
           )}
         </div>
       )}
@@ -433,7 +442,7 @@ export function Gateways({
           A deployment admin must configure the control endpoint before enrollment.
         </div>
       )}
-      {open && showGatewayEndpointSettings && gatewayEndpointState === "authorized" && gatewayEndpointEditing && (
+      {open && showGatewayEndpointSettings && gatewayEndpointState === "authorized" && gatewayEndpointCanUpdate && gatewayEndpointEditing && (
         <div className="gw-enroll-endpoint-editor">
           <div className="gw-enroll-editor-heading">
             <div>

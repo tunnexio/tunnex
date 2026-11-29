@@ -62,19 +62,30 @@ export default function AuditLog() {
   const [search] = useSearchParams();
   const actor = state.status === "authed" ? `${state.user.id}:${state.user.email_verified}` : state.status;
   const targetType = search.get("target_type") ?? "", targetId = search.get("target_id") ?? "";
-  // Tenant, actor and linked-target changes withdraw all prior evidence synchronously.
-  return <AuditWorkspace key={`${org?.id ?? ""}:${actor}:${targetType}:${targetId}`} targetType={targetType} targetId={targetId} orgLoading={loading} orgFailed={failed} />;
+  // OBS-SEC-1 D2: a deployment administrator may also read the events that belong to no organization.
+  // An administrator with no organization has only that feed.
+  const [choice, setChoice] = useState<AuditScope>("org");
+  const deploymentAdmin = state.status === "authed" && state.user.cp_admin === true;
+  const scope: AuditScope = deploymentAdmin && (choice === "deployment" || (!loading && !org)) ? "deployment" : "org";
+  // Tenant, actor, scope and linked-target changes withdraw all prior evidence synchronously.
+  return <AuditWorkspace key={`${org?.id ?? ""}:${actor}:${scope}:${targetType}:${targetId}`} scope={scope} onScope={deploymentAdmin && org ? setChoice : undefined} targetType={targetType} targetId={targetId} orgLoading={loading} orgFailed={failed} />;
 }
 
-function AuditWorkspace({ targetType, targetId, orgLoading, orgFailed }: { targetType: string; targetId: string; orgLoading: boolean; orgFailed: boolean }) {
+type AuditScope = "org" | "deployment";
+const DEPLOYMENT_NOTICE = "Showing events that belong to the deployment, not to one organization: deployment administrators, control plane upgrades, server-wide settings and the gateway control address.";
+
+function AuditWorkspace({ scope, onScope, targetType, targetId, orgLoading, orgFailed }: { scope: AuditScope; onScope?: (scope: AuditScope) => void; targetType: string; targetId: string; orgLoading: boolean; orgFailed: boolean }) {
   const { org } = useOrg();
+  const deployment = scope === "deployment";
   const { state } = useAuth();
   const [, setSearch] = useSearchParams();
   const [filters, setFilters] = useState<Filters>({ ...NO_FILTERS, targetType, targetId });
   const [applied, setApplied] = useState<Filters>({ ...NO_FILTERS, targetType, targetId });
   const [pages, setPages] = useState<AuditPage[]>([]), [page, setPage] = useState(0), [pageSize, setPageSize] = useState(20);
   const [busy, setBusy] = useState(false), [readError, setReadError] = useState<string | null>(null), [validationError, setValidationError] = useState<string | null>(null);
-  const [members, setMembers] = useState<Member[]>([]), [rosterKnown, setRosterKnown] = useState(false), [rosterError, setRosterError] = useState<string | null>(null), [memberScoped, setMemberScoped] = useState<boolean | null>(null);
+  const [members, setMembers] = useState<Member[]>([]), [rosterKnown, setRosterKnown] = useState(false), [rosterError, setRosterError] = useState<string | null>(null), [orgMemberScoped, setMemberScoped] = useState<boolean | null>(null);
+  // The deployment feed is never a self-activity view: only deployment administrators reach it.
+  const memberScoped = deployment ? false : orgMemberScoped;
   const [selected, setSelected] = useState<AuditLogEntry | null>(null), [replay, setReplay] = useState<string>();
   const [moreFilters, setMoreFilters] = useState(Boolean(targetType || targetId));
   const request = useRef(0), rosterRequest = useRef(0), alive = useRef(true), retry = useRef<PageRequest | null>(null), detailHeading = useRef<HTMLHeadingElement>(null);
@@ -94,7 +105,7 @@ function AuditWorkspace({ targetType, targetId, orgLoading, orgFailed }: { targe
     setMemberScoped(!seesOrgAudit(mine?.roles ?? (mine ? [mine.role] : [])));
   }
   async function fetchPage(next: PageRequest, reset = false) {
-    if (!orgId || !actorId) return;
+    if ((!deployment && !orgId) || !actorId) return;
     const invalid = filterError(next.filters);
     if (invalid) { setValidationError(invalid); return; }
     const sequence = ++request.current;
@@ -102,9 +113,10 @@ function AuditWorkspace({ targetType, targetId, orgLoading, orgFailed }: { targe
     retry.current = snapshot;
     setBusy(true); setReadError(null); setValidationError(null); setSelected(null); setReplay(undefined); setPage(next.page); setApplied(snapshot.filters);
     if (reset) setPages([]);
-    const result = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/audit-logs", { params: {
-      path: { orgId }, query: { actor: snapshot.filters.actor || undefined, ...auditActionQuery(snapshot.filters.action), target_type: snapshot.filters.targetType || undefined, target_id: snapshot.filters.targetId || undefined, from: snapshot.filters.from ? dayStart(snapshot.filters.from) : undefined, to: snapshot.filters.to ? dayEnd(snapshot.filters.to) : undefined, cursor_ts: snapshot.cursor?.created_at, cursor_id: snapshot.cursor?.id, limit: snapshot.size + 1 },
-    } }));
+    const query = { actor: snapshot.filters.actor || undefined, ...auditActionQuery(snapshot.filters.action), target_type: snapshot.filters.targetType || undefined, target_id: snapshot.filters.targetId || undefined, from: snapshot.filters.from ? dayStart(snapshot.filters.from) : undefined, to: snapshot.filters.to ? dayEnd(snapshot.filters.to) : undefined, cursor_ts: snapshot.cursor?.created_at, cursor_id: snapshot.cursor?.id, limit: snapshot.size + 1 };
+    const result = deployment
+      ? await loadOne(() => api.GET("/api/v1/admin/audit-logs", { params: { query } }))
+      : await loadOne(() => api.GET("/api/v1/organizations/{orgId}/audit-logs", { params: { path: { orgId }, query } }));
     if (!alive.current || sequence !== request.current) return;
     setBusy(false);
     if (!result.ok || !validAuditRows(result.data)) { setReadError(!result.ok ? `Could not load the audit log. ${result.error}` : "The audit page was not returned correctly. Retry or refresh to restart."); return; }
@@ -114,7 +126,7 @@ function AuditWorkspace({ targetType, targetId, orgLoading, orgFailed }: { targe
     setPages((previous) => [...(reset ? [] : previous.slice(0, snapshot.page)), { rows, hasNext: result.data.length > snapshot.size }]);
   }
   useEffect(() => {
-    if (!orgId || !actorId) return;
+    if ((!deployment && !orgId) || !actorId) return;
     void loadRoster();
     const linked = { ...NO_FILTERS, targetType, targetId };
     const invalid = filterError(linked);
@@ -146,7 +158,7 @@ function AuditWorkspace({ targetType, targetId, orgLoading, orgFailed }: { targe
   }
   const actor = selected ? resolveActor(selected, members, rosterKnown) : null;
   const details = selected ? selected.action.startsWith("beam.") ? beamAuditDetails(selected.details ?? {}) : selected.action.startsWith("vault.") ? vaultAuditDetails(selected.details ?? {}) : Object.entries(selected.details ?? {}) : [];
-  const scopeNotice = memberScoped === true ? "Showing your activity only. Organization-wide activity is visible to owners, admins and auditors." : null;
+  const scopeNotice = deployment ? DEPLOYMENT_NOTICE : memberScoped === true ? "Showing your activity only. Organization-wide activity is visible to owners, admins and auditors." : null;
 
   return <div className="network-management audit-workspace">
     {selected && actor ? <section aria-label="Audit evidence" className="audit-detail">
@@ -161,15 +173,19 @@ function AuditWorkspace({ targetType, targetId, orgLoading, orgFailed }: { targe
       {selected.action.startsWith("beam.") && <p className="audit-copy">Local Sharing evidence excludes app bodies, cookies, credential material and request URLs with query strings.</p>}
       <details className="audit-evidence"><summary id="audit-details-title">Recorded details &amp; IDs</summary><ResourceSummary title="Recorded identifiers" headingLevel={3}><dl className="audit-record-ids tnx-resource-facts tnx-resource-facts-three"><AuditFact label="Event ID">{selected.id}</AuditFact><AuditFact label="Actor ID">{selected.actor_id || "Not recorded"}</AuditFact><AuditFact label="System actor">{selected.actor_system || "Not recorded"}</AuditFact><AuditFact label="Target type">{selected.target_type || "Not recorded"}</AuditFact><AuditFact label="Target ID">{selected.target_id || "Not recorded"}</AuditFact><AuditFact label="Recorded timestamp">{selected.created_at}</AuditFact></dl></ResourceSummary>{details.length === 0 ? <p className="audit-copy">No additional details were recorded for this change.</p> : <dl className="audit-record-details tnx-resource-facts tnx-resource-facts-single">{details.map(([key, value]) => <AuditFact key={key} label={key}><span className="audit-detail-value">{detailValue(value)}</span></AuditFact>)}</dl>}</details>
     </section> : <>
+      {onScope && <div role="group" aria-label="Audit log scope" className="audit-scope">
+        <button type="button" aria-pressed={!deployment} onClick={() => onScope("org")}>This organization</button>
+        <button type="button" aria-pressed={deployment} onClick={() => onScope("deployment")}>Deployment</button>
+      </div>}
       <form onSubmit={applyFilters} className="audit-filters">
-        <div className="audit-filter-main"><label><span>Actor</span><Select aria-label="Actor" value={filters.actor} disabled={memberScoped !== false} onChange={(event) => setFilters((current) => ({ ...current, actor: event.target.value }))}><option value="">{memberScoped === true ? "Your activity" : memberScoped === false ? "Anyone" : "Recorded actors"}</option>{memberScoped === false && members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.email}</option>)}</Select></label><label><span>Action</span><Input aria-label="Action" list="audit-action-options" value={filters.action} placeholder="All actions or an action key" onChange={(event) => setFilters((current) => ({ ...current, action: event.target.value }))} /></label><div className="audit-filter-actions"><Button type="submit" disabled={busy || !org || !actorId}>Apply</Button>{(Object.values(filters).some(Boolean) || activeFilterCount > 0) && <Button type="button" variant="ghost" disabled={busy || !org} onClick={clearFilters}>Clear</Button>}<RefreshButton label="Refresh" type="button" disabled={busy || !org || !actorId} onClick={() => start(applied)} /></div></div>
+        <div className="audit-filter-main"><label><span>Actor</span><Select aria-label="Actor" value={filters.actor} disabled={memberScoped !== false} onChange={(event) => setFilters((current) => ({ ...current, actor: event.target.value }))}><option value="">{memberScoped === true ? "Your activity" : memberScoped === false ? "Anyone" : "Recorded actors"}</option>{memberScoped === false && !deployment && members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.email}</option>)}</Select></label><label><span>Action</span><Input aria-label="Action" list="audit-action-options" value={filters.action} placeholder="All actions or an action key" onChange={(event) => setFilters((current) => ({ ...current, action: event.target.value }))} /></label><div className="audit-filter-actions"><Button type="submit" disabled={busy || !org || !actorId}>Apply</Button>{(Object.values(filters).some(Boolean) || activeFilterCount > 0) && <Button type="button" variant="ghost" disabled={busy || !org} onClick={clearFilters}>Clear</Button>}<RefreshButton label="Refresh" type="button" disabled={busy || !org || !actorId} onClick={() => start(applied)} /></div></div>
         <details className="audit-filter-extra" open={moreFilters} onToggle={(event) => setMoreFilters(event.currentTarget.open)}><summary>More filters{activeFilterCount > 0 && <span className="audit-filter-count">{activeFilterCount} applied</span>}</summary><div className="audit-filter-grid"><label><span>Target type</span><Input aria-label="Target type" list="audit-target-options" value={filters.targetType} onChange={(event) => setFilters((current) => ({ ...current, targetType: event.target.value }))} /></label><label><span>Target UUID</span><Input aria-label="Target UUID" value={filters.targetId} onChange={(event) => setFilters((current) => ({ ...current, targetId: event.target.value }))} placeholder="Exact target identity" /></label><label><span>From</span><Input aria-label="From" type="date" value={filters.from} onChange={(event) => setFilters((current) => ({ ...current, from: event.target.value }))} /></label><label><span>To</span><Input aria-label="To" type="date" value={filters.to} onChange={(event) => setFilters((current) => ({ ...current, to: event.target.value }))} /></label></div><div className="audit-filter-quick"><Button type="button" variant="ghost" disabled={busy || !org || !actorId} onClick={() => { const next = { ...NO_FILTERS, action: BEAM_ACTION_FAMILY }; setFilters(next); start(next); }}>Local Sharing activity</Button><Button type="button" variant="ghost" disabled={busy || !org || !actorId} onClick={() => { const next = { ...NO_FILTERS, action: VAULT_ACTION_FAMILY }; setFilters(next); start(next); }}>Vault activity</Button></div></details>
         <datalist id="audit-target-options"><option value="beam_share">Local shares</option><option value="vault_entry">Vault credentials</option><option value="vault_service">Vault services</option></datalist><datalist id="audit-action-options">{Array.from(new Set([...entries.map((entry) => entry.action), ...BEAM_AUDIT_ACTIONS, BEAM_ACTION_FAMILY, ...VAULT_AUDIT_ACTIONS, VAULT_ACTION_FAMILY])).sort().map((action) => <option key={action} value={action}>{auditActionLabel(action)}</option>)}</datalist>
       </form>
       {scopeNotice && <p className="audit-copy">{scopeNotice}</p>}
       {rosterError && <LoadRetry error={`Actor names are unavailable: ${rosterError}`} onRetry={() => void loadRoster()} />}
       <ErrorText>{validationError}</ErrorText>
-      {orgLoading ? <Loading label="Loading your organization…" /> : !org ? <p role="alert" className="audit-copy">{orgFailed ? "Could not load your organizations." : "You are not a member of any organization yet."}</p> : !actorId ? <p role="alert" className="audit-copy">Sign in to view audit events.</p> : readError ? <LoadRetry error={readError} onRetry={() => retry.current && void fetchPage(retry.current, retry.current.page === 0)} /> : busy ? <Loading label="Loading audit events…" /> : current ? <>
+      {orgLoading ? <Loading label="Loading your organization…" /> : !org && !deployment ? <p role="alert" className="audit-copy">{orgFailed ? "Could not load your organizations." : "You are not a member of any organization yet."}</p> : !actorId ? <p role="alert" className="audit-copy">Sign in to view audit events.</p> : readError ? <LoadRetry error={readError} onRetry={() => retry.current && void fetchPage(retry.current, retry.current.page === 0)} /> : busy ? <Loading label="Loading audit events…" /> : current ? <>
         {gapCount > 0 && <p className="audit-attribution-note">{gapCount} of {entries.length} events on this page have no recorded actor. {UNATTRIBUTED_NOTE}</p>}
         <DataTable variant="flat" caption="Audit events" rows={entries} rowKey={(entry) => entry.id} failed={false} filterable={false} pageSize={0} empty={<AppAccessEmptyState icon={null} title={page > 0 ? "No events on this page" : activeFilterCount ? "No audit events match these filters." : "No audit events yet."} description={page > 0 ? "Older events may have expired. Use Previous to review earlier pages, or Refresh to restart from the newest event." : activeFilterCount ? "Clear or adjust the applied filters to review other events." : "Recorded activity will appear here."} action={activeFilterCount ? <Button variant="ghost" onClick={clearFilters}>Clear filters</Button> : undefined} />} columns={[
           { key: "action", header: "Change", cell: (entry) => <button className="audit-open" aria-label={`Inspect ${entry.action} audit event`} onClick={() => setSelected(entry)}><span>{auditChangeLabel(entry)}</span><small>{entry.action}</small></button> },

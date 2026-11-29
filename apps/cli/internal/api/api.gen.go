@@ -5816,7 +5816,10 @@ type AssignMachineCredentialOwnerRequest struct {
 
 // AuditLogEntry defines model for AuditLogEntry.
 type AuditLogEntry struct {
-	Action      string                 `json:"action"`
+	Action string `json:"action"`
+
+	// ActorEmail The acting account's email. Set only by the deployment audit log, whose actors are not on any one organization's roster; an organization's audit log leaves it out.
+	ActorEmail  *string                `json:"actor_email,omitempty"`
 	ActorId     *openapi_types.UUID    `json:"actor_id,omitempty"`
 	ActorSystem *string                `json:"actor_system,omitempty"`
 	CreatedAt   time.Time              `json:"created_at"`
@@ -6862,6 +6865,9 @@ type FQDNStaticRecordType string
 
 // GatewayEndpoint defines model for GatewayEndpoint.
 type GatewayEndpoint struct {
+	// CanUpdate True when the caller is a deployment administrator and may change the endpoint. An owner or admin of an organization reads it with this false.
+	CanUpdate bool `json:"can_update"`
+
 	// Configured False when the deployment has no explicit gateway endpoint yet.
 	Configured bool `json:"configured"`
 
@@ -10440,6 +10446,31 @@ type AiVideoGenerationParams struct {
 	IdempotencyKey string `json:"Idempotency-Key"`
 }
 
+// ListDeploymentAuditLogsParams defines parameters for ListDeploymentAuditLogs.
+type ListDeploymentAuditLogsParams struct {
+	// Actor Filter by acting user.
+	Actor  *openapi_types.UUID `form:"actor,omitempty" json:"actor,omitempty"`
+	Action *string             `form:"action,omitempty" json:"action,omitempty"`
+
+	// From created_at >= this.
+	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
+
+	// To created_at <= this.
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+
+	// TargetType Exact audit target type filter.
+	TargetType *string `form:"target_type,omitempty" json:"target_type,omitempty"`
+
+	// ActionPrefix Action family filter, for example cp_admin. for every cp_admin.* action.
+	ActionPrefix *string `form:"action_prefix,omitempty" json:"action_prefix,omitempty"`
+
+	// TargetId Exact UUID target filter.
+	TargetId *openapi_types.UUID `form:"target_id,omitempty" json:"target_id,omitempty"`
+	CursorTs *time.Time          `form:"cursor_ts,omitempty" json:"cursor_ts,omitempty"`
+	CursorId *openapi_types.UUID `form:"cursor_id,omitempty" json:"cursor_id,omitempty"`
+	Limit    *int                `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // GetRuntimeMCPOAuthLeaseParams defines parameters for GetRuntimeMCPOAuthLease.
 type GetRuntimeMCPOAuthLeaseParams struct {
 	Endpoint string `form:"endpoint" json:"endpoint"`
@@ -12048,6 +12079,9 @@ type ClientInterface interface {
 	UpdateAppAccessDomainsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UpdateAppAccessDomains(ctx context.Context, body UpdateAppAccessDomainsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListDeploymentAuditLogs request
+	ListDeploymentAuditLogs(ctx context.Context, params *ListDeploymentAuditLogsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetServerEmailSettings request
 	GetServerEmailSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -14375,6 +14409,18 @@ func (c *Client) UpdateAppAccessDomainsWithBody(ctx context.Context, contentType
 
 func (c *Client) UpdateAppAccessDomains(ctx context.Context, body UpdateAppAccessDomainsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateAppAccessDomainsRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListDeploymentAuditLogs(ctx context.Context, params *ListDeploymentAuditLogsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListDeploymentAuditLogsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -24032,6 +24078,199 @@ func NewUpdateAppAccessDomainsRequestWithBody(server string, contentType string,
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListDeploymentAuditLogsRequest generates requests for ListDeploymentAuditLogs
+func NewListDeploymentAuditLogsRequest(server string, params *ListDeploymentAuditLogsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/audit-logs")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Actor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "actor", runtime.ParamLocationQuery, *params.Actor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Action != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "action", runtime.ParamLocationQuery, *params.Action); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.From != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "from", runtime.ParamLocationQuery, *params.From); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.To != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "to", runtime.ParamLocationQuery, *params.To); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TargetType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target_type", runtime.ParamLocationQuery, *params.TargetType); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.ActionPrefix != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "action_prefix", runtime.ParamLocationQuery, *params.ActionPrefix); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TargetId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target_id", runtime.ParamLocationQuery, *params.TargetId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.CursorTs != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor_ts", runtime.ParamLocationQuery, *params.CursorTs); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.CursorId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor_id", runtime.ParamLocationQuery, *params.CursorId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -49649,6 +49888,9 @@ type ClientWithResponsesInterface interface {
 
 	UpdateAppAccessDomainsWithResponse(ctx context.Context, body UpdateAppAccessDomainsJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateAppAccessDomainsResponse, error)
 
+	// ListDeploymentAuditLogsWithResponse request
+	ListDeploymentAuditLogsWithResponse(ctx context.Context, params *ListDeploymentAuditLogsParams, reqEditors ...RequestEditorFn) (*ListDeploymentAuditLogsResponse, error)
+
 	// GetServerEmailSettingsWithResponse request
 	GetServerEmailSettingsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerEmailSettingsResponse, error)
 
@@ -52033,6 +52275,29 @@ func (r UpdateAppAccessDomainsResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UpdateAppAccessDomainsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListDeploymentAuditLogsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *[]AuditLogEntry
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r ListDeploymentAuditLogsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListDeploymentAuditLogsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -64008,6 +64273,15 @@ func (c *ClientWithResponses) UpdateAppAccessDomainsWithResponse(ctx context.Con
 	return ParseUpdateAppAccessDomainsResponse(rsp)
 }
 
+// ListDeploymentAuditLogsWithResponse request returning *ListDeploymentAuditLogsResponse
+func (c *ClientWithResponses) ListDeploymentAuditLogsWithResponse(ctx context.Context, params *ListDeploymentAuditLogsParams, reqEditors ...RequestEditorFn) (*ListDeploymentAuditLogsResponse, error) {
+	rsp, err := c.ListDeploymentAuditLogs(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListDeploymentAuditLogsResponse(rsp)
+}
+
 // GetServerEmailSettingsWithResponse request returning *GetServerEmailSettingsResponse
 func (c *ClientWithResponses) GetServerEmailSettingsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerEmailSettingsResponse, error) {
 	rsp, err := c.GetServerEmailSettings(ctx, reqEditors...)
@@ -71067,6 +71341,39 @@ func ParseUpdateAppAccessDomainsResponse(rsp *http.Response) (*UpdateAppAccessDo
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest AppAccessDomains
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListDeploymentAuditLogsResponse parses an HTTP response from a ListDeploymentAuditLogsWithResponse call
+func ParseListDeploymentAuditLogsResponse(rsp *http.Response) (*ListDeploymentAuditLogsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListDeploymentAuditLogsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []AuditLogEntry
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

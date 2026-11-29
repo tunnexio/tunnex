@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => {
     configured: true,
     url: "https://gateway-control.example.com:8443",
     readError: false,
+    canUpdate: true,
   };
   const meta = {
     gatewayControlURL: "https://gateway-control.example.com:8443",
@@ -29,13 +30,13 @@ const mocks = vi.hoisted(() => {
           return { error: { error: { code: "settings_unavailable" } } };
         }
         return admin.allowed
-          ? { data: { configured: admin.configured, url: admin.url } }
+          ? { data: { configured: admin.configured, url: admin.url, can_update: admin.canUpdate } }
           : { error: { error: { code: "gateway_endpoint_admin_required" } } };
       }
       return { data: undefined, error: undefined };
     }),
     apiPut: vi.fn(async (_path: string, request: { body: { url: string } }) => ({
-      data: { configured: true, url: request.body.url },
+      data: { configured: true, url: request.body.url, can_update: true },
     })),
     apiPost: vi.fn(async () => ({ data: { join_token: "one-time-token" } })),
   };
@@ -136,6 +137,27 @@ describe("Gateway enrollment ceremony", () => {
     );
     expect(command.textContent).toContain(
       'TUNNEX_API_URL="https://cp.example.com"',
+    );
+  });
+
+  it("an owner who is not a deployment administrator reads the address and is told who can change it", async () => {
+    mocks.admin.canUpdate = false;
+    render(<Gateways org={org} initiallyOpen hideHeader />);
+    expect(await screen.findByText("gateway-control.example.com")).toBeTruthy();
+    expect(screen.getByText("Configured")).toBeTruthy();
+    expect(screen.getByTestId("gateway-endpoint-read-only").textContent).toBe(
+      "Only a deployment administrator can change this.",
+    );
+    expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Customize" })).toBeNull();
+    expect(screen.queryByLabelText("Gateway control URL (DNS hostname)")).toBeNull();
+    expect(mocks.apiPut).not.toHaveBeenCalled();
+    // Reading is enough to enroll: the join command uses the address that is configured.
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Generate join token" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
     );
   });
 

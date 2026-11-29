@@ -5633,14 +5633,34 @@ export interface paths {
         };
         /**
          * Get the deployment-wide gateway control endpoint
-         * @description Returns the raw mTLS endpoint used by newly generated gateway join commands. This is a deployment setting, not an organization setting. Reading and changing it requires a verified deployment administrator or an owner/admin of an organization on this deployment.
+         * @description Returns the raw mTLS endpoint used by newly generated gateway join commands. This is a deployment setting, not an organization setting. Reading it requires a verified deployment administrator or an owner/admin of an organization on this deployment.
          */
         get: operations["getGatewayEndpoint"];
         /**
          * Set the deployment-wide gateway control endpoint
-         * @description Sets the hostname and optional port used in future gateway join commands. The endpoint must be an absolute HTTPS URL with no path, query or fragment; it must terminate in the raw mTLS agent listener, normally port 8443. Existing gateways are not changed by this setting.
+         * @description Sets the hostname and optional port used in future gateway join commands. The endpoint must be an absolute HTTPS URL with no path, query or fragment; it must terminate in the raw mTLS agent listener, normally port 8443. Existing gateways are not changed by this setting. Deployment administrators only; an owner or admin without that capability is refused with 403 `gateway_endpoint_admin_required`. A change is recorded in the deployment audit log.
          */
         put: operations["updateGatewayEndpoint"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The deployment's audit log (deployment administrators only, read-only)
+         * @description Audit entries that belong to no organization: deployment administrator grants, control plane upgrade requests, server-wide settings, the gateway control endpoint, and entries whose organization could not be resolved when they were written. Same filters, order and keyset paging as an organization's audit log.
+         */
+        get: operations["listDeploymentAuditLogs"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -12969,6 +12989,8 @@ export interface components {
             url: string;
             /** @description False when the deployment has no explicit gateway endpoint yet. */
             configured: boolean;
+            /** @description True when the caller is a deployment administrator and may change the endpoint. An owner or admin of an organization reads it with this false. */
+            can_update: boolean;
         };
         UpdateGatewayEndpointRequest: {
             /** @description Absolute https URL for the raw mTLS agent listener, normally ending in :8443. */
@@ -14723,6 +14745,8 @@ export interface components {
             /** Format: uuid */
             actor_id?: string;
             actor_system?: string;
+            /** @description The acting account's email. Set only by the deployment audit log, whose actors are not on any one organization's roster; an organization's audit log leaves it out. */
+            actor_email?: string;
             action: string;
             target_type?: string;
             target_id?: string;
@@ -24669,6 +24693,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayEndpoint"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listDeploymentAuditLogs: {
+        parameters: {
+            query?: {
+                /** @description Filter by acting user. */
+                actor?: string;
+                action?: string;
+                /** @description created_at >= this. */
+                from?: string;
+                /** @description created_at <= this. */
+                to?: string;
+                /** @description Exact audit target type filter. */
+                target_type?: string;
+                /** @description Action family filter, for example cp_admin. for every cp_admin.* action. */
+                action_prefix?: string;
+                /** @description Exact UUID target filter. */
+                target_id?: string;
+                cursor_ts?: string;
+                cursor_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of audit entries, newest first. Fewer than `limit` means the last page. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogEntry"][];
                 };
             };
             default: components["responses"]["Error"];

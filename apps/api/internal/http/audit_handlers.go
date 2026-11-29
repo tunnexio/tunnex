@@ -115,6 +115,76 @@ func (s apiServer) ListAuditLogs(ctx context.Context, req api.ListAuditLogsReque
 	}, nil
 }
 
+// ListDeploymentAuditLogs GET /api/v1/admin/audit-logs — the audit rows that belong to no organization
+// (OBS-SEC-1 D2). Deployment administrators only: the rows concern every tenant, so no organization role
+// admits a reader. Read-only, same filters and keyset as the organization feed.
+func (s apiServer) ListDeploymentAuditLogs(ctx context.Context, req api.ListDeploymentAuditLogsRequestObject) (api.ListDeploymentAuditLogsResponseObject, error) {
+	if _, err := requireCPAdmin(ctx); err != nil {
+		return nil, err
+	}
+	p := req.Params
+	f := tenancy.AuditFilter{Limit: auditDefaultLimit, Action: p.Action, From: p.From, To: p.To, CursorTS: p.CursorTs}
+	if p.TargetType != nil {
+		if !utf8.ValidString(*p.TargetType) || utf8.RuneCountInString(*p.TargetType) < 1 || utf8.RuneCountInString(*p.TargetType) > 100 {
+			return nil, apierr.BadRequest("invalid_target_filter", "invalid audit target type")
+		}
+		f.TargetType = p.TargetType
+	}
+	if p.ActionPrefix != nil {
+		if len(*p.ActionPrefix) > 64 || !auditActionPrefix.MatchString(*p.ActionPrefix) {
+			return nil, apierr.BadRequest("invalid_action_filter", "invalid audit action family")
+		}
+		f.ActionPrefix = p.ActionPrefix
+	}
+	if p.TargetId != nil {
+		target := p.TargetId.String()
+		f.TargetID = &target
+	}
+	if p.Limit != nil {
+		f.Limit = int32(min(max(*p.Limit, 1), auditMaxLimit))
+	}
+	if p.Actor != nil {
+		a := uuid.UUID(*p.Actor)
+		f.Actor = &a
+	}
+	if (p.CursorTs == nil) != (p.CursorId == nil) {
+		return nil, apierr.BadRequest("invalid_cursor", "cursor_ts and cursor_id must be provided together")
+	}
+	if p.CursorId != nil {
+		c := uuid.UUID(*p.CursorId)
+		f.CursorID = &c
+	}
+	rows, err := s.orgs.ListDeploymentAuditLogs(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	// The actors of this feed are on no one organization's roster, so the feed names them itself. An
+	// account that no longer exists keeps its id and gets no name.
+	emails := map[uuid.UUID]string{}
+	out := make([]api.AuditLogEntry, 0, len(rows))
+	for _, r := range rows {
+		e := toAuditLogEntry(r)
+		if r.ActorUserID.Valid && s.system != nil {
+			id := uuid.UUID(r.ActorUserID.Bytes)
+			email, known := emails[id]
+			if !known {
+				if u, uerr := s.system.GetUserByID(ctx, id); uerr == nil {
+					email = u.Email
+				}
+				emails[id] = email
+			}
+			if email != "" {
+				e.ActorEmail = &email
+			}
+		}
+		out = append(out, e)
+	}
+	return api.ListDeploymentAuditLogs200JSONResponse{
+		Body:    out,
+		Headers: api.ListDeploymentAuditLogs200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
+	}, nil
+}
+
 func toAuditLogEntry(a sqlc.AuditLog) api.AuditLogEntry {
 	e := api.AuditLogEntry{
 		Id:         a.ID,

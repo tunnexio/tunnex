@@ -33,6 +33,43 @@ WHERE org_id = $1
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg('lim');
 
+-- name: ListDeploymentAuditLogs :many
+-- lint:cross-org — the deployment feed (OBS-SEC-1 D2): rows that belong to no organization
+-- (deployment administrator grants, control plane upgrades, server settings, the gateway control
+-- address) and rows whose organization could not be resolved. The handler admits deployment
+-- administrators only. Same filters, order and keyset as ListAuditLogsByOrg.
+SELECT * FROM audit_logs
+WHERE org_id IS NULL
+  AND (sqlc.narg('actor')::uuid IS NULL OR actor_user_id = sqlc.narg('actor'))
+  AND (sqlc.narg('action')::text IS NULL OR action = sqlc.narg('action'))
+  AND (sqlc.narg('action_prefix')::text IS NULL OR starts_with(action, sqlc.narg('action_prefix')))
+  AND (sqlc.narg('target_type')::text IS NULL OR target_type = sqlc.narg('target_type'))
+  AND (sqlc.narg('target_id')::text IS NULL OR target_id = sqlc.narg('target_id'))
+  AND (sqlc.narg('from_ts')::timestamptz IS NULL OR created_at >= sqlc.narg('from_ts'))
+  AND (sqlc.narg('to_ts')::timestamptz IS NULL OR created_at <= sqlc.narg('to_ts'))
+  AND (sqlc.narg('cursor_ts')::timestamptz IS NULL OR (created_at, id) < (sqlc.narg('cursor_ts'), sqlc.narg('cursor_id')::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg('lim');
+
+-- name: InsertAccountAuditLog :execrows
+-- lint:cross-org — an account event (sign-in, sign-out, password change) belongs to the account,
+-- not to one organization (OBS-SEC-1 D3). One row per organization the account is an active member
+-- of, so each organization's administrators see their own people; one row with no organization
+-- when the account has no membership. A single statement, so the rows land together or not at all.
+INSERT INTO audit_logs (org_id, actor_user_id, actor_system, action, target_type, target_id, metadata)
+SELECT scope.org_id, sqlc.narg('actor_user_id')::uuid, sqlc.narg('actor_system')::text,
+       sqlc.arg('action')::text, 'user', sqlc.arg('user_id')::uuid::text, sqlc.arg('metadata')::jsonb
+FROM (
+    SELECT m.org_id FROM memberships m
+    WHERE m.user_id = sqlc.arg('user_id')::uuid AND m.access_revoked_at IS NULL
+    UNION ALL
+    SELECT NULL::uuid
+    WHERE NOT EXISTS (
+        SELECT 1 FROM memberships m
+        WHERE m.user_id = sqlc.arg('user_id')::uuid AND m.access_revoked_at IS NULL
+    )
+) AS scope;
+
 -- name: LockLiveAuditLogRetentionOrganization :one
 -- Settings are user-facing configuration and may only change for a live tenant.
 SELECT id FROM organizations

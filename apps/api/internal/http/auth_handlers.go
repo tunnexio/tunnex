@@ -10,6 +10,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
@@ -107,7 +108,7 @@ func (s apiServer) Login(ctx context.Context, req api.LoginRequestObject) (api.L
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body is required")
 	}
-	user, err := s.auth.Authenticate(ctx, string(req.Body.Email), req.Body.Password)
+	user, err := s.auth.Authenticate(accountAuditContext(ctx), string(req.Body.Email), req.Body.Password)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +139,9 @@ func (s apiServer) Login(ctx context.Context, req api.LoginRequestObject) (api.L
 			return nil, gerr
 		}
 		enrollmentRequired = gated
+	}
+	if err := s.auditSignIn(ctx, user.ID, accountaudit.MethodPassword); err != nil {
+		return nil, err
 	}
 	sess, err := s.sessions.CreateWithAuthority(ctx, user.ID, authctx.AuthLocalPassword, user.AppAuthEpoch)
 	if err != nil {
@@ -295,6 +299,8 @@ func (s apiServer) Logout(ctx context.Context, _ api.LogoutRequestObject) (api.L
 		}
 		// The durable denial commits first. Redis cleanup cannot restore app authority.
 		_ = s.sessions.Delete(ctx, id)
+		// OBS-SEC-1 D3, best effort: a sign-out is never refused because its audit row failed.
+		_ = accountaudit.SignedOut(accountAuditContext(ctx), s.system, sess.UserID)
 	}
 	return logoutResponse{secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), requestID: middleware.GetReqID(ctx)}, nil
 }
@@ -333,7 +339,7 @@ func (s apiServer) ConfirmPasswordReset(ctx context.Context, req api.ConfirmPass
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body is required")
 	}
-	if err := s.auth.ResetPassword(ctx, req.Body.Token, req.Body.Password); err != nil {
+	if err := s.auth.ResetPassword(accountAuditContext(ctx), req.Body.Token, req.Body.Password); err != nil {
 		return nil, err
 	}
 	return api.ConfirmPasswordReset200JSONResponse{
@@ -370,7 +376,7 @@ func (s apiServer) ChangePassword(ctx context.Context, req api.ChangePasswordReq
 			return nil, apierr.New(503, "password_change_unavailable", "Could not change the password. Please retry.")
 		}
 	}
-	user, err := s.auth.ChangePasswordWithAuthority(ctx, p.UserID, req.Body.CurrentPassword, req.Body.NewPassword)
+	user, err := s.auth.ChangePasswordWithAuthority(accountAuditContext(ctx), p.UserID, req.Body.CurrentPassword, req.Body.NewPassword)
 	if err != nil {
 		return nil, err
 	}

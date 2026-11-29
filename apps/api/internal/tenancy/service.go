@@ -766,6 +766,26 @@ func (s *Service) ListAuditLogs(ctx context.Context, orgID uuid.UUID, f AuditFil
 	return s.q.ListAuditLogsByOrg(ctx, p)
 }
 
+// ListDeploymentAuditLogs returns a keyset page of the audit rows that belong to no organization
+// (OBS-SEC-1 D2). The caller has already established that the reader is a deployment administrator.
+func (s *Service) ListDeploymentAuditLogs(ctx context.Context, f AuditFilter) ([]sqlc.AuditLog, error) {
+	p := sqlc.ListDeploymentAuditLogsParams{Lim: f.Limit, Action: f.Action, ActionPrefix: f.ActionPrefix, TargetType: f.TargetType, TargetID: f.TargetID}
+	if f.Actor != nil {
+		p.Actor = pgtype.UUID{Bytes: *f.Actor, Valid: true}
+	}
+	if f.From != nil {
+		p.FromTs = pgtype.Timestamptz{Time: *f.From, Valid: true}
+	}
+	if f.To != nil {
+		p.ToTs = pgtype.Timestamptz{Time: *f.To, Valid: true}
+	}
+	if f.CursorTS != nil && f.CursorID != nil {
+		p.CursorTs = pgtype.Timestamptz{Time: *f.CursorTS, Valid: true}
+		p.CursorID = pgtype.UUID{Bytes: *f.CursorID, Valid: true}
+	}
+	return s.q.ListDeploymentAuditLogs(ctx, p)
+}
+
 // RecordLicenseInstall audits a licence installation (S12.1 slice 6).
 //
 // ⛔ IT BELONGS IN THE RECORD BESIDE ORG DELETION. Installing a licence changes what the WHOLE deployment

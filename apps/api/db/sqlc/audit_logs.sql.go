@@ -318,6 +318,48 @@ func (q *Queries) GetRunningAuditLogRetentionRun(ctx context.Context, orgID uuid
 	return i, err
 }
 
+const insertAccountAuditLog = `-- name: InsertAccountAuditLog :execrows
+INSERT INTO audit_logs (org_id, actor_user_id, actor_system, action, target_type, target_id, metadata)
+SELECT scope.org_id, $1::uuid, $2::text,
+       $3::text, 'user', $4::uuid::text, $5::jsonb
+FROM (
+    SELECT m.org_id FROM memberships m
+    WHERE m.user_id = $4::uuid AND m.access_revoked_at IS NULL
+    UNION ALL
+    SELECT NULL::uuid
+    WHERE NOT EXISTS (
+        SELECT 1 FROM memberships m
+        WHERE m.user_id = $4::uuid AND m.access_revoked_at IS NULL
+    )
+) AS scope
+`
+
+type InsertAccountAuditLogParams struct {
+	ActorUserID pgtype.UUID `json:"actor_user_id"`
+	ActorSystem *string     `json:"actor_system"`
+	Action      string      `json:"action"`
+	UserID      uuid.UUID   `json:"user_id"`
+	Metadata    []byte      `json:"metadata"`
+}
+
+// lint:cross-org — an account event (sign-in, sign-out, password change) belongs to the account,
+// not to one organization (OBS-SEC-1 D3). One row per organization the account is an active member
+// of, so each organization's administrators see their own people; one row with no organization
+// when the account has no membership. A single statement, so the rows land together or not at all.
+func (q *Queries) InsertAccountAuditLog(ctx context.Context, arg InsertAccountAuditLogParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAccountAuditLog,
+		arg.ActorUserID,
+		arg.ActorSystem,
+		arg.Action,
+		arg.UserID,
+		arg.Metadata,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertAuditLog = `-- name: InsertAuditLog :one
 
 INSERT INTO audit_logs (org_id, actor_user_id, action, target_type, target_id, metadata)
@@ -647,6 +689,79 @@ type ListAuditLogsByOrgParams struct {
 func (q *Queries) ListAuditLogsByOrg(ctx context.Context, arg ListAuditLogsByOrgParams) ([]AuditLog, error) {
 	rows, err := q.db.Query(ctx, listAuditLogsByOrg,
 		arg.OrgID,
+		arg.Actor,
+		arg.Action,
+		arg.ActionPrefix,
+		arg.TargetType,
+		arg.TargetID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.CursorTs,
+		arg.CursorID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLog{}
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.ActorUserID,
+			&i.Action,
+			&i.TargetType,
+			&i.TargetID,
+			&i.Metadata,
+			&i.CreatedAt,
+			&i.ActorSystem,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeploymentAuditLogs = `-- name: ListDeploymentAuditLogs :many
+SELECT id, org_id, actor_user_id, action, target_type, target_id, metadata, created_at, actor_system FROM audit_logs
+WHERE org_id IS NULL
+  AND ($1::uuid IS NULL OR actor_user_id = $1)
+  AND ($2::text IS NULL OR action = $2)
+  AND ($3::text IS NULL OR starts_with(action, $3))
+  AND ($4::text IS NULL OR target_type = $4)
+  AND ($5::text IS NULL OR target_id = $5)
+  AND ($6::timestamptz IS NULL OR created_at >= $6)
+  AND ($7::timestamptz IS NULL OR created_at <= $7)
+  AND ($8::timestamptz IS NULL OR (created_at, id) < ($8, $9::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT $10
+`
+
+type ListDeploymentAuditLogsParams struct {
+	Actor        pgtype.UUID        `json:"actor"`
+	Action       *string            `json:"action"`
+	ActionPrefix *string            `json:"action_prefix"`
+	TargetType   *string            `json:"target_type"`
+	TargetID     *string            `json:"target_id"`
+	FromTs       pgtype.Timestamptz `json:"from_ts"`
+	ToTs         pgtype.Timestamptz `json:"to_ts"`
+	CursorTs     pgtype.Timestamptz `json:"cursor_ts"`
+	CursorID     pgtype.UUID        `json:"cursor_id"`
+	Lim          int32              `json:"lim"`
+}
+
+// lint:cross-org — the deployment feed (OBS-SEC-1 D2): rows that belong to no organization
+// (deployment administrator grants, control plane upgrades, server settings, the gateway control
+// address) and rows whose organization could not be resolved. The handler admits deployment
+// administrators only. Same filters, order and keyset as ListAuditLogsByOrg.
+func (q *Queries) ListDeploymentAuditLogs(ctx context.Context, arg ListDeploymentAuditLogsParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listDeploymentAuditLogs,
 		arg.Actor,
 		arg.Action,
 		arg.ActionPrefix,

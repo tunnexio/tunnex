@@ -13,6 +13,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/publicurl"
@@ -58,7 +59,7 @@ func TestSSOCallbackLandingUsesVerifiedFlowPortal(t *testing.T) {
 					if rejected {
 						callbackErr = apierr.BadRequest("sso_verification_failed", "private detail")
 					}
-					server := apiServer{sessions: sessions, appBaseURL: "https://environment.example.test"}
+					server := apiServer{sessions: sessions, appBaseURL: "https://environment.example.test", accountAudit: signInAuditSink{}}
 					w := httptest.NewRecorder()
 					if kind == "provider" {
 						server.sso = portalLandingSSOStub{result: sso.LoginResult{UserID: actor, AppAuthEpoch: 7, Next: next, PortalURL: pinned}, err: callbackErr}
@@ -159,7 +160,7 @@ func TestSSOCallbacksPreserveMFAAuthority(t *testing.T) {
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				ctx := publicurl.With(requestTransportTestContext(true), "https://portal.example.test")
-				server := apiServer{sessions: sessions, appBaseURL: "https://portal.example.test"}
+				server := apiServer{sessions: sessions, appBaseURL: "https://portal.example.test", accountAudit: signInAuditSink{}}
 				w := httptest.NewRecorder()
 				if kind == "provider" {
 					server.sso = portalLandingSSOStub{result: sso.LoginResult{UserID: actor, AppAuthEpoch: 7, MFAVerifiedAt: tc.verified}}
@@ -205,4 +206,11 @@ func TestSSOCallbacksPreserveMFAAuthority(t *testing.T) {
 			})
 		}
 	}
+}
+
+// signInAuditSink accepts the sign-in audit row for callback tests that run without a database.
+type signInAuditSink struct{}
+
+func (signInAuditSink) InsertAccountAuditLog(context.Context, sqlc.InsertAccountAuditLogParams) (int64, error) {
+	return 1, nil
 }

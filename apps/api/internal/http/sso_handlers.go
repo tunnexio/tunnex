@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
@@ -160,6 +161,9 @@ func (s apiServer) SsoCallback(ctx context.Context, req api.SsoCallbackRequestOb
 		// not a raw error body. Reflect only KNOWN reject codes into the URL (never
 		// arbitrary error text), falling back to a generic code otherwise.
 		return ssoCallbackResponse{location: ssoLoginRetryURL(portalURL, next, ssoErrorCode(err))}, nil
+	}
+	if err := s.auditSignIn(ctx, result.UserID, accountaudit.MethodSSO); err != nil {
+		return nil, err
 	}
 	var sess session.Session
 	if stamped {

@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/cliauth"
 	"github.com/tunnexio/tunnex/apps/api/internal/mail"
@@ -135,15 +136,18 @@ func (s *Service) Authenticate(ctx context.Context, email, pw string) (sqlc.User
 	}
 	if user.PasswordHash == nil {
 		password.DummyVerify(pw) // SSO-only account: no password login
+		s.signInFailed(ctx, user.ID, accountaudit.ReasonPasswordNotSet)
 		return sqlc.User{}, errInvalidCredentials()
 	}
 	needsRehash, err := password.Verify(pw, *user.PasswordHash)
 	if err != nil {
+		s.signInFailed(ctx, user.ID, accountaudit.ReasonWrongPassword)
 		return sqlc.User{}, errInvalidCredentials()
 	}
 	// Only after the password checks out (so we never leak account state to an
 	// attacker) do we surface deactivation to the legitimate owner.
 	if user.Status != "active" {
+		s.signInFailed(ctx, user.ID, accountaudit.ReasonAccountDeactivated)
 		return sqlc.User{}, apierr.New(403, "account_deactivated", "this account has been deactivated")
 	}
 	if needsRehash {
@@ -159,6 +163,14 @@ func (s *Service) Authenticate(ctx context.Context, email, pw string) (sqlc.User
 		}
 	}
 	return user, nil
+}
+
+// signInFailed audits a failed password sign-in for an existing account (OBS-SEC-1 D3). Best effort:
+// it never changes the answer or the timing class of the failure it records.
+func (s *Service) signInFailed(ctx context.Context, userID uuid.UUID, reason string) {
+	if _, err := accountaudit.SignInFailed(ctx, s.q, userID, reason); err != nil && s.logger != nil {
+		s.logger.Warn("sign_in_failure_audit_failed", slog.String("user_id", userID.String()), slog.String("error", err.Error()))
+	}
 }
 
 // ResendVerification issues a fresh verification token + email for an as-yet
@@ -272,7 +284,10 @@ func (s *Service) ResetPassword(ctx context.Context, rawToken, newPassword strin
 		// The SWEEP also kills every live CLI credential (S5.1): a reset signals
 		// identity compromise, and a surviving header-borne credential would be a
 		// back door around the session revocation below. Same tx as the reset.
-		return cliauth.SweepUser(ctx, q, tok.UserID)
+		if err := cliauth.SweepUser(ctx, q, tok.UserID); err != nil {
+			return err
+		}
+		return accountaudit.PasswordReset(ctx, q, tok.UserID)
 	}); err != nil {
 		return err
 	}
@@ -349,7 +364,10 @@ func (s *Service) ChangePasswordWithAuthority(ctx context.Context, userID uuid.U
 			}
 			return e
 		}
-		return q.ClearMustChangePassword(ctx, userID)
+		if e = q.ClearMustChangePassword(ctx, userID); e != nil {
+			return e
+		}
+		return accountaudit.PasswordChanged(ctx, q, userID)
 	}); e != nil {
 		return sqlc.User{}, e
 	}
