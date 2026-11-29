@@ -60,3 +60,20 @@ cap), CAPTCHA, and locking an account.
 
 Go tests for the store budgets and the sign-in handler (a database and a local
 Redis stand-in), a web test for D2.
+
+Local results on 2026-11-29: `http`, `session`, `auth` and `mfa` against a
+migrated database; web full suite (279 files).
+
+### Walk on the test deployment
+
+Commit `b5942de2` (the sign-in handler and the store budgets on the test
+deployment's API), 2026-11-29, through the public address and its proxy.
+
+| Check | Result |
+|---|---|
+| Twelve wrong sign-ins for one email with no account | ten times 401 `invalid_credentials`, then 429 `sign_in_rate_limited`, "Too many failed sign-ins. Try again in 15 minutes.", `Retry-After: 890` |
+| Another email from the same address, straight after | 401 `invalid_credentials`: not limited |
+| Keys in the session store | one for the address, one per email with a hash in place of the email |
+
+Not walked: the address budget of fifty, and the reset after a successful
+sign-in; covered by tests.
