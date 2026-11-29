@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/crypto"
 	"github.com/tunnexio/tunnex/apps/api/internal/mail"
@@ -357,8 +358,10 @@ func (s *Service) VerifyChallenge(ctx context.Context, rawToken, code string) (s
 	case outChallengeGone:
 		return sqlc.User{}, false, apierr.New(401, "mfa_challenge_invalid", "this login challenge is invalid or has expired, sign in again")
 	case outExhausted:
+		s.signInFailed(ctx, userID, accountaudit.ReasonTooManyCodes)
 		return sqlc.User{}, false, apierr.New(401, "mfa_challenge_exhausted", "too many attempts, sign in again")
 	case outInvalid:
+		s.signInFailed(ctx, userID, accountaudit.ReasonWrongCode)
 		return sqlc.User{}, false, apierr.New(401, "invalid_code", "that code is not valid")
 	}
 	user, err := s.q.GetUserByID(ctx, userID)
@@ -402,6 +405,14 @@ func revokeAllMfa(ctx context.Context, q *sqlc.Queries, userID uuid.UUID) error 
 		return e
 	}
 	return q.DeleteMfaChallengesForUser(ctx, userID)
+}
+
+// signInFailed audits a wrong second-step code at sign-in (OBS-SEC-1 D3). Best effort, after the
+// attempt count has committed: it never changes the answer of the failure it records.
+func (s *Service) signInFailed(ctx context.Context, userID uuid.UUID, reason string) {
+	if _, err := accountaudit.SignInFailed(ctx, s.q, userID, reason); err != nil {
+		s.logger.Warn("sign_in_failure_audit_failed", slog.String("user_id", userID.String()), slog.String("error", err.Error()))
+	}
 }
 
 // CountRecoveryRemaining returns the user's unused recovery-code count (low-remaining warnings).

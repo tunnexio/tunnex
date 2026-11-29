@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/agentruntime"
 	"github.com/tunnexio/tunnex/apps/api/internal/aigateway"
 	"github.com/tunnexio/tunnex/apps/api/internal/alerts"
@@ -303,6 +304,9 @@ type apiServer struct {
 	releaseBootstrapVerifier func(context.Context, release.BootstrapRelease) (*release.BootstrapVerifierAssets, error)
 	hostUpgrade              *hostupgrade.Service
 	gatewayControlURL        string
+	// accountAudit receives sign-in audit rows in place of system. Only tests that mint sessions
+	// without a database set it; production records through system.
+	accountAudit accountaudit.Store
 }
 
 type fqdnSettingNotifier interface {
@@ -346,19 +350,27 @@ func requireGatewayEndpointAdmin(ctx context.Context) (*authctx.Principal, error
 }
 
 func (s apiServer) GetGatewayEndpoint(ctx context.Context, _ api.GetGatewayEndpointRequestObject) (api.GetGatewayEndpointResponseObject, error) {
-	if _, err := requireGatewayEndpointAdmin(ctx); err != nil {
+	p, err := requireGatewayEndpointAdmin(ctx)
+	if err != nil {
 		return nil, err
 	}
 	value, err := s.gatewayURL(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return api.GetGatewayEndpoint200JSONResponse{Body: api.GatewayEndpoint{Url: value, Configured: value != ""}, Headers: api.GetGatewayEndpoint200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)}}, nil
+	return api.GetGatewayEndpoint200JSONResponse{Body: api.GatewayEndpoint{Url: value, Configured: value != "", CanUpdate: p.CPAdmin}, Headers: api.GetGatewayEndpoint200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)}}, nil
 }
 
+// UpdateGatewayEndpoint changes the address every gateway of the deployment is told to dial. OBS-SEC-1 D1:
+// that is a deployment act, so an organization's owner or admin may read it but only a deployment
+// administrator may change it, and the change and its audit row are one statement.
 func (s apiServer) UpdateGatewayEndpoint(ctx context.Context, req api.UpdateGatewayEndpointRequestObject) (api.UpdateGatewayEndpointResponseObject, error) {
-	if _, err := requireGatewayEndpointAdmin(ctx); err != nil {
+	p, err := requireGatewayEndpointAdmin(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if !p.CPAdmin {
+		return nil, apierr.New(http.StatusForbidden, "gateway_endpoint_admin_required", "Only a deployment administrator can change the gateway control address.")
 	}
 	if req.Body == nil || !validGatewayURL(req.Body.Url) {
 		return nil, apierr.BadRequest("invalid_gateway_endpoint", "use an absolute https URL with no path, query or fragment")
@@ -367,10 +379,10 @@ func (s apiServer) UpdateGatewayEndpoint(ctx context.Context, req api.UpdateGate
 	if s.system == nil {
 		return nil, apierr.New(http.StatusInternalServerError, "settings_unavailable", "deployment settings are unavailable")
 	}
-	if err := s.system.UpsertSystemSetting(ctx, sqlc.UpsertSystemSettingParams{Key: gatewayControlSettingKey, Value: value}); err != nil {
+	if _, err := s.system.SetGatewayControlURL(ctx, sqlc.SetGatewayControlURLParams{Url: value, ActorUserID: p.UserID}); err != nil {
 		return nil, err
 	}
-	return api.UpdateGatewayEndpoint200JSONResponse{Body: api.GatewayEndpoint{Url: value, Configured: true}, Headers: api.UpdateGatewayEndpoint200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)}}, nil
+	return api.UpdateGatewayEndpoint200JSONResponse{Body: api.GatewayEndpoint{Url: value, Configured: true, CanUpdate: true}, Headers: api.UpdateGatewayEndpoint200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)}}, nil
 }
 
 // GetHealth implements GET /healthz.

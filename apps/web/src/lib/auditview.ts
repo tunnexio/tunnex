@@ -23,6 +23,8 @@ import { k8sApiLabel, ruleCountPhrase } from "./k8sapiaccess";
 export type AuditRow = {
   actor_id?: string | null;
   actor_system?: string | null;
+  /** Set by the deployment audit log, whose actors are on no organization's roster (OBS-SEC-1 D2). */
+  actor_email?: string | null;
   action: string;
   /** Event metadata. Carries the actor's identity when the roster cannot supply it (see below). */
   details?: Record<string, unknown> | null;
@@ -96,6 +98,11 @@ export function resolveActor(
   }
   if (row.actor_id && row.actor_id.trim() !== "") {
     const m = members.find((mm) => mm.user_id === row.actor_id);
+    // The deployment audit log names its own actors: no roster holds them, and absence from this
+    // organization's roster says nothing about them.
+    if (!m && row.actor_email && row.actor_email.trim() !== "") {
+      return { kind: "human", label: row.actor_email.trim(), gap: false };
+    }
     // A human who has left the roster is still ATTRIBUTED — we know who, we just cannot name
     // them. That is a different state from "nobody recorded it", so it keeps its own kind and
     // does NOT set `gap`.
@@ -154,6 +161,31 @@ function detailCount(row: AuditChange, key: string): number | null {
 }
 
 /** The action's last segment as words: "policy.rule_created" reads "Rule created". */
+// OBS-SEC-1: sign-in activity and the gateway control address, in words. The last segment alone
+// ("Updated", "Signed in") would not say what was updated or how the sign-in ended.
+const ACCOUNT_ACTION_LABELS: Record<string, string> = {
+  "auth.signed_in": "Signed in",
+  "auth.sign_in_failed": "Sign-in failed",
+  "auth.signed_out": "Signed out",
+  "auth.password_changed": "Password changed",
+  "auth.password_reset": "Password reset with an emailed link",
+  "gateway_endpoint.updated": "Gateway control address changed",
+};
+
+const SIGN_IN_METHODS: Record<string, string> = {
+  password: "password",
+  password_totp: "password and two-factor code",
+  password_recovery_code: "password and recovery code",
+  sso: "single sign-on",
+};
+const SIGN_IN_FAILURES: Record<string, string> = {
+  wrong_password: "wrong password",
+  password_not_set: "this account has no password",
+  account_deactivated: "the account is deactivated",
+  wrong_code: "wrong two-factor code",
+  too_many_wrong_codes: "too many wrong two-factor codes",
+};
+
 function actionWords(action: string): string {
   const leaf = action.split(".").at(-1) ?? action;
   const words = leaf.replace(/[_-]+/g, " ");
@@ -239,6 +271,7 @@ export function auditActionLabel(action: string): string {
   if (action.startsWith("beam.")) return beamActionLabel(action);
   if (action === "k8s.api_access_enabled") return "Kubernetes API access turned on";
   if (action === "k8s.api_access_disabled") return "Kubernetes API access turned off";
+  if (ACCOUNT_ACTION_LABELS[action]) return ACCOUNT_ACTION_LABELS[action];
   return actionWords(action);
 }
 
@@ -257,6 +290,13 @@ export function auditChangeLabel(row: AuditChange): string {
     if (title) return `${VAULT_ACTION_LABELS[row.action]} · ${title}`;
     if (detailText(row, "visibility") === "personal") return `${VAULT_ACTION_LABELS[row.action]} · personal credential`;
     return VAULT_ACTION_LABELS[row.action];
+  }
+  if (ACCOUNT_ACTION_LABELS[row.action]) {
+    const label = ACCOUNT_ACTION_LABELS[row.action];
+    const reason = detailText(row, "reason"), method = detailText(row, "method");
+    if (row.action === "auth.sign_in_failed" && reason && SIGN_IN_FAILURES[reason]) return `${label} · ${SIGN_IN_FAILURES[reason]}`;
+    if (row.action === "auth.signed_in" && method && SIGN_IN_METHODS[method]) return `${label} · ${SIGN_IN_METHODS[method]}`;
+    return label;
   }
   const destination = auditK8sApiDestination(row);
   return destination ? `${actionWords(row.action)} · ${destination}` : actionWords(row.action);

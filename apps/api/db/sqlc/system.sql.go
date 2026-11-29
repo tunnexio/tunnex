@@ -35,6 +35,42 @@ func (q *Queries) GetSystemSetting(ctx context.Context, key string) (string, err
 	return value, err
 }
 
+const setGatewayControlURL = `-- name: SetGatewayControlURL :one
+WITH previous AS (
+    SELECT value FROM system_settings WHERE key = 'gateway_control_url'
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('gateway_control_url', $1::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT $2::uuid, 'gateway_endpoint.updated', 'gateway_endpoint', 'deployment',
+           jsonb_build_object('previous_url', COALESCE((SELECT value FROM previous), ''), 'url', $1::text)
+    WHERE NOT EXISTS (SELECT 1 FROM previous WHERE value = $1::text)
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved
+`
+
+type SetGatewayControlURLParams struct {
+	Url         string    `json:"url"`
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+}
+
+type SetGatewayControlURLRow struct {
+	Value   string `json:"value"`
+	Audited int64  `json:"audited"`
+}
+
+// OBS-SEC-1 D1: the setting and its deployment audit row are one statement. Saving the address that
+// is already stored writes no audit row. org_id is NULL: the address belongs to the deployment.
+func (q *Queries) SetGatewayControlURL(ctx context.Context, arg SetGatewayControlURLParams) (SetGatewayControlURLRow, error) {
+	row := q.db.QueryRow(ctx, setGatewayControlURL, arg.Url, arg.ActorUserID)
+	var i SetGatewayControlURLRow
+	err := row.Scan(&i.Value, &i.Audited)
+	return i, err
+}
+
 const upsertSystemSetting = `-- name: UpsertSystemSetting :exec
 INSERT INTO system_settings (key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value

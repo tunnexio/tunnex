@@ -1061,6 +1061,11 @@ type Querier interface {
 	// the fail-LOUD backstop).
 	InsertAccessEventBatch(ctx context.Context, arg []InsertAccessEventBatchParams) (int64, error)
 	InsertAccessEventRetentionSettings(ctx context.Context, arg InsertAccessEventRetentionSettingsParams) (AccessEventRetentionSetting, error)
+	// lint:cross-org — an account event (sign-in, sign-out, password change) belongs to the account,
+	// not to one organization (OBS-SEC-1 D3). One row per organization the account is an active member
+	// of, so each organization's administrators see their own people; one row with no organization
+	// when the account has no membership. A single statement, so the rows land together or not at all.
+	InsertAccountAuditLog(ctx context.Context, arg InsertAccountAuditLogParams) (int64, error)
 	InsertAgentAccessOperation(ctx context.Context, arg InsertAgentAccessOperationParams) (int64, error)
 	InsertAgentAccessRequestEvent(ctx context.Context, arg InsertAgentAccessRequestEventParams) (AgentAccessRequestEvent, error)
 	// The caller holds the group row lock and passes the next version.
@@ -1358,6 +1363,11 @@ type Querier interface {
 	ListCrossGatewayGateways(ctx context.Context, orgID uuid.UUID) ([]ListCrossGatewayGatewaysRow, error)
 	// Read the already allocated organization pool; never allocate during topology reads.
 	ListCrossGatewayIPv6Pool(ctx context.Context, orgID uuid.UUID) ([]string, error)
+	// lint:cross-org — the deployment feed (OBS-SEC-1 D2): rows that belong to no organization
+	// (deployment administrator grants, control plane upgrades, server settings, the gateway control
+	// address) and rows whose organization could not be resolved. The handler admits deployment
+	// administrators only. Same filters, order and keyset as ListAuditLogsByOrg.
+	ListDeploymentAuditLogs(ctx context.Context, arg ListDeploymentAuditLogsParams) ([]AuditLog, error)
 	// The org's reporting devices with their latest facts — the blast-radius input
 	// (D4): on enabling a check, count how many devices' LAST report would fail it
 	// (best-effort, post-commit; the config write itself never blocks anything).
@@ -2190,6 +2200,9 @@ type Querier interface {
 	// from the staleness signal, leaving its user to discover the problem by failing to connect.
 	// lint:cross-org — keyed by id inside the org-authorized create transaction (same as CreateDevice's row).
 	SetDeviceProvisioning(ctx context.Context, arg SetDeviceProvisioningParams) error
+	// OBS-SEC-1 D1: the setting and its deployment audit row are one statement. Saving the address that
+	// is already stored writes no audit row. org_id is NULL: the address belongs to the deployment.
+	SetGatewayControlURL(ctx context.Context, arg SetGatewayControlURLParams) (SetGatewayControlURLRow, error)
 	SetK8sClusterConnector(ctx context.Context, arg SetK8sClusterConnectorParams) (int64, error)
 	SetK8sClusterProviderMetadata(ctx context.Context, arg SetK8sClusterProviderMetadataParams) (K8sCluster, error)
 	SetK8sConnectorPoolMemberPriorityForConfig(ctx context.Context, arg SetK8sConnectorPoolMemberPriorityForConfigParams) (K8sConnectorPoolMember, error)

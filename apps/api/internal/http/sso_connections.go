@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
@@ -200,6 +201,9 @@ func (s apiServer) completeSSOConnectionResponse(ctx context.Context, result sso
 	}
 	if e != nil {
 		return connectionCallbackResponse{location: connectionFailureReturnURL(portalURL, result.ConnectionID, result.Next, e), secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: connectionFlowCookieName(ctx)}, nil
+	}
+	if e = s.auditSignIn(ctx, result.UserID, accountaudit.MethodSSO); e != nil {
+		return nil, e
 	}
 	var sess session.Session
 	if result.MFAVerifiedAt.IsZero() {

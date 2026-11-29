@@ -50,3 +50,10 @@
 
 .audit-evidence > .tnx-resource-summary { margin-top:16px; }
 .audit-evidence > dl.tnx-resource-facts { margin-top:24px; }
+
+/* OBS-SEC-1 D2: organization or deployment feed, deployment administrators only. */
+.audit-scope { display: flex; width: fit-content; margin-bottom: 12px; border: 1px solid var(--tnx-divider); border-radius: 6px; overflow: hidden; }
+.audit-scope button { padding: 5px 12px; background: transparent; color: var(--tnx-text-secondary); font-size: 12px; cursor: pointer; }
+.audit-scope button + button { border-left: 1px solid var(--tnx-divider); }
+.audit-scope button[aria-pressed="true"] { background: var(--tnx-divider); color: var(--tnx-text-heading); font-weight: 600; }
+.audit-scope button:focus-visible { outline: 2px solid var(--tnx-focus); outline-offset: -2px; }

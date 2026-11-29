@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/session"
 )
@@ -248,4 +251,28 @@ func originAuthority(authority string, secure bool) string {
 		port = ":443"
 	}
 	return strings.TrimSuffix(strings.ToLower(authority), port)
+}
+
+// accountAuditContext carries the caller's address (trusted proxy chain only) to the sign-in audit rows.
+func accountAuditContext(ctx context.Context) context.Context {
+	state, _ := ctx.Value(requestTransportKey{}).(requestTransportState)
+	return accountaudit.WithClientAddr(ctx, state.clientAddr)
+}
+
+// auditSignIn records a sign-in before its session is minted (OBS-SEC-1 D3). A sign-in that cannot be
+// recorded is refused: the session would otherwise act with no record of how it began.
+func (s apiServer) auditSignIn(ctx context.Context, userID uuid.UUID, method string) error {
+	var store accountaudit.Store
+	switch {
+	case s.accountAudit != nil:
+		store = s.accountAudit
+	case s.system != nil:
+		store = s.system
+	default:
+		return apierr.New(http.StatusServiceUnavailable, "sign_in_unavailable", "Sign-in could not be recorded. Please retry.")
+	}
+	if err := accountaudit.SignedIn(accountAuditContext(ctx), store, userID, method); err != nil {
+		return apierr.New(http.StatusServiceUnavailable, "sign_in_unavailable", "Sign-in could not be recorded. Please retry.")
+	}
+	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
@@ -92,13 +93,16 @@ func (s apiServer) MfaVerify(ctx context.Context, req api.MfaVerifyRequestObject
 		return nil, apierr.BadRequest("invalid_request", "request body is required")
 	}
 	verifiedAt := time.Now().UTC()
-	user, viaRecovery, err := s.mfa.VerifyChallenge(ctx, req.Body.Challenge, req.Body.Code)
+	user, viaRecovery, err := s.mfa.VerifyChallenge(accountAuditContext(ctx), req.Body.Challenge, req.Body.Code)
 	if err != nil {
 		return nil, err
 	}
-	source := session.MFAAssuranceLocalTOTP
+	source, method := session.MFAAssuranceLocalTOTP, accountaudit.MethodPasswordTOTP
 	if viaRecovery {
-		source = session.MFAAssuranceLocalRecovery
+		source, method = session.MFAAssuranceLocalRecovery, accountaudit.MethodPasswordRecoveryCode
+	}
+	if err := s.auditSignIn(ctx, user.ID, method); err != nil {
+		return nil, err
 	}
 	sess, err := s.sessions.CreateWithMFAAuthority(ctx, user.ID, authctx.AuthLocalPassword, user.AppAuthEpoch, verifiedAt, source)
 	if err != nil {

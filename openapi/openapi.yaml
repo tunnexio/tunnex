@@ -6844,8 +6844,8 @@ paths:
       summary: Get the deployment-wide gateway control endpoint
       description: >-
         Returns the raw mTLS endpoint used by newly generated gateway join commands. This is a
-        deployment setting, not an organization setting. Reading and changing it requires a verified
-        deployment administrator or an owner/admin of an organization on this deployment.
+        deployment setting, not an organization setting. Reading it requires a verified deployment
+        administrator or an owner/admin of an organization on this deployment.
       tags: [admin]
       responses:
         "200":
@@ -6861,7 +6861,9 @@ paths:
       description: >-
         Sets the hostname and optional port used in future gateway join commands. The endpoint must be
         an absolute HTTPS URL with no path, query or fragment; it must terminate in the raw mTLS agent
-        listener, normally port 8443. Existing gateways are not changed by this setting.
+        listener, normally port 8443. Existing gateways are not changed by this setting. Deployment
+        administrators only; an owner or admin without that capability is refused with 403
+        `gateway_endpoint_admin_required`. A change is recorded in the deployment audit log.
       tags: [admin]
       requestBody:
         required: true
@@ -6875,6 +6877,38 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GatewayEndpoint" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/audit-logs:
+    get:
+      operationId: listDeploymentAuditLogs
+      summary: The deployment's audit log (deployment administrators only, read-only)
+      description: >-
+        Audit entries that belong to no organization: deployment administrator grants, control plane
+        upgrade requests, server-wide settings, the gateway control endpoint, and entries whose
+        organization could not be resolved when they were written. Same filters, order and keyset
+        paging as an organization's audit log.
+      tags: [admin]
+      parameters:
+        - { name: actor, in: query, required: false, schema: { type: string, format: uuid }, description: Filter by acting user. }
+        - { name: action, in: query, required: false, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time }, description: created_at >= this. }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time }, description: created_at <= this. }
+        - {name: target_type, in: query, schema: {type: string, minLength: 1, maxLength: 100}, description: Exact audit target type filter.}
+        - {name: action_prefix, in: query, schema: {type: string, minLength: 2, maxLength: 64, pattern: '^([a-z][a-z0-9_]*\.)+$'}, description: 'Action family filter, for example cp_admin. for every cp_admin.* action.'}
+        - {name: target_id, in: query, schema: {type: string, format: uuid}, description: Exact UUID target filter.}
+        - { name: cursor_ts, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: cursor_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200":
+          description: A page of audit entries, newest first. Fewer than `limit` means the last page.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditLogEntry" }
         default: { $ref: "#/components/responses/Error" }
 
   /api/v1/agent/rekey/challenge:
@@ -14858,7 +14892,7 @@ components:
 
     GatewayEndpoint:
       type: object
-      required: [url, configured]
+      required: [url, configured, can_update]
       additionalProperties: false
       properties:
         url:
@@ -14867,6 +14901,11 @@ components:
         configured:
           type: boolean
           description: False when the deployment has no explicit gateway endpoint yet.
+        can_update:
+          type: boolean
+          description: >-
+            True when the caller is a deployment administrator and may change the endpoint. An owner or
+            admin of an organization reads it with this false.
 
     UpdateGatewayEndpointRequest:
       type: object
@@ -17472,6 +17511,11 @@ components:
         # actor_system NAMES a non-human initiator (e.g. "idp-sync") when actor_id is absent —
         # a first-class, legible actor for compliance attribution (S7.5.2).
         actor_system: { type: string }
+        actor_email:
+          type: string
+          description: >-
+            The acting account's email. Set only by the deployment audit log, whose actors are not on any
+            one organization's roster; an organization's audit log leaves it out.
         action: { type: string }
         target_type: { type: string }
         target_id: { type: string }
