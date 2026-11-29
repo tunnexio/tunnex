@@ -1,6 +1,6 @@
 # OBS-ALERT-1: alerts that are recorded, end, and close their incidents
 
-Status: in progress on `story/obs-alert-1` (local, not pushed).
+Status: on `story/obs-alert-1`.
 
 ## Why
 
@@ -111,3 +111,26 @@ Go unit tests for D1 to D6 (`internal/alerts`, `mcptoolapproval`, `aigateway`,
 and on the real schema, a migration test for 0260 up, down and up
 (`TUNNEX_TEST_DATABASE_URL`), web tests for D2, D3 and D7
 (`apps/web/test/obsalert1.test.tsx`).
+
+Local results on 2026-11-29: `alerts`, `agentruntime`, `mcptoolapproval`,
+`aigateway`, `cmd/server`, `http` and `db` against a migrated database; web
+full suite (279 files); web production build.
+
+### Walk on the test deployment
+
+Branch build `0800fc19` (API and web), 2026-11-29. Schema 260 after start, no
+alert tick failures in the log.
+
+| Decision | Check | Result |
+|---|---|---|
+| D1 | An agent of an existing organization that is offline | `agent.offline` is recorded with the agent as resource, automatic delivery off; it was never recorded before |
+| D6 | The same alert after ten scans | "Occurrences" stays 1 |
+| D1 | A recorded "agent offline" for an agent that is not offline | resolved by the next scan: "Resolved: ...", "condition no longer observed" |
+| D2 | A recorded cost-limit alert whose `active_until` is in the past | moved to History by the next scan, no delivery, subject unchanged (no "Resolved:") |
+| D2 | Cost-limit and API-key alerts with a later `active_until` | stay active |
+| D2, D7 | Console, Alerts as an owner | Active: "Automatic delivery is off. Alerts are listed here and are not sent anywhere. Set up delivery in Management", the two AI Gateway alerts with their user group and workload; History: the two ended alerts |
+
+The recorded alerts of the last four rows were written to the database for the
+walk and removed afterwards; the scanner, the sweep and the console are the real
+ones. Not walked: a delivery to PagerDuty or Opsgenie (no account), an MCP
+approval answered, a real cost limit reached; covered by tests.
