@@ -68,4 +68,26 @@ Go tests with a real database for D1 and D2 (`TUNNEX_TEST_DATABASE_URL`) and web
 tests for D2. Local results on 2026-11-29: `apps/api` `http` RBAC tests, `mfa`
 and `invites` with a database; web full suite; web build.
 
-Not walked on a deployment yet.
+The full `http`, `mfa`, `tenancy`, `rbac` and `invites` packages pass against a
+migrated database.
+
+### Walk on the test deployment
+
+Branch build `9a161182` (API and web), 2026-11-29, as a throwaway owner without a
+deployment-administrator flag.
+
+| Decision | Check | Result |
+|---|---|---|
+| D2 | Console: choose Admin in Invite user | "Your current password" appears; Member removes it |
+| D2 | Console: create the admin invitation with no password, then a wrong one | "Enter your current password to invite someone with an administrator role." / "The current password is incorrect."; the form keeps its values |
+| D2 | API: admin or auditor invitation without `current_password` | 400 `current_password_required` |
+| D2 | API: admin invitation with a wrong, then the right password | 403 `invalid_credentials`, then 202 |
+| D2 | API: helpdesk and member invitations without a password | 202 |
+| D2 | API: re-send the admin invitation without, then with the password | 400 `current_password_required`, then 202 |
+| D2 | API: re-send the helpdesk invitation without a password | 202 |
+| D2 | API: invite an existing member as admin without a password | 409 `already_member`, no password prompt |
+| D1 | Owner of organization A resets a member of A who is owner, admin or auditor of organization B | 403 "This person administers another organization. Only a deployment administrator can reset their two-factor authentication." |
+| D1 | Same person as a plain member of B | 204 |
+
+Not walked: the reset by a deployment administrator, and the inline two-factor
+prompt in the console (the walk account had no factor); both are covered by tests.
