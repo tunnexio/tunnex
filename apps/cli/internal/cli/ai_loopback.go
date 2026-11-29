@@ -66,18 +66,16 @@ func (c *aiCredentialCache) drop(token string) {
 // path. Only JSON operations are offered: a browser page on the agent host
 // cannot send them without a preflight this listener never answers.
 func aiLoopbackTarget(method, path string) (string, bool) {
-	switch method {
-	case http.MethodPost:
-		switch path {
-		case "/ai/v1/chat/completions", "/ai/v1/completions", "/ai/v1/embeddings", "/ai/v1/responses", "/ai/v1/rerank", "/ai/v1/images/generations", "/ai/v1/audio/speech":
-			return path, true
-		case "/ai/v1/messages":
-			return "/ai/anthropic/v1/messages", true
-		}
-	case http.MethodGet:
-		if path == "/ai/v1/models" {
-			return path, true
-		}
+	if method != http.MethodPost {
+		// The control plane has no model list for an agent credential; the
+		// agent page in Tunnex lists the agent's model ids.
+		return "", false
+	}
+	switch path {
+	case "/ai/v1/chat/completions", "/ai/v1/completions", "/ai/v1/embeddings", "/ai/v1/responses", "/ai/v1/rerank", "/ai/v1/images/generations", "/ai/v1/audio/speech":
+		return path, true
+	case "/ai/v1/messages":
+		return "/ai/anthropic/v1/messages", true
 	}
 	return "", false
 }
@@ -153,11 +151,9 @@ func aiLoopbackHandler(listen, server string, source AICredentialSource, transpo
 			writeAILoopbackError(w, http.StatusNotFound, "not_found", "This operation is not served on the agent model address.")
 			return
 		}
-		if r.Method == http.MethodPost {
-			if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
-				writeAILoopbackError(w, http.StatusUnsupportedMediaType, "json_required", "Send a JSON body with Content-Type application/json.")
-				return
-			}
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+			writeAILoopbackError(w, http.StatusUnsupportedMediaType, "json_required", "Send a JSON body with Content-Type application/json.")
+			return
 		}
 		token, err := cache.get(r.Context())
 		if err != nil {

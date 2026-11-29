@@ -72,9 +72,10 @@ The managed runtime already listens on `127.0.0.1:17100` for MCP. It gains
 - The caller's `Authorization` header and cookies are discarded; SDKs may send
   any key.
 - The same browser guard as MCP: Host must be the loopback listener, no
-  `Origin`, no query string. `GET /ai/v1/models` is allowed; every other
-  operation is a POST with a JSON body (chat, completions, embeddings,
-  responses, rerank, images, speech, Anthropic messages). Audio transcription is
+  `Origin`, no query string. Every operation is a POST with a JSON body (chat,
+  completions, embeddings, responses, rerank, images, speech, Anthropic
+  messages). There is no model list here: the control plane has none for an
+  agent credential, and the agent page lists the agent's model ids. Audio transcription is
   not offered here because it is a multipart upload, which a browser page can
   send without a preflight. Streaming responses pass through unbuffered.
 - When the agent has no model access the address answers 503
@@ -112,4 +113,33 @@ shows one name and the API needs another, so the console is where it is fixed.
 ## Verification
 
 Targeted unit tests per decision (Go for D1 and D6; web tests for D1 to D5, D7
-and the D6 snippet), then a walk on the test deployment before push.
+and the D6 snippet). Local results on 2026-11-29: web 277 files / 3794 tests,
+`apps/cli` all packages, `apps/api` `aigateway`, `apierr` and the AI provider
+tests of `http`, web production build, Linux builds of `apps/cli` and
+`apps/node`.
+
+### Walk of D6 on a real agent host
+
+The branch runtime (linux/amd64) replaced the release runtime on the demo agent
+host (`support-bot`, group policy: one Gemini model) against the demo control
+plane on v0.1.53, which needed no change. The release runtime was restored
+afterwards.
+
+| Check | Result |
+|---|---|
+| `POST http://127.0.0.1:17100/ai/v1/chat/completions`, granted model, any API key | 200, answer returned |
+| Same call with `stream: true` | SSE chunks arrive |
+| Model outside the agent's policy | 403 from the gateway |
+| Request with an `Origin` header | 403 `local_request_refused`, nothing forwarded |
+| `Host: evil.example:17100` | 403 |
+| `Content-Type: text/plain` | 415 |
+| MCP on the same listener (allowed tool, tool that is off) | unchanged: runs / denied by policy |
+| Release runtime (before this change) on `/ai/v1/...` | 404, as before |
+
+Found in the walk and changed: the first build also offered `GET /ai/v1/models`.
+The control plane answers 401 there for an agent credential (that route serves
+workloads only), so the model list was removed from the loopback address rather
+than shipped broken.
+
+Not walked on a deployment: D1 to D5 and D7 are console and limiter changes
+covered by the tests above; they need a control plane built from this branch.

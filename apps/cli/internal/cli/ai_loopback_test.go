@@ -67,7 +67,7 @@ func TestAILoopbackForwardsWithTheAgentCredential(t *testing.T) {
 	for _, c := range []struct{ method, path, body, target string }{
 		{http.MethodPost, "/ai/v1/chat/completions", `{"model":"gemini/x"}`, "/ai/v1/chat/completions"},
 		{http.MethodPost, "/ai/v1/messages", `{"model":"anthropic/x"}`, "/ai/anthropic/v1/messages"},
-		{http.MethodGet, "/ai/v1/models", "", "/ai/v1/models"},
+		{http.MethodPost, "/ai/v1/embeddings", `{"model":"openai/e","input":"a"}`, "/ai/v1/embeddings"},
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, aiRequest(c.method, c.path, c.body, nil))
@@ -101,11 +101,12 @@ func TestAILoopbackRefusesAnythingButLocalJSON(t *testing.T) {
 	}{
 		"browser origin":   {aiRequest(http.MethodPost, "/ai/v1/chat/completions", `{}`, func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }), 403},
 		"rebound host":     {aiRequest(http.MethodPost, "/ai/v1/chat/completions", `{}`, func(r *http.Request) { r.Host = "evil.example:17100" }), 403},
-		"query string":     {aiRequest(http.MethodGet, "/ai/v1/models?x=1", "", nil), 403},
+		"query string":     {aiRequest(http.MethodPost, "/ai/v1/chat/completions?x=1", `{}`, nil), 403},
+		"model list":       {aiRequest(http.MethodGet, "/ai/v1/models", "", nil), 404},
 		"form post":        {aiRequest(http.MethodPost, "/ai/v1/chat/completions", `a=b`, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }), 415},
 		"multipart upload": {aiRequest(http.MethodPost, "/ai/v1/audio/transcriptions", `x`, func(r *http.Request) { r.Header.Set("Content-Type", "multipart/form-data; boundary=x") }), 404},
 		"other path":       {aiRequest(http.MethodPost, "/ai/v1/../../api/v1/organizations", `{}`, nil), 404},
-		"wrong method":     {aiRequest(http.MethodDelete, "/ai/v1/models", "", nil), 404},
+		"wrong method":     {aiRequest(http.MethodDelete, "/ai/v1/chat/completions", "", nil), 404},
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, c.request)
@@ -119,7 +120,7 @@ func TestAILoopbackRefusesAnythingButLocalJSON(t *testing.T) {
 	default:
 	}
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, aiRequest(http.MethodGet, "/ai/v1/models", "", func(r *http.Request) { r.Host = "localhost:17100" }))
+	h.ServeHTTP(w, aiRequest(http.MethodPost, "/ai/v1/chat/completions", `{}`, func(r *http.Request) { r.Host = "localhost:17100" }))
 	if w.Code != 200 {
 		t.Fatalf("localhost name refused: %d", w.Code)
 	}
@@ -162,11 +163,11 @@ func TestAILoopbackCredentialLifecycle(t *testing.T) {
 	}
 	u.status.Store(401)
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, aiRequest(http.MethodGet, "/ai/v1/models", "", nil))
+	h.ServeHTTP(w, aiRequest(http.MethodPost, "/ai/v1/chat/completions", `{}`, nil))
 	before := issued.Load()
 	u.status.Store(200)
 	w = httptest.NewRecorder()
-	h.ServeHTTP(w, aiRequest(http.MethodGet, "/ai/v1/models", "", nil))
+	h.ServeHTTP(w, aiRequest(http.MethodPost, "/ai/v1/chat/completions", `{}`, nil))
 	if w.Code != 200 || issued.Load() != before+1 {
 		t.Fatalf("no fresh credential after 401: status=%d issued %d -> %d", w.Code, before, issued.Load())
 	}
@@ -176,7 +177,7 @@ func TestAILoopbackCredentialLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = httptest.NewRecorder()
-	denied.ServeHTTP(w, aiRequest(http.MethodGet, "/ai/v1/models", "", nil))
+	denied.ServeHTTP(w, aiRequest(http.MethodPost, "/ai/v1/chat/completions", `{}`, nil))
 	if w.Code != 503 || !strings.Contains(w.Body.String(), "ai_credential_unavailable") || strings.Contains(w.Body.String(), "ai_policy_denied") {
 		t.Fatalf("no model access: status=%d body=%s", w.Code, w.Body.String())
 	}
