@@ -1,6 +1,6 @@
 # OBS-SEC-1: audit gaps found in the Observe review
 
-Status: in progress on `story/obs-sec-1` (local, not pushed).
+Status: on `story/obs-sec-1`.
 
 ## Why
 
@@ -50,8 +50,10 @@ single-organization installation is unaffected.
 - Nothing is copied into an organization's feed: a deployment-wide event in one
   tenant's history would be hidden from the others and misattributed.
 
-The same feed also shows rows whose organization could not be resolved when they
-were written (for example a two-factor change by an account with no membership).
+The same feed also shows the other rows written with no organization: a
+person's CLI credentials (issued, revoked), which span their organizations, and
+rows whose organization could not be resolved when they were written (for
+example a two-factor change by an account with no membership).
 
 ### D3. Sign-in activity is audited
 
@@ -99,3 +101,34 @@ Go tests with a real database (`TUNNEX_TEST_DATABASE_URL`) for D1 to D3
 (`apps/api/internal/http/obssec1_test.go`, `internal/mfa/signin_audit_test.go`,
 `internal/accountaudit`), web tests for the console parts
 (`apps/web/test/obssec1audit.test.tsx`, `gatewayswiring.test.tsx`).
+
+Local results on 2026-11-29: the new tests; the full `http`, `auth`, `mfa`,
+`tenancy`, `sso` and `db` packages against a migrated database; web full suite
+(279 files); web production build; `apps/cli`. In a run of every API package
+together, `beam` failed one migration test that passes on its own, and
+`sandboxes` failed tests this change does not touch.
+
+### Walk on the test deployment
+
+Branch build `a6fa44ad` (API and web), 2026-11-29, through the public address,
+as a throwaway owner (not a deployment administrator) and a throwaway deployment
+administrator.
+
+| Decision | Check | Result |
+|---|---|---|
+| D3 | Owner signs in | 200; `auth.signed_in`, method `password`, in the owner's organization, with the caller's public address (through the real proxy) |
+| D3 | Three wrong passwords for the owner | 401 `invalid_credentials` each, as before; one `auth.sign_in_failed` row, actor `sign-in`, reason `wrong_password` |
+| D1 | Owner reads the gateway control address | 200, `can_update: false` |
+| D1 | Owner changes it | 403 `gateway_endpoint_admin_required`; nothing stored |
+| D2 | Owner reads the deployment audit feed | 403 `cp_admin_required` |
+| D1 | Deployment administrator changes the address, then saves the same address again | 200 twice; one `gateway_endpoint.updated` row with the previous and the new address |
+| D2 | Deployment administrator reads the deployment feed | 200; the gateway row and their own sign-in (no organization then) with `actor_email`; earlier rows nobody could read before (AI transport settings, CLI credentials) are listed |
+| D3 | Owner changes their password, signs out | 204; `auth.password_changed` and `auth.signed_out` in the organization |
+| D2 | Console, Audit Log as a deployment administrator who is a plain member | "This organization" shows their own activity; "Deployment" shows the feed with its notice and named actors |
+| D1 | Console, Enroll gateway as the owner | the address with "Only a deployment administrator can change this.", no Change control, Generate join token available |
+
+Changed after this walk: the scope control no longer stretches across the page.
+
+Not walked: sign-in with a two-factor code, a recovery code or single sign-on,
+and the password reset link (no mail on the test deployment); covered by tests.
+The walk accounts are deactivated and the walk's address setting is removed.
