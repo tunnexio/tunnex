@@ -115,6 +115,7 @@ describe("OBS-SEC-1 D3: sign-in activity reads as words", () => {
     expect(auditChangeLabel({ action: "auth.signed_in", details: { method: "sso" } })).toBe("Signed in · single sign-on");
     expect(auditChangeLabel({ action: "auth.sign_in_failed", details: { reason: "wrong_password" } })).toBe("Sign-in failed · wrong password");
     expect(auditChangeLabel({ action: "auth.sign_in_failed", details: { reason: "account_deactivated" } })).toBe("Sign-in failed · the account is deactivated");
+    expect(auditChangeLabel({ action: "auth.sign_in_failed", details: { reason: "rate_limited" } })).toBe("Sign-in failed · too many failed sign-ins");
     // A method or reason this console does not know is not invented.
     expect(auditChangeLabel({ action: "auth.signed_in", details: { method: "passkey" } })).toBe("Signed in");
     expect(auditChangeLabel({ action: "auth.sign_in_failed", details: {} })).toBe("Sign-in failed");

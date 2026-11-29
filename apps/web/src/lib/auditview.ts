@@ -184,6 +184,7 @@ const SIGN_IN_FAILURES: Record<string, string> = {
   account_deactivated: "the account is deactivated",
   wrong_code: "wrong two-factor code",
   too_many_wrong_codes: "too many wrong two-factor codes",
+  rate_limited: "too many failed sign-ins",
 };
 
 function actionWords(action: string): string {

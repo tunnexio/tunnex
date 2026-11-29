@@ -2190,7 +2190,7 @@ export interface paths {
         put?: never;
         /**
          * Verify credentials
-         * @description S2.1 verifies credentials; S2.2 establishes the session cookie.
+         * @description S2.1 verifies credentials; S2.2 establishes the session cookie. Failed sign-ins are limited (AUTH-SEC-1): 10 in 15 minutes for one email from one address, 50 in 15 minutes for one address. While a limit is spent the answer is 429 `sign_in_rate_limited` with `Retry-After`, before the password is checked and the same for an email with and without an account.
          */
         post: operations["login"];
         delete?: never;

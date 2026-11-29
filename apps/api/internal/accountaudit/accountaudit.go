@@ -35,6 +35,8 @@ const (
 	ReasonAccountDeactivated = "account_deactivated"
 	ReasonWrongCode          = "wrong_code"
 	ReasonTooManyCodes       = "too_many_wrong_codes"
+	// ReasonRateLimited: the sign-in was refused because the failure budget was spent (AUTH-SEC-1).
+	ReasonRateLimited = "rate_limited"
 
 	// System names the actor of rows nobody was signed in for.
 	System = "sign-in"
