@@ -142,3 +142,29 @@ database for the readiness and check endpoints (`upgux1_test.go`),
 and the existing `upgradecenter.test.tsx`.
 
 No host script is changed, so the upgrade itself is as it was.
+
+Local results on 2026-11-30: `internal/upgradecheck`, `cmd/preflight`, `db`,
+`internal/hostupgrade`, `internal/release` and the full `internal/http` package
+against a migrated database; web full suite (284 files); web production build.
+
+### Walk on the test deployment
+
+2026-11-30, this branch built on the test deployment, through its public
+address as a throwaway deployment administrator.
+
+| Decision | Check | Result |
+|---|---|---|
+| D1 | Readiness with the one real gateway | `blocked: false`, no findings, 1 gateway |
+| D1 | A gateway row with a certificate expired two days ago added to the test database | `blocked: true`, one `certificate_expired` finding naming the gateway and its organization |
+| D1 | The host preflight binary run in the same API container, same database | refuses on the same gateway ("1 of 2 gateway(s) CANNOT RECONNECT"), exit 1; the other three checks pass |
+| D4 | Check for updates on an installation with no catalog | 409 `update_check_disabled` |
+| D8 | Other agent version on a control plane built from source | not listed, as designed: the build has no release version to compare with |
+
+Not walked: the card in the console with an upgrade offered, a stopped upgrade,
+the stage list while an upgrade runs, the finished line, and a catalog read
+that finds a newer release. The test deployment has no host upgrade runner and
+no release catalog. Covered by tests; the next real upgrade of the demo
+deployment is the first time these are seen live.
+
+The walk account is deactivated and the added gateway row is removed.
+
