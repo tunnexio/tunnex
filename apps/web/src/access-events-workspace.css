@@ -47,7 +47,8 @@
 .event-filter-options form { display:flex; align-items:flex-end; gap:10px; flex-wrap:wrap; }
 .event-filter-options form label { display:grid; gap:6px; color:var(--tnx-text-secondary); font-size:12px; }
 .event-filter-options form label:has(input) { flex:1; min-width:240px; }
-.event-filter-options form > p { width:100%; color:var(--tnx-danger); font-size:12px; }
+.event-filter-options form > p { width:100%; font-size:12px; }
+.event-filter-options form > p[role="alert"] { color:var(--tnx-danger); }
 .event-filter-options > button { justify-self:start; }
 .event-empty { padding:28px 0 34px; text-align:left; }
 .event-empty h2 { font-size:15px; font-weight:500; color:var(--tnx-text-primary); margin:0 0 8px; }

@@ -62,6 +62,11 @@ is applied to the time the control plane received the event, which is the order
 the list is in; the label says "Received". No API change: the list is read from
 the end of the "To" day and stops at the start of the "From" day.
 
+The line under the two days ("Whole days in your time zone, by the time the
+control plane received the event.") is a hint and is written in the secondary
+text colour. Only a range that cannot be applied is written in the error colour.
+The first release showed the hint in the error colour.
+
 ### D5. The page says how long events are kept
 
 Under Collection health: "Events are kept for N days, up to M events. Above
