@@ -93,6 +93,12 @@ the proxy at start, as it stops the API.
 - A provider whose stream is silent for longer than the idle timeout is cut by
   the API (150 s by default). That is the existing setting, not this change.
 - Standard providers (not through the proxy) were not load tested.
+- Through the public edge a client reads the error event of D4 and then a
+  normal end of the response; the abort between the API and the edge is not
+  passed on as a broken connection. A client must read the error event.
+- The engine opens a tunnel per new connection, so the first burst after an
+  idle period waits for that many connections to the provider (first byte
+  p95 4.8 s for 100 at once on the test deployment, 0.4 s on the next round).
 
 ## Verification
 
@@ -101,4 +107,28 @@ ends after the idle time, frees its slot; settings and their ranges; the busy
 answer), `internal/aigateway` (the busy mapping with the engine's recorded
 answer; the stream error event for each status; nothing of the engine in it).
 
-The load test of 2026-11-29 is repeated on the test deployment with this branch.
+Also: the chart check (`deploy/ai-gateway/verify-helm.rb`) renders the proxy
+with and without the two limits.
+
+Local results on 2026-11-30: `internal/aiegress` with the race detector, the
+full `internal/aigateway` package against a migrated database, the chart check.
+
+### Load test on the test deployment
+
+2026-11-30, this branch built on the test deployment (4 vCPU), the same mock
+provider (60 chunks in 2.4 s; 900 chunks in 45 s for the long stream), the same
+client on a second machine through the public address, throwaway workload keys.
+
+| Check | Before (2026-11-29) | With this change |
+|---|---|---|
+| One 45 s stream, twice | cut at 35.06 s both times | complete both times (45.6 s, completion marker received) |
+| 50 at once over 4 workloads, 5 rounds | 249 of 250, one 502 | 250 of 250; first byte p95 0.17 to 0.33 s |
+| 100 at once over 7 workloads, 3 rounds | 64 of 100 each round, 36 with 502 | 100 of 100 each round |
+| 110 at once, 2 rounds | not run | 110 of 110 each round; first byte p95 0.5 s |
+| Tunnels open after the load | not measured | 110 right after, 0 within 20 s: the engine closes the ones it does not use |
+| Proxy memory after the load | not measured | 8 MiB |
+| A 45 s stream whose provider is stopped at 12 s | engine error object in the stream | 434 chunks, then the `ai_provider_unavailable` event; nothing of the engine in the response |
+| Proxy started with 20 tunnels, 50 at once, 2 rounds | (64 tunnels) 502 "AI engine is unavailable" | 20 pass, 30 get `503 ai_gateway_busy` with `Retry-After: 1` |
+
+The proxy is back on its defaults. The throwaway keys are revoked, the account
+is deactivated, and the key files are removed.
