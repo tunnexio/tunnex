@@ -1454,6 +1454,15 @@ const (
 	Ok HealthResponseStatus = "ok"
 )
 
+// Defines values for HostUpgradeGatewayFindingKind.
+const (
+	AgentTooOld        HostUpgradeGatewayFindingKind = "agent_too_old"
+	CertificateExpired HostUpgradeGatewayFindingKind = "certificate_expired"
+	NeverReported      HostUpgradeGatewayFindingKind = "never_reported"
+	NotReporting       HostUpgradeGatewayFindingKind = "not_reporting"
+	OtherAgentVersion  HostUpgradeGatewayFindingKind = "other_agent_version"
+)
+
 // Defines values for HostUpgradeStatusState.
 const (
 	HostUpgradeStatusStateBackingUp   HostUpgradeStatusState = "backing_up"
@@ -2420,6 +2429,13 @@ const (
 const (
 	UpdateAgentProfileRequestStatusActive    UpdateAgentProfileRequestStatus = "active"
 	UpdateAgentProfileRequestStatusSuspended UpdateAgentProfileRequestStatus = "suspended"
+)
+
+// Defines values for UpgradeCheckResultOutcome.
+const (
+	NewerRelease UpgradeCheckResultOutcome = "newer_release"
+	Unreachable  UpgradeCheckResultOutcome = "unreachable"
+	UpToDate     UpgradeCheckResultOutcome = "up_to_date"
 )
 
 // Defines values for UpgradeStatusApprovalMode.
@@ -6945,6 +6961,37 @@ type HealthResponse struct {
 // HealthResponseStatus Liveness status.
 type HealthResponseStatus string
 
+// HostUpgradeGatewayFinding defines model for HostUpgradeGatewayFinding.
+type HostUpgradeGatewayFinding struct {
+	AgentVersion         *string                       `json:"agent_version,omitempty"`
+	Blocking             bool                          `json:"blocking"`
+	CertificateExpiredAt *time.Time                    `json:"certificate_expired_at,omitempty"`
+	GatewayId            openapi_types.UUID            `json:"gateway_id"`
+	GatewayName          string                        `json:"gateway_name"`
+	Kind                 HostUpgradeGatewayFindingKind `json:"kind"`
+	LastReportedAt       *time.Time                    `json:"last_reported_at,omitempty"`
+	OrgId                openapi_types.UUID            `json:"org_id"`
+	OrgName              string                        `json:"org_name"`
+	PolicyVersion        *int                          `json:"policy_version,omitempty"`
+}
+
+// HostUpgradeGatewayFindingKind defines model for HostUpgradeGatewayFinding.Kind.
+type HostUpgradeGatewayFindingKind string
+
+// HostUpgradeReadiness defines model for HostUpgradeReadiness.
+type HostUpgradeReadiness struct {
+	// Blocked True when the host preflight would refuse the upgrade on these gateways.
+	Blocked             bool                        `json:"blocked"`
+	CheckedAt           time.Time                   `json:"checked_at"`
+	ControlPlaneVersion *string                     `json:"control_plane_version,omitempty"`
+	Findings            []HostUpgradeGatewayFinding `json:"findings"`
+
+	// MoreFindings Findings left out of `findings` because of its size limit.
+	MoreFindings                 *int `json:"more_findings,omitempty"`
+	OldestSupportedPolicyVersion int  `json:"oldest_supported_policy_version"`
+	TotalGateways                int  `json:"total_gateways"`
+}
+
 // HostUpgradeReauthInput defines model for HostUpgradeReauthInput.
 type HostUpgradeReauthInput struct {
 	// CurrentPassword Required when the caller has a local password.
@@ -10149,6 +10196,23 @@ type UpdateOrganizationRequest struct {
 	Name string `json:"name"`
 }
 
+// UpgradeCheckResult defines model for UpgradeCheckResult.
+type UpgradeCheckResult struct {
+	// CheckedAt When the catalog was last read.
+	CheckedAt      time.Time `json:"checked_at"`
+	CurrentVersion *string   `json:"current_version,omitempty"`
+
+	// Fresh False when this call answered from an earlier read.
+	Fresh   bool                      `json:"fresh"`
+	Outcome UpgradeCheckResultOutcome `json:"outcome"`
+
+	// Version The newer release
+	Version *string `json:"version,omitempty"`
+}
+
+// UpgradeCheckResultOutcome defines model for UpgradeCheckResult.Outcome.
+type UpgradeCheckResultOutcome string
+
 // UpgradeStatus defines model for UpgradeStatus.
 type UpgradeStatus struct {
 	ApprovalMode     *UpgradeStatusApprovalMode   `json:"approval_mode,omitempty"`
@@ -12130,6 +12194,12 @@ type ClientInterface interface {
 	RequestHostUpgradeWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	RequestHostUpgrade(ctx context.Context, body RequestHostUpgradeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CheckForUpgrade request
+	CheckForUpgrade(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetHostUpgradeReadiness request
+	GetHostUpgradeReadiness(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RerunHostUpgradeWithBody request with any body
 	RerunHostUpgradeWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -14619,6 +14689,30 @@ func (c *Client) RequestHostUpgradeWithBody(ctx context.Context, contentType str
 
 func (c *Client) RequestHostUpgrade(ctx context.Context, body RequestHostUpgradeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRequestHostUpgradeRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CheckForUpgrade(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCheckForUpgradeRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetHostUpgradeReadiness(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetHostUpgradeReadinessRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -24639,6 +24733,60 @@ func NewRequestHostUpgradeRequestWithBody(server string, contentType string, bod
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCheckForUpgradeRequest generates requests for CheckForUpgrade
+func NewCheckForUpgradeRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/upgrade/check")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetHostUpgradeReadinessRequest generates requests for GetHostUpgradeReadiness
+func NewGetHostUpgradeReadinessRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/upgrade/readiness")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -49939,6 +50087,12 @@ type ClientWithResponsesInterface interface {
 
 	RequestHostUpgradeWithResponse(ctx context.Context, body RequestHostUpgradeJSONRequestBody, reqEditors ...RequestEditorFn) (*RequestHostUpgradeResponse, error)
 
+	// CheckForUpgradeWithResponse request
+	CheckForUpgradeWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*CheckForUpgradeResponse, error)
+
+	// GetHostUpgradeReadinessWithResponse request
+	GetHostUpgradeReadinessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetHostUpgradeReadinessResponse, error)
+
 	// RerunHostUpgradeWithBodyWithResponse request with any body
 	RerunHostUpgradeWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RerunHostUpgradeResponse, error)
 
@@ -52535,6 +52689,52 @@ func (r RequestHostUpgradeResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r RequestHostUpgradeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CheckForUpgradeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *UpgradeCheckResult
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r CheckForUpgradeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CheckForUpgradeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetHostUpgradeReadinessResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *HostUpgradeReadiness
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r GetHostUpgradeReadinessResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetHostUpgradeReadinessResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -64426,6 +64626,24 @@ func (c *ClientWithResponses) RequestHostUpgradeWithResponse(ctx context.Context
 	return ParseRequestHostUpgradeResponse(rsp)
 }
 
+// CheckForUpgradeWithResponse request returning *CheckForUpgradeResponse
+func (c *ClientWithResponses) CheckForUpgradeWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*CheckForUpgradeResponse, error) {
+	rsp, err := c.CheckForUpgrade(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCheckForUpgradeResponse(rsp)
+}
+
+// GetHostUpgradeReadinessWithResponse request returning *GetHostUpgradeReadinessResponse
+func (c *ClientWithResponses) GetHostUpgradeReadinessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetHostUpgradeReadinessResponse, error) {
+	rsp, err := c.GetHostUpgradeReadiness(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetHostUpgradeReadinessResponse(rsp)
+}
+
 // RerunHostUpgradeWithBodyWithResponse request with arbitrary body returning *RerunHostUpgradeResponse
 func (c *ClientWithResponses) RerunHostUpgradeWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RerunHostUpgradeResponse, error) {
 	rsp, err := c.RerunHostUpgradeWithBody(ctx, contentType, body, reqEditors...)
@@ -71709,6 +71927,72 @@ func ParseRequestHostUpgradeResponse(rsp *http.Response) (*RequestHostUpgradeRes
 			return nil, err
 		}
 		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCheckForUpgradeResponse parses an HTTP response from a CheckForUpgradeWithResponse call
+func ParseCheckForUpgradeResponse(rsp *http.Response) (*CheckForUpgradeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CheckForUpgradeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UpgradeCheckResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetHostUpgradeReadinessResponse parses an HTTP response from a GetHostUpgradeReadinessWithResponse call
+func ParseGetHostUpgradeReadinessResponse(rsp *http.Response) (*GetHostUpgradeReadinessResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetHostUpgradeReadinessResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest HostUpgradeReadiness
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error

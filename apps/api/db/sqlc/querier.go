@@ -1764,6 +1764,11 @@ type Querier interface {
 	// S9.1 Part-2 stale-profile surface: every static-provisioned device + its baked ranges snapshot. The
 	// caller diffs each snapshot against the org's CURRENT routed ranges to flag "re-export needed".
 	ListStaticDevicesForOrg(ctx context.Context, orgID uuid.UUID) ([]ListStaticDevicesForOrgRow, error)
+	// lint:cross-org — UPG-UX-1 D1: upgrade readiness for a deployment administrator reads every
+	// organization's unrevoked gateways, exactly the rows the host preflight reads.
+	// lint:allow-deleted — a removed organization's gateway still stops the host preflight, so it is
+	// listed here too; the organization name is only a label.
+	ListUpgradeReadinessGateways(ctx context.Context) ([]ListUpgradeReadinessGatewaysRow, error)
 	// ListUsedVIPsInCluster returns the LIVE VIPs in a cluster (the used-set ipalloc allocates around).
 	// org_id-scoped for tenant isolation (defence-in-depth; the caller already authorized the cluster).
 	ListUsedVIPsInCluster(ctx context.Context, arg ListUsedVIPsInClusterParams) ([]string, error)
