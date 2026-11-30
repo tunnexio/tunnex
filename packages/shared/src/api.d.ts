@@ -15181,8 +15181,11 @@ export interface components {
             more_findings?: number;
         };
         HostUpgradeGatewayFinding: {
-            /** @enum {string} */
-            kind: "certificate_expired" | "agent_too_old" | "never_reported" | "not_reporting" | "other_agent_version";
+            /**
+             * @description certificate_expired is a gateway that cannot renew its certificate (no key on record) and must be enrolled again; it blocks. certificate_expired_renewable is a gateway that renews by itself once its agent runs and reaches the control plane; it does not block.
+             * @enum {string}
+             */
+            kind: "certificate_expired" | "certificate_expired_renewable" | "agent_too_old" | "never_reported" | "not_reporting" | "other_agent_version";
             blocking: boolean;
             /** Format: uuid */
             gateway_id: string;

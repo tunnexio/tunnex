@@ -54,7 +54,7 @@ describe("UPG-UX-1 D1: blockers are named before a password is asked", () => {
     mocks.readiness = readiness([finding("certificate_expired", "onprem-gw-a", { certificate_expired_at: expired }), finding("agent_too_old", "branch-gw", { policy_version: 14 }), finding("not_reporting", "quiet-gw", { last_reported_at: expired })], true);
     render(<UpgradeCenter />);
     const group = await screen.findByRole("group", { name: "Fix these first" });
-    expect(within(group).getByText(/onprem-gw-a cannot reconnect: its certificate expired 3 days ago\. Revoke it and enroll it again, or the upgrade will stop\./)).toBeTruthy();
+    expect(within(group).getByText(/onprem-gw-a cannot reconnect: its certificate expired 3 days ago and it has no key on record to renew with\. Enroll it again, or revoke it\./)).toBeTruthy();
     expect(within(group).getByText(/branch-gw runs an agent that is too old for this release \(policy v14, needs v15\)\. Update its agent first\./)).toBeTruthy();
     expect(within(group).queryByText(/quiet-gw/)).toBeNull();
     expect(within(group).getByRole("link", { name: "Open Gateways" }).getAttribute("href")).toBe("/gateways");

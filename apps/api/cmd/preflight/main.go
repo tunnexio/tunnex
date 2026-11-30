@@ -170,7 +170,8 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 	// The agent's reported ceiling lives in nodes.capabilities (jsonb), written by ReportWGInfo — read it
 	// from there rather than from a status table, because that is where it actually is.
 	rows, err := pool.Query(ctx, `
-		SELECT name, COALESCE((capabilities->>'max_policy_version')::int, 0), policy_reported_at, cert_not_after
+		SELECT name, COALESCE((capabilities->>'max_policy_version')::int, 0), policy_reported_at, cert_not_after,
+		       cert_public_key IS NOT NULL
 		  FROM nodes
 		 WHERE revoked_at IS NULL`)
 	if err != nil {
@@ -183,7 +184,7 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 	var fleetRows []upgradecheck.Gateway
 	for rows.Next() {
 		var g upgradecheck.Gateway
-		if err := rows.Scan(&g.Name, &g.MaxPolicyVersion, &g.ReportedAt, &g.CertNotAfter); err != nil {
+		if err := rows.Scan(&g.Name, &g.MaxPolicyVersion, &g.ReportedAt, &g.CertNotAfter, &g.HasRecordedKey); err != nil {
 			return check{"agent version window", false, "scan: " + err.Error()}
 		}
 		fleetRows = append(fleetRows, g)
@@ -198,9 +199,20 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 	// reported version is real; their ability to receive anything is not.
 	fleet := upgradecheck.Classify(fleetRows, time.Now(), policyspec.ProtocolVersion, policyspec.SupportedWindow, "")
 	total := fleet.Total
-	var tooOld, unknown, stale, bricked []string
+	var tooOld, unknown, stale, bricked, renewable []string
 	for _, g := range fleet.CertExpired {
 		bricked = append(bricked, fmt.Sprintf("%s (cert expired %s)", g.Name, ago(g.CertNotAfter)))
+	}
+	// UPG-UX-2 D1, D2: a gateway with a recorded key renews an expired certificate by itself when its
+	// agent runs and reaches the control plane. It is named, and it does not fail the check.
+	for _, g := range fleet.CertExpiredRenewable {
+		renewable = append(renewable, fmt.Sprintf("%s (cert expired %s)", g.Name, ago(g.CertNotAfter)))
+	}
+	notConnected := ""
+	if len(renewable) > 0 {
+		notConnected = fmt.Sprintf(" %d gateway(s) are NOT CONNECTED — their certificate expired: %v. They renew it "+
+			"themselves when their agent runs and can reach the control plane, and receive this release then.",
+			len(renewable), sample(renewable, 8))
 	}
 	for _, g := range fleet.NeverReported {
 		unknown = append(unknown, g.Name)
@@ -220,11 +232,11 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 		// because an operator about to upgrade must not be told the fleet is fine when part of it is
 		// unrecoverable without manual work. The remedy exists and is named.
 		return check{"agent version window", false, fmt.Sprintf(
-			"%d of %d gateway(s) CANNOT RECONNECT — their agent certificate has expired, and /agent/renew "+
-				"requires the certificate that expired: %v. These gateways are receiving nothing and will not "+
+			"%d of %d gateway(s) CANNOT RECONNECT — their agent certificate has expired and the control plane "+
+				"has no key on record for them to renew it with: %v. These gateways are receiving nothing and will not "+
 				"recover on their own; RE-ENROLL them (docs/self-host.md). Their last-reported version says "+
-				"nothing about what they can apply now (S11 WF-S11-6)",
-			len(bricked), total, sample(bricked, 8))}
+				"nothing about what they can apply now (S11 WF-S11-6).%s",
+			len(bricked), total, sample(bricked, 8), notConnected)}
 	case len(tooOld) > 0:
 		return check{"agent version window", false, fmt.Sprintf(
 			"%d of %d gateway(s) below the supported window (oldest supported: v%d): %v — after the upgrade "+
@@ -244,11 +256,11 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 		// owed the distinction rather than a sentence that sounds like the fleet just answered.
 		return check{"agent version window", true, fmt.Sprintf(
 			"all %d gateway(s) LAST REPORTED v%d or newer; %d have not reported recently: %v — last-known "+
-				"versions are a safe floor for the roll, but these gateways are not confirmed live",
-			total, oldest, len(stale), sample(stale, 8))}
+				"versions are a safe floor for the roll, but these gateways are not confirmed live.%s",
+			total, oldest, len(stale), sample(stale, 8), notConnected)}
 	}
 	return check{"agent version window", true,
-		fmt.Sprintf("all %d gateway(s) last reported v%d or newer, all within %s", total, oldest, staleAfter)}
+		fmt.Sprintf("all %d gateway(s) last reported v%d or newer, all within %s.%s", total, oldest, staleAfter, notConnected)}
 }
 
 // staleAfter is when "it reported v6" stops being a statement about now. Deliberately generous: agents report

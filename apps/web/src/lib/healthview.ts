@@ -54,11 +54,11 @@ const DEGRADED_BADGE: Record<NonHealthyPolicyDegradedKind, HealthBadge> = {
   site_subnet_unreachable: { label: "site subnet unreachable", tone: "danger" },
   // S8.7: can't tear down expired-grant flows (CAP_NET_ADMIN?) — revoked flows may linger.
   conntrack_flush_unavailable: { label: "expiry-flush degraded", tone: "warn" },
-  // S11 WF-S11-6: the cert expired, so the agent cannot authenticate to the CP — including the renewal
-  // endpoint, which needs the cert that expired. The label carries the REMEDY because no other kind's remedy
-  // applies and waiting is actively wrong: this never self-heals.
+  // The certificate expired and the gateway has not come back. UPG-UX-2 D3: a running agent renews an
+  // expired certificate by itself (proof of the recorded key), so the label says what is observed and does
+  // not prescribe enrolling again, which would create a new gateway.
   cert_expired_cannot_reconnect: {
-    label: "certificate expired, re-enroll this gateway",
+    label: "certificate expired, gateway not reconnecting",
     tone: "danger",
   },
   // S10.3 WF-K5 — THE KIND THIS GUARD EXISTS BECAUSE OF. Add a kind to the spec and forget this table, and

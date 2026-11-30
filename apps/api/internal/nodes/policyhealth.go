@@ -70,8 +70,13 @@ const (
 	KindHubForwardingNotReconciling PolicyDegradedKind = "hub_forwarding_not_reconciling"
 
 	// KindCertExpiredCannotReconnect (S11 walk WF-S11-6): the agent's mTLS client certificate has EXPIRED, so
-	// it cannot reach ANY agent endpoint — including /agent/renew, the only one that could issue a new
-	// certificate. The gateway is BRICKED until a human re-enrolls it; no amount of waiting helps.
+	// it cannot reach any authenticated agent endpoint, /agent/renew included.
+	//
+	// UPG-UX-2 D1: since S13.1 that is no longer the end. A running agent renews an expired certificate by
+	// proving possession of the key the control plane recorded (/agent/rekey, checked every few minutes). A
+	// gateway that stays in this state is stopped, cut off from the control plane, or was enrolled before
+	// keys were recorded; only the last needs enrolling again. The console says so and no longer prescribes
+	// re-enrolment, which would create a new gateway. The kind keeps its name for existing clients.
 	//
 	// THIS IS THE STATE THE PRODUCT COULD PREVIOUSLY NOT NAME, and its absence was the sharp half of the
 	// finding: a gateway offline for two hours and a gateway offline for two days rendered IDENTICALLY (stale
@@ -182,7 +187,7 @@ type TransitionRule struct {
 }
 
 var transitionTable = []TransitionRule{
-	{KindCertExpiredCannotReconnect, "CP-recorded cert_not_after is in the PAST (CertExpired), the agent cannot complete a TLS handshake, so it cannot reach /agent/renew either; remedy = RE-ENROLL the gateway. Ranked FIRST because every other kind's evidence is the agent's last report, which is necessarily stale once it can no longer connect"},
+	{KindCertExpiredCannotReconnect, "CP-recorded cert_not_after is in the PAST (CertExpired), the agent cannot complete a TLS handshake, so it cannot reach /agent/renew either; a running agent recovers by re-key (S13.1), so remedy = start the agent or restore its path to the control plane, and enroll again only when no key is on record (UPG-UX-2 D1). Ranked FIRST because every other kind's evidence is the agent's last report, which is necessarily stale once it can no longer connect"},
 	{KindUnsupportedPolicyVersion, "agent REFUSED a too-new artifact (UnsupportedVersion), checked FIRST, remedy = upgrade the agent"},
 	{KindSiteHubDown, "site gateway, HUB site-link no fresh handshake (SiteHubDown), remedy = fix the hub; outranks a single spoke link-down"},
 	{KindSiteLinkDown, "site gateway, a spoke site-link no fresh handshake (SiteLinkDown), remedy = fix that spoke's tunnel/NAT"},

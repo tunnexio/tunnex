@@ -42,6 +42,9 @@ export function upgradeStopMessage(reason: string | undefined): string {
   switch (reason) {
     case "preflight_failed":
       return "Preflight refused the upgrade. Nothing was changed.";
+    case "invalid_request":
+      // UPG-UX-2 D5: the server's runner could not read the request.
+      return "The upgrade request was not accepted by the server. Nothing was changed. Request it again.";
     case "backup_failed":
     case "backup_verification_failed":
       return "The database backup could not be created or did not verify. Nothing was changed.";
@@ -74,7 +77,10 @@ export function upgradeFindingSentence(finding: HostUpgradeGatewayFinding, oldes
   const name = finding.gateway_name;
   switch (finding.kind) {
     case "certificate_expired":
-      return `${name} cannot reconnect: its certificate expired ${age(finding.certificate_expired_at, now) || "already"}. Revoke it and enroll it again, or the upgrade will stop.`;
+      // UPG-UX-2 D3: only a gateway with no key on record is told to enroll again.
+      return `${name} cannot reconnect: its certificate expired ${age(finding.certificate_expired_at, now) || "already"} and it has no key on record to renew with. Enroll it again, or revoke it.`;
+    case "certificate_expired_renewable":
+      return `${name} is not connected: its certificate expired ${age(finding.certificate_expired_at, now) || "already"}. It renews by itself when its agent runs and can reach the control plane.`;
     case "agent_too_old":
       return `${name} runs an agent that is too old for this release (policy v${finding.policy_version ?? "?"}, needs v${oldestPolicy}). Update its agent first.`;
     case "never_reported":
@@ -94,6 +100,16 @@ export function otherAgentSummary(findings: HostUpgradeGatewayFinding[], current
   const rest = others.length > 5 ? ` and ${others.length - 5} more` : "";
   const subject = others.length === 1 ? "1 gateway runs" : `${others.length} gateways run`;
   return `${subject} a different agent version${current ? ` than the control plane (${current})` : ""}: ${shown}${rest}.`;
+}
+
+/** UPG-UX-2 D2, D3: gateways that are away with an expired certificate and renew by themselves. They do not block. Empty when there are none. */
+export function notConnectedSummary(findings: HostUpgradeGatewayFinding[], now = Date.now()): string {
+  const away = findings.filter((finding) => finding.kind === "certificate_expired_renewable");
+  if (away.length === 0) return "";
+  const shown = away.slice(0, 5).map((finding) => `${finding.gateway_name} (${age(finding.certificate_expired_at, now) || "expired"})`).join(", ");
+  const rest = away.length > 5 ? ` and ${away.length - 5} more` : "";
+  const one = away.length === 1;
+  return `${one ? "1 gateway is" : `${away.length} gateways are`} not connected, ${one ? "its" : "their"} certificate expired: ${shown}${rest}. ${one ? "It renews" : "They renew"} by ${one ? "itself" : "themselves"} when the agent runs and can reach the control plane, and ${one ? "gets" : "get"} this release then.`;
 }
 
 /** D4: the answer to "Check for updates". */

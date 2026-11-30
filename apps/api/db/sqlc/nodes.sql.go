@@ -1071,7 +1071,8 @@ func (q *Queries) ListNodes(ctx context.Context, orgID uuid.UUID) ([]Node, error
 const listUpgradeReadinessGateways = `-- name: ListUpgradeReadinessGateways :many
 SELECT n.id, n.org_id, n.name, COALESCE(o.name, '')::text AS org_name,
        COALESCE((n.capabilities->>'max_policy_version')::int, 0)::int AS max_policy_version,
-       n.policy_reported_at, n.cert_not_after, COALESCE(n.agent_version, '')::text AS agent_version
+       n.policy_reported_at, n.cert_not_after, COALESCE(n.agent_version, '')::text AS agent_version,
+       (n.cert_public_key IS NOT NULL)::boolean AS has_recorded_key
 FROM nodes n
 LEFT JOIN organizations o ON o.id = n.org_id
 WHERE n.revoked_at IS NULL
@@ -1088,6 +1089,7 @@ type ListUpgradeReadinessGatewaysRow struct {
 	PolicyReportedAt pgtype.Timestamptz `json:"policy_reported_at"`
 	CertNotAfter     pgtype.Timestamptz `json:"cert_not_after"`
 	AgentVersion     string             `json:"agent_version"`
+	HasRecordedKey   bool               `json:"has_recorded_key"`
 }
 
 // lint:cross-org — UPG-UX-1 D1: upgrade readiness for a deployment administrator reads every
@@ -1112,6 +1114,7 @@ func (q *Queries) ListUpgradeReadinessGateways(ctx context.Context) ([]ListUpgra
 			&i.PolicyReportedAt,
 			&i.CertNotAfter,
 			&i.AgentVersion,
+			&i.HasRecordedKey,
 		); err != nil {
 			return nil, err
 		}
