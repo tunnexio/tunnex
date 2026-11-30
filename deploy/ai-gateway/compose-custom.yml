@@ -31,6 +31,8 @@ services:
       TUNNEX_AI_CUSTOM_PROXY_LISTEN: ":8190"
       TUNNEX_AI_CUSTOM_PROXY_USERNAME: ${TUNNEX_AI_CUSTOM_PROXY_USERNAME:?Set private proxy username}
       TUNNEX_AI_CUSTOM_PROXY_PASSWORD: ${TUNNEX_AI_CUSTOM_PROXY_PASSWORD:?Set private proxy password}
+      TUNNEX_AI_IDLE_TIMEOUT: ${TUNNEX_AI_IDLE_TIMEOUT:-}
+      TUNNEX_AI_MAX_CONCURRENT: ${TUNNEX_AI_MAX_CONCURRENT:-}
     volumes:
       - ${TUNNEX_AI_CUSTOM_ENDPOINTS_FILE:?Set absolute provider egress policy file path}:/etc/tunnex/ai-custom-policy.json:ro
     networks: [default, ai_engine]

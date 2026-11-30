@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 )
 
 // engineMetadataField is the private engine's per-response diagnostics object
@@ -112,13 +113,17 @@ func copySSEStripped(dst io.Writer, flush func() error, src io.Reader, limit int
 		}
 		out, err := stripSSEEvent(event)
 		event = event[:0]
-		if err != nil {
+		if err != nil && !errors.Is(err, errEngineStreamError) {
 			return err
 		}
-		if _, err := dst.Write(out); err != nil {
-			return err
+		if _, werr := dst.Write(out); werr != nil {
+			return werr
 		}
-		return flush()
+		if ferr := flush(); ferr != nil {
+			return ferr
+		}
+		// The public error event was delivered; the stream ends here.
+		return err
 	}
 	var line []byte
 	for {
@@ -166,8 +171,61 @@ func splitLineEnding(line []byte) ([]byte, []byte) {
 	return body, line[len(body):]
 }
 
+// engineErrorField marks the engine's own error object. The engine writes that
+// object into a stream it ends early; its field names, error types and
+// low-level error are private and are never relayed (AI-EGRESS-1 D4).
+const engineErrorField = "is_bifrost_error"
+
+var errEngineStreamError = errors.New("engine ended the stream with an error")
+
+// publicStreamError reports whether payload is the engine's error object and,
+// when it is, returns the public event data that takes its place: the same
+// static code and sentence the adapter uses before a stream starts, chosen
+// from the status inside the object. A payload that names the marker inside
+// ordinary content (a model writing the word) is not an error object. One that
+// names it and is not JSON is refused.
+func publicStreamError(payload []byte) ([]byte, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		if json.Valid(payload) {
+			return nil, false, nil // valid JSON that is not an object
+		}
+		return nil, false, errInvalidStrip
+	}
+	if _, ok := fields[engineErrorField]; !ok {
+		return nil, false, nil
+	}
+	var e struct {
+		Status int `json:"status_code"`
+		Error  struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(payload, &e)
+	status := upstreamErrorStatus(e.Status, payload)
+	if status == http.StatusBadGateway && e.Error.Type == "provider_connection_failed" {
+		// The provider's connection ended mid-stream; the engine is fine.
+		status = statusProviderUnavailable
+	}
+	_, code, message := publicError(status)
+	var out struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}
+	out.Error.Code, out.Error.Message, out.Error.Type = code, message, "upstream_error"
+	data, err := json.Marshal(out)
+	if err != nil {
+		return nil, false, errInvalidStrip
+	}
+	return data, true, nil
+}
+
 // stripSSEEvent returns the event's bytes with engine metadata removed from its
-// data. Events without metadata are returned byte for byte.
+// data. Events without metadata are returned byte for byte. The engine's error
+// object is replaced by the public error event and errEngineStreamError.
 func stripSSEEvent(lines [][]byte) ([]byte, error) {
 	var dataIdx []int
 	var payloads [][]byte
@@ -187,6 +245,13 @@ func stripSSEEvent(lines [][]byte) ([]byte, error) {
 		return join(), nil
 	}
 	payload := bytes.Join(payloads, []byte("\n"))
+	if bytes.Contains(payload, []byte(engineErrorField)) {
+		if public, isError, err := publicStreamError(payload); err != nil {
+			return nil, err
+		} else if isError {
+			return append(append([]byte("data: "), public...), "\n\n"...), errEngineStreamError
+		}
+	}
 	stripped, err := stripEngineMetadata(payload)
 	if err != nil {
 		return nil, err

@@ -94,6 +94,10 @@ Tempfile.create(['ai-custom', '.json']) do |file|
   proxy = containers.find { |c| c['name']=='ai-egress' }
   raise 'missing private sidecar' unless proxy && proxy['image']==containers[0]['image'] && proxy['command']==['/usr/local/bin/tunnex-ai-egress']
   raise 'proxy received CP secrets' unless proxy['env'].map { |e| e['name'] }.sort==%w[TUNNEX_AI_CUSTOM_ENDPOINTS_FILE TUNNEX_AI_CUSTOM_PROXY_LISTEN TUNNEX_AI_CUSTOM_PROXY_PASSWORD TUNNEX_AI_CUSTOM_PROXY_USERNAME]
+  # AI-EGRESS-1 D5: the proxy gets the two gateway limits it follows, and no other.
+  limited = render.call(['-f',file.path,'--set-string','aiGateway.limits.TUNNEX_AI_IDLE_TIMEOUT=10m','--set-string','aiGateway.limits.TUNNEX_AI_MAX_CONCURRENT=1000','--set-string','aiGateway.limits.TUNNEX_AI_MAX_OUTPUT_TOKENS=65536'])
+  limited_proxy = limited.find { |d| d['kind']=='Deployment' && d.dig('metadata','name')=='api' }.dig('spec','template','spec','containers').find { |c| c['name']=='ai-egress' }
+  raise 'proxy limits differ from gateway limits' unless limited_proxy['env'].reject { |e| e['name'].include?('CUSTOM') }==[{'name'=>'TUNNEX_AI_IDLE_TIMEOUT','value'=>'10m'},{'name'=>'TUNNEX_AI_MAX_CONCURRENT','value'=>'1000'}]
   raise 'proxy received secret mounts' unless proxy['volumeMounts']==[{'name'=>'ai-custom-policy','mountPath'=>'/etc/tunnex/ai-custom','readOnly'=>true}]
   engine = custom.find { |d| d['kind']=='Deployment' && d.dig('metadata','name')=='ai-contract-tunnex-cp-ai' }
   [containers[0],engine.dig('spec','template','spec','containers')[0]].each do |c|

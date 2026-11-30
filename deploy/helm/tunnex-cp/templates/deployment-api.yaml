@@ -219,6 +219,13 @@ spec:
                   name: {{ $.Values.aiGateway.customProviders.existingSecret }}
                   key: {{ $key | quote }}
             {{- end }}
+            {{- /* The same two gateway limits the API reads (AI-EGRESS-1 D5). */}}
+            {{- range $name := list "TUNNEX_AI_IDLE_TIMEOUT" "TUNNEX_AI_MAX_CONCURRENT" }}
+            {{- with index $.Values.aiGateway.limits $name }}
+            - name: {{ $name }}
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
           volumeMounts:
             - {name: ai-custom-policy, mountPath: /etc/tunnex/ai-custom, readOnly: true}
           securityContext:
