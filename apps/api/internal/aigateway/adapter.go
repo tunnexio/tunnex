@@ -354,6 +354,9 @@ func (a *Adapter) serve(w http.ResponseWriter, r *http.Request, authorize Author
 				w.Header().Set("Retry-After", after)
 			}
 		}
+		if status == statusGatewayBusy {
+			w.Header().Set("Retry-After", "1")
+		}
 		writeAdapterError(w, r, status)
 		return
 	}
@@ -497,7 +500,27 @@ func upstreamErrorStatus(status int, body []byte) int {
 	if status >= 500 && upstreamOverloaded(body) {
 		return statusProviderUnavailable
 	}
+	if status >= 500 && egressBusy(body) {
+		return statusGatewayBusy
+	}
 	return http.StatusBadGateway
+}
+
+// egressBusy reports the engine's connection failure for a provider egress
+// proxy that had no free tunnel (AI-EGRESS-1 D3). The proxy answers 503 to the
+// CONNECT and the engine names that answer in its low-level error; nothing
+// else is matched, so every other connection failure stays a 502.
+func egressBusy(body []byte) bool {
+	var e struct {
+		Error struct {
+			Type  string `json:"type"`
+			Error string `json:"error"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil || e.Error.Type != "provider_connection_failed" {
+		return false
+	}
+	return strings.HasPrefix(e.Error.Error, "could not connect to proxyAddr:") && strings.HasSuffix(e.Error.Error, "status code: 503")
 }
 
 // upstreamOverloaded reports an engine error whose type names provider
@@ -542,6 +565,7 @@ const (
 	statusProviderUnavailable = 1503
 	statusDailyLimitReached   = 2403
 	statusModelPriceUnknown   = 2404
+	statusGatewayBusy         = 2503
 )
 
 // idleReader cuts a read side that produces no bytes for the idle timeout.
@@ -565,9 +589,10 @@ func (i *idleReader) Read(p []byte) (int, error) {
 
 func (i *idleReader) stop() { i.timer.Stop() }
 
-// writeAdapterError renders only static, public error descriptions. It is used
-// before response streaming starts; never pass resolver or provider errors here.
-func writeAdapterError(w http.ResponseWriter, r *http.Request, status int) {
+// publicError is the static, public description of a failure: the HTTP
+// status, the code and the sentence. Nothing in it comes from the engine or
+// the provider.
+func publicError(status int) (int, string, string) {
 	code, message := "internal_error", "an unexpected error occurred"
 	switch status {
 	case http.StatusBadRequest:
@@ -598,11 +623,20 @@ func writeAdapterError(w http.ResponseWriter, r *http.Request, status int) {
 		status, code, message = http.StatusForbidden, "ai_daily_threshold_reached", "The daily AI spending limit for this group, workload or key has been reached. It resets at 00:00 UTC."
 	case statusModelPriceUnknown:
 		status, code, message = http.StatusForbidden, "ai_price_unavailable", "This model has no price and a spending limit applies. Ask an administrator to set the model price."
+	case statusGatewayBusy:
+		status, code, message = http.StatusServiceUnavailable, "ai_gateway_busy", "The AI gateway is at capacity. Try again shortly."
 	case http.StatusServiceUnavailable:
 		code, message = "ai_gateway_unavailable", "AI gateway is unavailable"
 	default:
 		status = http.StatusInternalServerError
 	}
+	return status, code, message
+}
+
+// writeAdapterError renders only static, public error descriptions. It is used
+// before response streaming starts; never pass resolver or provider errors here.
+func writeAdapterError(w http.ResponseWriter, r *http.Request, status int) {
+	status, code, message := publicError(status)
 	w.Header().Set("Cache-Control", "no-store")
 	apierr.Write(w, r, apierr.New(status, code, message))
 }

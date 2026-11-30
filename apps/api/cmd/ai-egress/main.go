@@ -13,7 +13,11 @@ func main() {
 	if e != nil {
 		log.Fatal("custom egress policy invalid")
 	}
-	h, e := aiegress.NewServer(p, os.Getenv("TUNNEX_AI_CUSTOM_PROXY_USERNAME"), os.Getenv("TUNNEX_AI_CUSTOM_PROXY_PASSWORD"))
+	limits, e := aiegress.LoadLimits(os.Getenv)
+	if e != nil {
+		log.Fatal("custom egress limits invalid: ", e)
+	}
+	h, e := aiegress.NewServer(p, os.Getenv("TUNNEX_AI_CUSTOM_PROXY_USERNAME"), os.Getenv("TUNNEX_AI_CUSTOM_PROXY_PASSWORD"), limits)
 	if e != nil {
 		log.Fatal("custom egress credentials invalid")
 	}

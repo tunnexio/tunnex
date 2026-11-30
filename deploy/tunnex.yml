@@ -189,6 +189,10 @@ services:
       TUNNEX_AI_CUSTOM_PROXY_LISTEN: ":8190"
       TUNNEX_AI_CUSTOM_PROXY_USERNAME: ${TUNNEX_AI_CUSTOM_PROXY_USERNAME:?set by AI bootstrap}
       TUNNEX_AI_CUSTOM_PROXY_PASSWORD: ${TUNNEX_AI_CUSTOM_PROXY_PASSWORD:?set by AI bootstrap}
+      # The same two gateway limits the API reads: a tunnel may be silent for
+      # the idle timeout plus 30 s, and twice the concurrency may be open.
+      TUNNEX_AI_IDLE_TIMEOUT: ${TUNNEX_AI_IDLE_TIMEOUT:-}
+      TUNNEX_AI_MAX_CONCURRENT: ${TUNNEX_AI_MAX_CONCURRENT:-}
     volumes:
       - ${TUNNEX_AI_CUSTOM_ENDPOINTS_FILE:?set by AI bootstrap}:/etc/tunnex/ai-custom-policy.json:ro
     networks: [default, ai_engine]
