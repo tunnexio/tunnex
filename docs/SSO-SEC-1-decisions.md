@@ -104,13 +104,13 @@ without asking only when all of these hold:
 5. It has no active membership in any other organization.
 6. It is not a deployment administrator.
 
-Why this is safe: an account with no password and no other identity was
-created by an identity provider sign-in and can only be used through one. If
-it belongs to this organization only, it already depends on this
-organization's SSO configuration and holds nothing outside it. Attaching it
-gives the organization's administrators nothing they could not already reach.
-The record of row 1 is removed when the account is attached, so it happens
-once.
+Why this is safe: an account with no password and no other identity has no
+credential of its own. Before the upgrade the only ways into it were a
+provider sign-in for its email or a password reset by email. If it belongs to
+this organization only and is not a deployment administrator, it holds
+nothing outside this organization. Attaching it cannot reach another
+organization or the deployment. The record of condition 1 is removed when the
+account is attached or linked, so it happens once.
 
 Everyone else is refused with `sso_link_required` (or
 `sso_membership_required` when they are not a member) and links while signed
@@ -125,8 +125,10 @@ an email, it links once. To relax it, remove the password part of condition 2
 in `attachable`.
 
 What is left open: until a recorded account signs in once after the upgrade,
-an administrator of its own organization who repoints the configuration can
-attach it. That account is limited to that organization by conditions 5 and 6.
+an administrator of its own organization who controls the provider can attach
+it, and that account may hold a higher role in the same organization. It is
+limited to that organization by conditions 5 and 6. Seeded accounts with no
+password are recorded too; the same conditions apply to them.
 
 ### D5. Linking Google or Microsoft while signed in
 
@@ -135,7 +137,7 @@ connections one:
 
 - `GET /api/v1/organizations/{orgId}/sso-links` lists the enabled providers of
   the organization and whether the caller has linked each. Any member may read
-  it.
+  it. A deployment without SSO answers with an empty list.
 - `POST /api/v1/organizations/{orgId}/sso/{provider}/link` starts a link flow
   for the signed-in person. Verified email required.
 - The callback completes it only in the same browser, for the same signed-in
@@ -240,7 +242,10 @@ refusal is recorded in the account's sign-in history like the password one.
 | `TestSSOFlowHappyPathCreatesUserAndMembership`, `TestSSOFlowStateIsSingleUse`, the other `TestSSOFlow...` | The harness lists `example.com` as an allowed domain and passes the browser binding. |
 | `TestSSOAppReturnOwnedIntegration` | Signed in as an existing account by email. The account is now a member recorded for attachment, and the calls pass the binding. Runs only on the owned stack; not run here. |
 | `TestSSOCallbackLandingUsesVerifiedFlowPortal` and `portalLandingSSOStub` | The port has one start and one callback method that carry the binding. |
-| `TestSoleSSOOrg...` stubs | Same signature change only. |
+| `TestStartSsoLoginForwards...` stub | Same signature change only. |
+| `TestConfigSealAndDecryptAfterRestart`, `TestGetSsoConfigPayloadCarriesNoSecret` | `Set` takes the domain list. |
+| `TestAdmissionPathsDoNotDependOnSignup` | Looked for the word `LinkCreate` in `sso/service.go`. It now looks for the `CreateUser` call that branch makes. |
+| Owned-stack fixtures (`app_access_sso_browser_fixture`, `app_access_native_sso_browser_fixture`, `server_access_identity_fixture`) | Their member signed in by email. The fixture now binds the member's identity. Run only on the owned stack; not run here. |
 
 ## Found and not changed here
 
@@ -271,9 +276,66 @@ refusal is recorded in the account's sign-in history like the password one.
   the sign-in history, and SSO callbacks have no failure limit.
 - The `client_secret` must be typed again on every save of a provider
   configuration, also to change only the domain list.
-- `sso_connection_identities` rows of a person removed from an organization
-  stay.
+- Bound identities of a person removed from an organization stay, in both
+  systems. D2 makes the Google and Microsoft ones unusable while the person is
+  not a member.
+- `seed-enterprise` and `dev-sso-config` write a Google configuration with no
+  domain list unless `TUNNEX_SSO_ALLOWED_DOMAINS` is given to the second.
+  `docs/dev-sso-local-walk.md` is updated for D4.
+- The row of a Google configuration with no domains reads "Enabled · members
+  only". There is no banner that tells an administrator after the upgrade that
+  new people are no longer admitted.
 
 ## Verification
 
-To be filled when the checks have run.
+Go, real database, Redis flow state and a signing fake identity provider
+(`internal/sso/ssosec1_test.go`): the attack of row 1a against ten kinds of
+account, by the `email` attribute and by the sign-in name (no account
+returned, nothing bound, no membership, no account created); bound sign-in
+found by subject and issuer (D1); active account and membership (D2, D10,
+with the sign-in history row); the twelve cases of a first sign-in for an
+existing account (D4); the Microsoft sign-in name, `oid`, and the old `email`
+account (D6); the Google domain list and its validation (D7); the browser
+binding, a cancelled sign-in and a disabled provider (D8); linking (D5); the
+connections callback for a deactivated account (D10).
+
+Go, the handlers (`internal/http/ssosec1_test.go`): every refusal code in the
+login address with no session cookie, for both callbacks (D9, D10); the
+binding cookie on start and its reading on callback (D8); the link return to
+Settings (D5); the attack through the real start and callback handlers with
+the real service, and the deactivated refusal after a real sign-in; a member
+with a password linking Google and then signing in; the link endpoints
+without SSO.
+
+Row 1a before the fix: the same attack written against `main` (265de744), run
+on a copy of `main` with its own database, returned the other organization's
+owner and the deployment administrator. The copy and its database are removed.
+
+Web (`test/ssosec1.test.tsx`): the sentence for each code on the login page,
+the deactivated sentence equal to the password one, the two providers in "Link
+company sign-in", the link outcomes, the domain list field.
+
+Local results on 2026-11-30, against a database of this branch's schema
+(`ssosec1_full`, migrated to 261, in the local test Postgres; the shared
+`rbac2_full` is at an older schema and was not changed):
+
+| Check | Result |
+|---|---|
+| `go vet` on `internal/sso`, `internal/http`, `internal/auth`, `db/...`, the two tools; `go vet ./...` | clean |
+| `gofmt -l` on the same | nothing listed |
+| `go test -count=1 ./internal/sso ./internal/http ./db/...` | `ok` for `internal/sso` (6.3 s), `internal/http` (252.8 s), `db` (134.6 s), `db/sqlc` |
+| `internal/auth`, `internal/rbac`, `internal/api`, `internal/accountaudit`, `internal/idpsync`, `internal/invites`, `internal/session`, `internal/seeddata`, `internal/testpostgres`; `apps/cli ./...` | `ok` |
+| Web full suite | 287 files passed, 3892 tests passed, 2 expected fail |
+| `tsc --noEmit`, `pnpm build` | clean, built |
+
+The first full run of `internal/http` failed one test, the entitlement ledger
+count, because the two link endpoints answered `edition_required` without
+SSO. They now answer an empty list and `sso_not_configured`, which is also the
+truer answer, and the ledger is unchanged.
+
+Not run: the owned-stack integration tests (`TestSSOAppReturnOwnedIntegration`
+and the three browser fixtures), the end to end browser tests, and any walk
+against a real Google or Entra tenant. D6 rests on Entra's rule for sign-in
+names and on `oid` being in the token when the `profile` scope is asked for;
+both are from Microsoft's documentation, not from a live tenant. Walk both
+providers on the test deployment before release.

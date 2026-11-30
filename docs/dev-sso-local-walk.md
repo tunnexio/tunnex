@@ -83,10 +83,12 @@ if that string is not character-for-character what you registered in Entra, stop
 ## 3. Give your Entra identity a local account
 
 **This step is only needed because the stack is unlicensed, and skipping it produces a confusing
-403 at the very last hop.** On callback, `DecideLink` sends an email it has never seen to
-`LinkCreate`, which calls `mayOnboard()` — false on Community — so a brand-new SSO identity is
-refused with `edition_required`. An email that already exists **and is verified** takes `LinkAttach`
-instead, which has no licence gate.
+403 at the very last hop.** On callback an email the deployment has never seen is a new person,
+which calls `mayOnboard()` — false on Community — so a brand-new SSO identity is refused with
+`edition_required`. Since SSO-SEC-1 an existing account is attached to a first sign-in only when it
+is a member of this organization alone, has no password and is recorded in
+`sso_legacy_attach_candidates` (see `docs/SSO-SEC-1-decisions.md`, D4). The SQL below makes such an
+account. Use the sign-in name Entra shows for you (`preferred_username`), not the mail attribute.
 
 Substitute your real Entra sign-in address:
 
@@ -100,14 +102,18 @@ WITH u AS (
   DO UPDATE SET email_verified_at = COALESCE(users.email_verified_at, now())
   RETURNING id
 )
-INSERT INTO memberships (org_id, user_id, role)
-SELECT '01900000-0000-7000-8000-000000000001', u.id, 'member' FROM u
-ON CONFLICT (org_id, user_id) DO NOTHING;
+, m AS (
+  INSERT INTO memberships (org_id, user_id, role)
+  SELECT '01900000-0000-7000-8000-000000000001', u.id, 'member' FROM u
+  ON CONFLICT (org_id, user_id) DO NOTHING
+)
+INSERT INTO sso_legacy_attach_candidates (user_id)
+SELECT u.id FROM u
+ON CONFLICT (user_id) DO NOTHING;
 SQL
 ```
 
-The membership row is not strictly required — `ensureMembership` would create one — but adding it
-keeps the walk's subject separate from the JIT path you are not trying to test here.
+Both rows are required. A sign-in no longer adds an existing account to an organization.
 
 ## 4. Walk it
 

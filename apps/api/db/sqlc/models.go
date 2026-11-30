@@ -3264,6 +3264,7 @@ type SsoConfig struct {
 	UpdatedAt          time.Time `json:"updated_at"`
 	TenantID           *string   `json:"tenant_id"`
 	SecretFingerprint  string    `json:"secret_fingerprint"`
+	AllowedDomains     []string  `json:"allowed_domains"`
 }
 
 type SsoConnection struct {
@@ -3287,6 +3288,19 @@ type SsoConnectionIdentity struct {
 	Subject           string    `json:"subject"`
 	UserID            uuid.UUID `json:"user_id"`
 	DirectoryImported bool      `json:"directory_imported"`
+}
+
+type SsoLegacyAttachCandidate struct {
+	UserID uuid.UUID `json:"user_id"`
+}
+
+type SsoProviderIdentity struct {
+	OrgID     uuid.UUID `json:"org_id"`
+	Provider  string    `json:"provider"`
+	Issuer    string    `json:"issuer"`
+	Subject   string    `json:"subject"`
+	UserID    uuid.UUID `json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type SystemSetting struct {

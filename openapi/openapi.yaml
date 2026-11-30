@@ -2507,15 +2507,23 @@ paths:
           schema: { type: string, enum: [google, microsoft] }
         - name: code
           in: query
-          required: true
-          schema: { type: string }
+          required: false
+          description: Absent when the person cancelled at the provider; the callback then returns to the login page.
+          schema: { type: string, maxLength: 4096 }
         - name: state
           in: query
           required: true
-          schema: { type: string }
+          schema: { type: string, maxLength: 200 }
+        - name: error
+          in: query
+          required: false
+          schema: { type: string, maxLength: 200 }
       responses:
         "302":
-          description: Authenticated — session cookie set, browser redirected to the app.
+          description: >-
+            Authenticated — session cookie set, browser redirected to the app. SSO-SEC-1: the flow completes
+            only in the browser that started it (flow cookie set by start), and a link flow returns to
+            Settings without a new session.
           headers:
             Location: { schema: { type: string }, required: true }
         default: { $ref: "#/components/responses/Error" }
@@ -2557,6 +2565,36 @@ paths:
           headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
         default: { $ref: "#/components/responses/Error" }
 
+  /api/v1/organizations/{orgId}/sso/{provider}/link:
+    parameters:
+      - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: provider, in: path, required: true, description: 'google or microsoft; anything else is answered as not configured.', schema: { type: string, maxLength: 20 } }
+    post:
+      operationId: linkSsoProvider
+      summary: Link the signed-in member's own Google or Microsoft identity (SSO-SEC-1 D5)
+      tags: [sso]
+      security: [{cookieAuth: []}]
+      responses:
+        "200":
+          description: The provider redirect for a browser-bound link flow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoRedirect" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/organizations/{orgId}/sso-links:
+    parameters:
+      - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listSsoProviderLinks
+      summary: Enabled Google and Microsoft sign-in of the organization and whether the caller has linked each
+      tags: [sso]
+      responses:
+        "200":
+          description: Successful operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoProviderLinkList" }
+        default: { $ref: "#/components/responses/Error" }
   /api/v1/organizations/{orgId}/sso-connections:
     parameters:
       - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -17423,6 +17461,14 @@ components:
           maxLength: 200
           description: Required for Microsoft (the org's Entra tenant ID); unused by Google.
         enabled: { type: boolean }
+        allowed_domains:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 253 }
+          description: >-
+            Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one
+            of these domains. Empty or omitted: only people who are already members sign in, nobody new
+            is added. Refused for Microsoft, whose boundary is the pinned tenant.
 
     # Read projection of an SSO config. WRITE-ONLY SECRET: there is deliberately
     # NO client_secret field here — the secret is never returned. secret_fingerprint
@@ -17436,8 +17482,27 @@ components:
         client_id: { type: string }
         tenant_id: { type: string }
         enabled: { type: boolean }
+        allowed_domains:
+          type: array
+          items: { type: string }
         secret_fingerprint: { type: string }
         updated_at: { type: string, format: date-time }
+
+    SsoProviderLink:
+      type: object
+      required: [provider, linked]
+      additionalProperties: false
+      properties:
+        provider: { type: string, description: 'google or microsoft.' }
+        linked: { type: boolean }
+    SsoProviderLinkList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SsoProviderLink" }
 
     AuthUser:
       type: object

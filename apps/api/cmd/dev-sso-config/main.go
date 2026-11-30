@@ -13,6 +13,7 @@
 //
 //	TUNNEX_SSO_ORG_SLUG=demo TUNNEX_SSO_PROVIDER=microsoft \
 //	TUNNEX_SSO_CLIENT_ID=... TUNNEX_SSO_CLIENT_SECRET=... TUNNEX_SSO_TENANT_ID=... \
+//	TUNNEX_SSO_ALLOWED_DOMAINS=example.com \
 //	go run ./cmd/dev-sso-config
 //
 // ⚠ THE SECRET ARRIVES BY ENVIRONMENT, NEVER BY FLAG. A flag lands in shell history and in the process
@@ -24,6 +25,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tunnexio/tunnex/apps/api/internal/dbconn"
@@ -32,6 +34,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/config"
 	"github.com/tunnexio/tunnex/apps/api/internal/crypto"
 	"github.com/tunnexio/tunnex/apps/api/internal/secrets"
+	"github.com/tunnexio/tunnex/apps/api/internal/sso"
 )
 
 func main() {
@@ -43,6 +46,11 @@ func main() {
 	clientID := os.Getenv("TUNNEX_SSO_CLIENT_ID")
 	clientSecret := os.Getenv("TUNNEX_SSO_CLIENT_SECRET")
 	tenantID := os.Getenv("TUNNEX_SSO_TENANT_ID") // microsoft only
+	// google only (SSO-SEC-1 D7), comma separated. Empty: only existing members sign in with Google.
+	domains, err := sso.NormalizeAllowedDomains(provider, strings.Split(os.Getenv("TUNNEX_SSO_ALLOWED_DOMAINS"), ","))
+	if err != nil {
+		fail(logger, "TUNNEX_SSO_ALLOWED_DOMAINS: "+err.Error())
+	}
 
 	switch {
 	case cfg.DatabaseURL == "":
@@ -105,6 +113,7 @@ func main() {
 		SecretFingerprint:  sealer.Fingerprint([]byte(clientSecret)),
 		TenantID:           tid,
 		Enabled:            true,
+		AllowedDomains:     domains,
 	}); err != nil {
 		fail(logger, "upsert failed: "+err.Error())
 	}

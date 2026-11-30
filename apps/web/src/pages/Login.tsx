@@ -9,14 +9,22 @@ import { ErrorText, Field, Input } from "../components/ui";
 
 // Human-readable text for SSO callback reject codes (watch-item d) — the server
 // redirects failures to /login?sso_error=<code> instead of a raw error body.
+// SSO-SEC-1 D9: one sentence per code the callbacks refuse with, and each says what to do next.
 const SSO_ERRORS: Record<string, string> = {
   invalid_state: "This sign-in expired or belongs to another browser. Start company sign-in again here.",
   directory_membership_required: "Your account must have active access through a mapped Okta group. Ask your administrator to check directory sync.",
   directory_identity_conflict: "Your verified Okta email does not match the imported account. Ask your administrator to check the directory identity.",
-  sso_link_required: "Sign in with your existing method, then open Settings → Authentication → Link company sign-in.",
+  sso_link_required:
+    "An account with this email already exists. Sign in with your password or your existing method, then open Settings → Authentication → Link company sign-in. No password yet? Use Forgot password to set one.",
+  sso_membership_required:
+    "This sign-in is for members of the organization. Ask an administrator to invite you. If you already have an account, accept the invitation with it, then link company sign-in in Settings.",
+  sso_domain_not_allowed:
+    "Your email address is not in a domain this organization allows for Google sign-in. Use your work account, or ask an administrator.",
+  // The sentence password sign-in gives for the same account.
+  account_deactivated: "this account has been deactivated",
   sso_consent_denied: "Company sign-in was cancelled. You can try again.",
   unverified_local_exists:
-    "An account with this email already exists. Sign in with your password first, then link SSO from settings.",
+    "An account with this email already exists and its email is not verified yet. Sign in with your password, verify the email, then link company sign-in in Settings.",
   idp_email_unverified:
     "Your identity provider hasn't verified this email address. Verify it there and try again.",
   edition_required: "SSO is not enabled on this deployment.",

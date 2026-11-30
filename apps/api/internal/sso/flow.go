@@ -19,7 +19,20 @@ type flowState struct {
 	OrgID     uuid.UUID `json:"org_id"`
 	Provider  string    `json:"provider"`
 	PortalURL string    `json:"portal_url,omitempty"`
+	// SSO-SEC-1 D8: the hash of the value only the starting browser holds.
+	BrowserHash [32]byte `json:"browser_hash"`
+	// Mode is "login" or "link"; Actor is the signed-in account a link flow belongs to (D5).
+	Mode  string    `json:"mode,omitempty"`
+	Actor uuid.UUID `json:"actor,omitempty"`
 }
+
+const (
+	flowModeLogin = "login"
+	flowModeLink  = "link"
+)
+
+// ErrFlowBrowser indicates a callback from a browser other than the one that started the flow.
+var ErrFlowBrowser = errors.New("sso flow belongs to another browser")
 
 // ErrFlowNotFound indicates an unknown/expired/replayed state.
 var ErrFlowNotFound = errors.New("sso flow not found")
@@ -46,10 +59,11 @@ func (f *FlowStore) Save(ctx context.Context, state string, fs flowState) error 
 	return f.rdb.Set(ctx, flowKey(state), data, f.ttl).Err()
 }
 
-// Take atomically fetches and deletes the flow state (single-use — a replayed
-// state fails).
-func (f *FlowStore) Take(ctx context.Context, state string) (flowState, error) {
-	data, err := f.rdb.GetDel(ctx, flowKey(state)).Bytes()
+// Take returns the flow state and deletes it (single use: a replayed state fails). A callback that does
+// not carry the starting browser's binding is refused WITHOUT using the flow up, so another browser cannot
+// spend the legitimate person's sign-in.
+func (f *FlowStore) Take(ctx context.Context, state, browserBinding string) (flowState, error) {
+	data, err := f.rdb.Get(ctx, flowKey(state)).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return flowState{}, ErrFlowNotFound
 	}
@@ -58,6 +72,13 @@ func (f *FlowStore) Take(ctx context.Context, state string) (flowState, error) {
 	}
 	var fs flowState
 	if err := json.Unmarshal(data, &fs); err != nil {
+		return flowState{}, ErrFlowNotFound
+	}
+	if !validBrowserBinding(fs.BrowserHash, browserBinding) {
+		return flowState{}, ErrFlowBrowser
+	}
+	consumed, err := f.rdb.GetDel(ctx, flowKey(state)).Bytes()
+	if err != nil || string(consumed) != string(data) {
 		return flowState{}, ErrFlowNotFound
 	}
 	return fs, nil

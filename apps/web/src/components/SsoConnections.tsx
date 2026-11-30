@@ -69,6 +69,10 @@ export const ssoResultMessages: Record<string, string> = {
     "The provider response could not be verified. Check the client credentials and required email claims.",
   sso_link_required:
     "The identity could not be linked. Use an identity matching your verified account email.",
+  sso_domain_not_allowed:
+    "The identity could not be linked. Its email address is not in a domain this organization allows for Google sign-in.",
+  idp_email_unverified:
+    "The identity could not be linked. The provider has not verified its email address.",
   forbidden:
     "Your current account no longer has permission to complete this operation.",
   invalid_state:

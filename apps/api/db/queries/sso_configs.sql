@@ -1,12 +1,13 @@
 -- name: UpsertSSOConfig :one
-INSERT INTO sso_configs (org_id, provider, client_id, client_secret_sealed, secret_fingerprint, tenant_id, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO sso_configs (org_id, provider, client_id, client_secret_sealed, secret_fingerprint, tenant_id, enabled, allowed_domains)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (org_id, provider) DO UPDATE
     SET client_id = EXCLUDED.client_id,
         client_secret_sealed = EXCLUDED.client_secret_sealed,
         secret_fingerprint = EXCLUDED.secret_fingerprint,
         tenant_id = EXCLUDED.tenant_id,
-        enabled = EXCLUDED.enabled
+        enabled = EXCLUDED.enabled,
+        allowed_domains = EXCLUDED.allowed_domains
 RETURNING *;
 
 -- name: GetSSOConfig :one
@@ -27,3 +28,45 @@ LIMIT 2;
 -- before an org context exists; org_id is a column on the returned row.
 SELECT * FROM sso_configs
 WHERE provider = $1 AND client_id = $2 AND enabled = true;
+
+-- name: ListEnabledSSOProviders :many
+-- SSO-SEC-1 D5: the providers a member of this organization can link.
+SELECT provider FROM sso_configs
+WHERE org_id = $1 AND enabled = true
+ORDER BY provider;
+
+-- name: GetSSOProviderIdentity :one
+-- SSO-SEC-1 D1: the account bound to this organization's provider identity.
+SELECT user_id FROM sso_provider_identities
+WHERE org_id = $1 AND provider = $2 AND issuer = $3 AND subject = $4;
+
+-- name: InsertSSOProviderIdentity :exec
+INSERT INTO sso_provider_identities (org_id, provider, issuer, subject, user_id)
+VALUES ($1, $2, $3, $4, $5);
+
+-- name: DeleteSSOProviderIdentityForUser :exec
+-- SSO-SEC-1 D5: linking again replaces the person's earlier identity for this provider.
+DELETE FROM sso_provider_identities
+WHERE org_id = $1 AND provider = $2 AND user_id = $3;
+
+-- name: ListSSOProviderLinks :many
+-- SSO-SEC-1 D5: which of this organization's providers the person has linked.
+SELECT provider FROM sso_provider_identities
+WHERE org_id = $1 AND user_id = $2;
+
+-- name: UserHasSSOIdentity :one
+-- lint:cross-org SSO-SEC-1 D4: "has another way to sign in" is a fact about the account, in any
+-- organization: a bound provider identity or a connection identity.
+SELECT EXISTS(
+    SELECT 1 FROM sso_provider_identities p WHERE p.user_id = $1
+    UNION ALL
+    SELECT 1 FROM sso_connection_identities c WHERE c.user_id = $1
+);
+
+-- name: IsSSOLegacyAttachCandidate :one
+-- lint:cross-org SSO-SEC-1 D4: recorded once by the migration, per account.
+SELECT EXISTS(SELECT 1 FROM sso_legacy_attach_candidates WHERE user_id = $1);
+
+-- name: DeleteSSOLegacyAttachCandidate :exec
+-- lint:cross-org SSO-SEC-1 D4: attached or linked once, never attached by email again.
+DELETE FROM sso_legacy_attach_candidates WHERE user_id = $1;

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 )
@@ -231,6 +232,13 @@ func (s *Service) CompleteConnection(ctx context.Context, code, state, browserBi
 	if e != nil {
 		return result, apierr.New(401, "sso_verification_failed", "could not verify the SSO identity")
 	}
+	var refused uuid.UUID
+	defer func() {
+		if err != nil && refused != uuid.Nil {
+			// Recorded like the password refusal. Best effort; it never changes the answer.
+			_, _ = accountaudit.SignInFailed(ctx, s.q, refused, accountaudit.ReasonAccountDeactivated)
+		}
+	}()
 	err = s.withTx(ctx, func(q *sqlc.Queries) error {
 		current, e := q.LockSSOConnection(ctx, c.ID)
 		if e != nil {
@@ -322,8 +330,16 @@ func (s *Service) CompleteConnection(ctx context.Context, code, state, browserBi
 			}
 		}
 		account, e := q.GetUserByID(ctx, uid)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return accountDeactivated() // deleted
+		}
 		if e != nil {
 			return e
+		}
+		// SSO-SEC-1 D10: refused here, with no session, as password sign-in refuses.
+		if account.Status != "active" {
+			refused = account.ID
+			return accountDeactivated()
 		}
 		result.AppAuthEpoch = account.AppAuthEpoch
 		result.MFAVerifiedAt = identity.MFAVerifiedAt

@@ -11,8 +11,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteSSOLegacyAttachCandidate = `-- name: DeleteSSOLegacyAttachCandidate :exec
+DELETE FROM sso_legacy_attach_candidates WHERE user_id = $1
+`
+
+// lint:cross-org SSO-SEC-1 D4: attached or linked once, never attached by email again.
+func (q *Queries) DeleteSSOLegacyAttachCandidate(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSSOLegacyAttachCandidate, userID)
+	return err
+}
+
+const deleteSSOProviderIdentityForUser = `-- name: DeleteSSOProviderIdentityForUser :exec
+DELETE FROM sso_provider_identities
+WHERE org_id = $1 AND provider = $2 AND user_id = $3
+`
+
+type DeleteSSOProviderIdentityForUserParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+	UserID   uuid.UUID `json:"user_id"`
+}
+
+// SSO-SEC-1 D5: linking again replaces the person's earlier identity for this provider.
+func (q *Queries) DeleteSSOProviderIdentityForUser(ctx context.Context, arg DeleteSSOProviderIdentityForUserParams) error {
+	_, err := q.db.Exec(ctx, deleteSSOProviderIdentityForUser, arg.OrgID, arg.Provider, arg.UserID)
+	return err
+}
+
 const getEnabledSSOConfigByProvider = `-- name: GetEnabledSSOConfigByProvider :one
-SELECT id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint FROM sso_configs
+SELECT id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains FROM sso_configs
 WHERE provider = $1 AND client_id = $2 AND enabled = true
 `
 
@@ -37,12 +64,13 @@ func (q *Queries) GetEnabledSSOConfigByProvider(ctx context.Context, arg GetEnab
 		&i.UpdatedAt,
 		&i.TenantID,
 		&i.SecretFingerprint,
+		&i.AllowedDomains,
 	)
 	return i, err
 }
 
 const getSSOConfig = `-- name: GetSSOConfig :one
-SELECT id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint FROM sso_configs
+SELECT id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains FROM sso_configs
 WHERE org_id = $1 AND provider = $2
 `
 
@@ -65,8 +93,70 @@ func (q *Queries) GetSSOConfig(ctx context.Context, arg GetSSOConfigParams) (Sso
 		&i.UpdatedAt,
 		&i.TenantID,
 		&i.SecretFingerprint,
+		&i.AllowedDomains,
 	)
 	return i, err
+}
+
+const getSSOProviderIdentity = `-- name: GetSSOProviderIdentity :one
+SELECT user_id FROM sso_provider_identities
+WHERE org_id = $1 AND provider = $2 AND issuer = $3 AND subject = $4
+`
+
+type GetSSOProviderIdentityParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+	Issuer   string    `json:"issuer"`
+	Subject  string    `json:"subject"`
+}
+
+// SSO-SEC-1 D1: the account bound to this organization's provider identity.
+func (q *Queries) GetSSOProviderIdentity(ctx context.Context, arg GetSSOProviderIdentityParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getSSOProviderIdentity,
+		arg.OrgID,
+		arg.Provider,
+		arg.Issuer,
+		arg.Subject,
+	)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const insertSSOProviderIdentity = `-- name: InsertSSOProviderIdentity :exec
+INSERT INTO sso_provider_identities (org_id, provider, issuer, subject, user_id)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertSSOProviderIdentityParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+	Issuer   string    `json:"issuer"`
+	Subject  string    `json:"subject"`
+	UserID   uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) InsertSSOProviderIdentity(ctx context.Context, arg InsertSSOProviderIdentityParams) error {
+	_, err := q.db.Exec(ctx, insertSSOProviderIdentity,
+		arg.OrgID,
+		arg.Provider,
+		arg.Issuer,
+		arg.Subject,
+		arg.UserID,
+	)
+	return err
+}
+
+const isSSOLegacyAttachCandidate = `-- name: IsSSOLegacyAttachCandidate :one
+SELECT EXISTS(SELECT 1 FROM sso_legacy_attach_candidates WHERE user_id = $1)
+`
+
+// lint:cross-org SSO-SEC-1 D4: recorded once by the migration, per account.
+func (q *Queries) IsSSOLegacyAttachCandidate(ctx context.Context, userID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isSSOLegacyAttachCandidate, userID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listEnabledSSOOrgsByProvider = `-- name: ListEnabledSSOOrgsByProvider :many
@@ -99,16 +189,75 @@ func (q *Queries) ListEnabledSSOOrgsByProvider(ctx context.Context, provider str
 	return items, nil
 }
 
+const listEnabledSSOProviders = `-- name: ListEnabledSSOProviders :many
+SELECT provider FROM sso_configs
+WHERE org_id = $1 AND enabled = true
+ORDER BY provider
+`
+
+// SSO-SEC-1 D5: the providers a member of this organization can link.
+func (q *Queries) ListEnabledSSOProviders(ctx context.Context, orgID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listEnabledSSOProviders, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var provider string
+		if err := rows.Scan(&provider); err != nil {
+			return nil, err
+		}
+		items = append(items, provider)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSSOProviderLinks = `-- name: ListSSOProviderLinks :many
+SELECT provider FROM sso_provider_identities
+WHERE org_id = $1 AND user_id = $2
+`
+
+type ListSSOProviderLinksParams struct {
+	OrgID  uuid.UUID `json:"org_id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+// SSO-SEC-1 D5: which of this organization's providers the person has linked.
+func (q *Queries) ListSSOProviderLinks(ctx context.Context, arg ListSSOProviderLinksParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSSOProviderLinks, arg.OrgID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var provider string
+		if err := rows.Scan(&provider); err != nil {
+			return nil, err
+		}
+		items = append(items, provider)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertSSOConfig = `-- name: UpsertSSOConfig :one
-INSERT INTO sso_configs (org_id, provider, client_id, client_secret_sealed, secret_fingerprint, tenant_id, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO sso_configs (org_id, provider, client_id, client_secret_sealed, secret_fingerprint, tenant_id, enabled, allowed_domains)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (org_id, provider) DO UPDATE
     SET client_id = EXCLUDED.client_id,
         client_secret_sealed = EXCLUDED.client_secret_sealed,
         secret_fingerprint = EXCLUDED.secret_fingerprint,
         tenant_id = EXCLUDED.tenant_id,
-        enabled = EXCLUDED.enabled
-RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint
+        enabled = EXCLUDED.enabled,
+        allowed_domains = EXCLUDED.allowed_domains
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
 `
 
 type UpsertSSOConfigParams struct {
@@ -119,6 +268,7 @@ type UpsertSSOConfigParams struct {
 	SecretFingerprint  string    `json:"secret_fingerprint"`
 	TenantID           *string   `json:"tenant_id"`
 	Enabled            bool      `json:"enabled"`
+	AllowedDomains     []string  `json:"allowed_domains"`
 }
 
 func (q *Queries) UpsertSSOConfig(ctx context.Context, arg UpsertSSOConfigParams) (SsoConfig, error) {
@@ -130,6 +280,7 @@ func (q *Queries) UpsertSSOConfig(ctx context.Context, arg UpsertSSOConfigParams
 		arg.SecretFingerprint,
 		arg.TenantID,
 		arg.Enabled,
+		arg.AllowedDomains,
 	)
 	var i SsoConfig
 	err := row.Scan(
@@ -143,6 +294,24 @@ func (q *Queries) UpsertSSOConfig(ctx context.Context, arg UpsertSSOConfigParams
 		&i.UpdatedAt,
 		&i.TenantID,
 		&i.SecretFingerprint,
+		&i.AllowedDomains,
 	)
 	return i, err
+}
+
+const userHasSSOIdentity = `-- name: UserHasSSOIdentity :one
+SELECT EXISTS(
+    SELECT 1 FROM sso_provider_identities p WHERE p.user_id = $1
+    UNION ALL
+    SELECT 1 FROM sso_connection_identities c WHERE c.user_id = $1
+)
+`
+
+// lint:cross-org SSO-SEC-1 D4: "has another way to sign in" is a fact about the account, in any
+// organization: a bound provider identity or a connection identity.
+func (q *Queries) UserHasSSOIdentity(ctx context.Context, userID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, userHasSSOIdentity, userID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

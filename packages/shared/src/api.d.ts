@@ -2545,6 +2545,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{orgId}/sso/{provider}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                /** @description google or microsoft; anything else is answered as not configured. */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Link the signed-in member's own Google or Microsoft identity (SSO-SEC-1 D5) */
+        post: operations["linkSsoProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/sso-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+            };
+            cookie?: never;
+        };
+        /** Enabled Google and Microsoft sign-in of the organization and whether the caller has linked each */
+        get: operations["listSsoProviderLinks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{orgId}/sso-connections": {
         parameters: {
             query?: never;
@@ -14706,6 +14746,8 @@ export interface components {
             /** @description Required for Microsoft (the org's Entra tenant ID); unused by Google. */
             tenant_id?: string;
             enabled: boolean;
+            /** @description Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one of these domains. Empty or omitted: only people who are already members sign in, nobody new is added. Refused for Microsoft, whose boundary is the pinned tenant. */
+            allowed_domains?: string[];
         };
         SsoConfigView: {
             /** @enum {string} */
@@ -14713,9 +14755,18 @@ export interface components {
             client_id: string;
             tenant_id?: string;
             enabled: boolean;
+            allowed_domains?: string[];
             secret_fingerprint: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        SsoProviderLink: {
+            /** @description google or microsoft. */
+            provider: string;
+            linked: boolean;
+        };
+        SsoProviderLinkList: {
+            items: components["schemas"]["SsoProviderLink"][];
         };
         AuthUser: {
             /** Format: uuid */
@@ -19734,8 +19785,10 @@ export interface operations {
     ssoCallback: {
         parameters: {
             query: {
-                code: string;
+                /** @description Absent when the person cancelled at the provider; the callback then returns to the login page. */
+                code?: string;
                 state: string;
+                error?: string;
             };
             header?: never;
             path: {
@@ -19745,7 +19798,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Authenticated — session cookie set, browser redirected to the app. */
+            /** @description Authenticated — session cookie set, browser redirected to the app. SSO-SEC-1: the flow completes only in the browser that started it (flow cookie set by start), and a link flow returns to Settings without a new session. */
             302: {
                 headers: {
                     Location: string;
@@ -19804,6 +19857,54 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    linkSsoProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                /** @description google or microsoft; anything else is answered as not configured. */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider redirect for a browser-bound link flow. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoRedirect"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listSsoProviderLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoProviderLinkList"];
+                };
             };
             default: components["responses"]["Error"];
         };
