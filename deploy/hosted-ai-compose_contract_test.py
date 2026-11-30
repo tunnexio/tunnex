@@ -59,7 +59,8 @@ assert set(proxy["networks"]) == {"default", "ai_engine"}
 assert proxy["entrypoint"] == ["/usr/local/bin/tunnex-ai-egress"]
 assert proxy["read_only"] and proxy["cap_drop"] == ["ALL"]
 assert "no-new-privileges:true" in proxy["security_opt"]
-assert set(proxy["environment"]) == {"TUNNEX_AI_CUSTOM_ENDPOINTS_FILE", "TUNNEX_AI_CUSTOM_PROXY_LISTEN", "TUNNEX_AI_CUSTOM_PROXY_USERNAME", "TUNNEX_AI_CUSTOM_PROXY_PASSWORD"}
+# AI-EGRESS-1 D5: the proxy also reads the two gateway limits it follows. They are not secrets.
+assert set(proxy["environment"]) == {"TUNNEX_AI_CUSTOM_ENDPOINTS_FILE", "TUNNEX_AI_CUSTOM_PROXY_LISTEN", "TUNNEX_AI_CUSTOM_PROXY_USERNAME", "TUNNEX_AI_CUSTOM_PROXY_PASSWORD", "TUNNEX_AI_IDLE_TIMEOUT", "TUNNEX_AI_MAX_CONCURRENT"}
 assert "407 Proxy Authentication Required" in proxy["healthcheck"]["test"][1]
 assert len(proxy["volumes"]) == 1 and proxy["volumes"][0]["read_only"]
 for name in ("api", "bifrost", "ai-egress"):

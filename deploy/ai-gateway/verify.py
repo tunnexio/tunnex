@@ -85,7 +85,8 @@ for name in ("api", "postgres", "redis", "web", "nginx"):
     assert "default" in custom["services"][name]["networks"]
 assert proxy["entrypoint"] == ["/usr/local/bin/tunnex-ai-egress"]
 assert proxy["healthcheck"]["disable"] and proxy["read_only"]
-assert set(proxy["environment"]) == {"TUNNEX_AI_CUSTOM_ENDPOINTS_FILE", "TUNNEX_AI_CUSTOM_PROXY_LISTEN", "TUNNEX_AI_CUSTOM_PROXY_USERNAME", "TUNNEX_AI_CUSTOM_PROXY_PASSWORD"}
+# AI-EGRESS-1 D5: the proxy also reads the two gateway limits it follows. They are not secrets.
+assert set(proxy["environment"]) == {"TUNNEX_AI_CUSTOM_ENDPOINTS_FILE", "TUNNEX_AI_CUSTOM_PROXY_LISTEN", "TUNNEX_AI_CUSTOM_PROXY_USERNAME", "TUNNEX_AI_CUSTOM_PROXY_PASSWORD", "TUNNEX_AI_IDLE_TIMEOUT", "TUNNEX_AI_MAX_CONCURRENT"}
 assert len(proxy["volumes"]) == 1 and proxy["volumes"][0]["read_only"]
 assert proxy["volumes"][0]["target"] == "/etc/tunnex/ai-custom-policy.json"
 assert proxy["build"]["dockerfile"] == custom["services"]["api"]["build"]["dockerfile"]
