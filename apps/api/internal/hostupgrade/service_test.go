@@ -130,3 +130,50 @@ func TestReadRequestRejectsInvalidSignedFields(t *testing.T) {
 		}
 	}
 }
+
+// UPG-UX-2 D5: the runner's refusal of a request it could not read is a readable result. The body
+// below is what deploy/upgrade-runner.sh write_failure writes.
+func TestUPGUX2RunnerRefusalStatusIsReadable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status")
+	status := func(id, source, state, reason string) string {
+		return "request_id=" + id + "\nstate=" + state + "\ntarget_source_sha=" + source + "\ntarget_version=\nbackup_dump=\nbackup_manifest=\nreason_code=" + reason + "\nupdated_at=2026-11-30T00:00:00Z\n"
+	}
+	known, sha := uuid.NewString(), strings.Repeat("a", 40)
+	for _, tc := range []struct{ id, source string }{{"unknown", ""}, {"unknown", sha}, {known, ""}} {
+		if err := os.WriteFile(path, []byte(status(tc.id, tc.source, "failed", "invalid_request")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readStatus(path)
+		if err != nil || got.State != "failed" || got.ReasonCode != "invalid_request" || got.TargetSource != tc.source {
+			t.Fatalf("%v: %+v, %v", tc, got, err)
+		}
+		if (tc.id == "unknown") != (got.RequestID == uuid.Nil) {
+			t.Fatalf("%v: request id %s", tc, got.RequestID)
+		}
+	}
+	// Only that refusal may leave the fields out.
+	for _, body := range []string{
+		status("unknown", "", "failed", "upgrade_failed"),
+		status("unknown", sha, "healthy", "invalid_request"),
+		status(known, "", "failed", "preflight_failed"),
+		status("nobody", "", "failed", "invalid_request"),
+		status("unknown", "abc", "failed", "invalid_request"),
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readStatus(path); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted %q: %v", body, err)
+		}
+	}
+	// Through the service: no pending request, the refusal is what the console is told.
+	if err := os.WriteFile(path, []byte(status("unknown", "", "failed", "invalid_request")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(filepath.Join(dir, "request"), path, nil)
+	got, err := svc.Status()
+	if err != nil || got.State != "failed" || got.ReasonCode != "invalid_request" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}

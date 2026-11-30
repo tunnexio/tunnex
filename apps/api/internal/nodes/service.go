@@ -3192,7 +3192,7 @@ func (s *Service) PolicyHealthForNodes(ctx context.Context, orgID uuid.UUID, nod
 		case certExpired:
 			// FIRST, both editions. Every case below reads the agent's LAST REPORT, which is stale by
 			// construction once the certificate lapsed — so any other kind would describe a past state and
-			// prescribe a remedy that cannot work. Only re-enrolment recovers this.
+			// prescribe a remedy that cannot work. A running agent recovers by re-key (UPG-UX-2 D1).
 			kind = KindCertExpiredCannotReconnect
 		case !enterprise && caps.PolicyRefusedVersion > 0:
 			// S8.1 D1: the version gate is on the AGENT — edition-independent. An open-build

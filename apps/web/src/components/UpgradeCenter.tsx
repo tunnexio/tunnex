@@ -1,7 +1,7 @@
 import "../resource-summary.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiErrorCode, apiErrorMessage, type HostUpgradeReadiness, type HostUpgradeStatus, type Meta, type UpgradeCheckResult } from "../lib/api";
-import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, otherAgentSummary, upgradeCheckSentence, upgradeFindingSentence, upgradeStageProgress, upgradeStopMessage } from "../lib/upgradeview";
+import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, notConnectedSummary, otherAgentSummary, upgradeCheckSentence, upgradeFindingSentence, upgradeStageProgress, upgradeStopMessage } from "../lib/upgradeview";
 import { InlineTerminalMfa } from "./InlineTerminalMfa";
 import { useAuth } from "../lib/auth";
 
@@ -133,6 +133,7 @@ export function UpgradeCenter() {
   const blockers = (readiness?.findings ?? []).filter((finding) => finding.blocking);
   const blocked = Boolean(readiness?.blocked && blockers.length > 0);
   const otherAgents = otherAgentSummary(readiness?.findings ?? [], readiness?.control_plane_version);
+  const notConnected = notConnectedSummary(readiness?.findings ?? []);
   const dismissKey = host ? dismissedUpgradeKey(host) : "";
   const finishedDismissed = finished && (dismissed === dismissKey || readDismissed(dismissKey));
 
@@ -296,6 +297,7 @@ export function UpgradeCenter() {
           </div>
         </div>
       )}
+      {notConnected && !active && <p className="mt-2 text-sm text-ink-secondary" data-testid="upgrade-not-connected">{notConnected} <a className="underline" href="/gateways">Open Gateways</a></p>}
       {otherAgents && !active && <p className="mt-2 text-sm text-ink-secondary" data-testid="upgrade-other-agents">{otherAgents} <a className="underline" href="/gateways">Open Gateways</a></p>}
       {error && <p className="mt-2 text-sm text-red-200" role="alert">{error}</p>}
       {upgrade?.release_notes_url && (

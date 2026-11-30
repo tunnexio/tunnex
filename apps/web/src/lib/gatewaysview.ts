@@ -238,8 +238,8 @@ const KIND_NOTES: Record<string, string> = {
   "agent too old":
     "The agent refused the compiled policy because its version exceeds what the agent can apply, and went deny-all. The remedy is operator-side: upgrade the agent.",
   "enforcing a disabled policy": "Enforcing a policy it cannot swap out.",
-  "certificate expired, re-enroll this gateway":
-    "The client certificate lapsed, so the mTLS channel itself is blocked. Only re-enrolment recovers this.",
+  "certificate expired, gateway not reconnecting":
+    "A running gateway renews an expired certificate by itself within minutes. This one has not: start its agent or check that it can reach the control plane. Enroll it again only if it was enrolled before gateway keys were recorded, or revoke it if it is gone.",
   "agent down, still forwarding (restart agent)":
     "The wire is warm and the brain is dead: wg0 keeps forwarding while the agent is silent, so a since-revoked device is still enforced from a frozen artifact.",
   "expiry-flush degraded":

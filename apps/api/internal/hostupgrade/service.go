@@ -282,12 +282,20 @@ func readStatus(path string) (Status, error) {
 			return Status{}, ErrInvalid
 		}
 	}
+	// UPG-UX-2 D5: the runner answers a request it could not read with state=failed and
+	// reason_code=invalid_request, and in that one case it may not know the request identifier
+	// (it writes "unknown") or the source (it writes nothing). That refusal is a readable result,
+	// not a broken file. Nothing else may leave either field out.
+	refused := values["state"] == "failed" && values["reason_code"] == "invalid_request"
 	id, err := uuid.Parse(values["request_id"])
 	if err != nil {
-		return Status{}, ErrInvalid
+		if !refused || values["request_id"] != "unknown" {
+			return Status{}, ErrInvalid
+		}
+		id = uuid.Nil
 	}
 	updated, err := time.Parse(time.RFC3339, values["updated_at"])
-	if err != nil || len(values["target_source_sha"]) != 40 {
+	if err != nil || (len(values["target_source_sha"]) != 40 && !(refused && values["target_source_sha"] == "")) {
 		return Status{}, ErrInvalid
 	}
 	validState := map[string]bool{"requested": true, "verifying": true, "backing_up": true, "preflight": true,

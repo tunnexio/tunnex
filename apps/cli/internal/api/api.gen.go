@@ -1456,11 +1456,12 @@ const (
 
 // Defines values for HostUpgradeGatewayFindingKind.
 const (
-	AgentTooOld        HostUpgradeGatewayFindingKind = "agent_too_old"
-	CertificateExpired HostUpgradeGatewayFindingKind = "certificate_expired"
-	NeverReported      HostUpgradeGatewayFindingKind = "never_reported"
-	NotReporting       HostUpgradeGatewayFindingKind = "not_reporting"
-	OtherAgentVersion  HostUpgradeGatewayFindingKind = "other_agent_version"
+	AgentTooOld                 HostUpgradeGatewayFindingKind = "agent_too_old"
+	CertificateExpired          HostUpgradeGatewayFindingKind = "certificate_expired"
+	CertificateExpiredRenewable HostUpgradeGatewayFindingKind = "certificate_expired_renewable"
+	NeverReported               HostUpgradeGatewayFindingKind = "never_reported"
+	NotReporting                HostUpgradeGatewayFindingKind = "not_reporting"
+	OtherAgentVersion           HostUpgradeGatewayFindingKind = "other_agent_version"
 )
 
 // Defines values for HostUpgradeStatusState.
@@ -6963,19 +6964,21 @@ type HealthResponseStatus string
 
 // HostUpgradeGatewayFinding defines model for HostUpgradeGatewayFinding.
 type HostUpgradeGatewayFinding struct {
-	AgentVersion         *string                       `json:"agent_version,omitempty"`
-	Blocking             bool                          `json:"blocking"`
-	CertificateExpiredAt *time.Time                    `json:"certificate_expired_at,omitempty"`
-	GatewayId            openapi_types.UUID            `json:"gateway_id"`
-	GatewayName          string                        `json:"gateway_name"`
-	Kind                 HostUpgradeGatewayFindingKind `json:"kind"`
-	LastReportedAt       *time.Time                    `json:"last_reported_at,omitempty"`
-	OrgId                openapi_types.UUID            `json:"org_id"`
-	OrgName              string                        `json:"org_name"`
-	PolicyVersion        *int                          `json:"policy_version,omitempty"`
+	AgentVersion         *string            `json:"agent_version,omitempty"`
+	Blocking             bool               `json:"blocking"`
+	CertificateExpiredAt *time.Time         `json:"certificate_expired_at,omitempty"`
+	GatewayId            openapi_types.UUID `json:"gateway_id"`
+	GatewayName          string             `json:"gateway_name"`
+
+	// Kind certificate_expired is a gateway that cannot renew its certificate (no key on record) and must be enrolled again; it blocks. certificate_expired_renewable is a gateway that renews by itself once its agent runs and reaches the control plane; it does not block.
+	Kind           HostUpgradeGatewayFindingKind `json:"kind"`
+	LastReportedAt *time.Time                    `json:"last_reported_at,omitempty"`
+	OrgId          openapi_types.UUID            `json:"org_id"`
+	OrgName        string                        `json:"org_name"`
+	PolicyVersion  *int                          `json:"policy_version,omitempty"`
 }
 
-// HostUpgradeGatewayFindingKind defines model for HostUpgradeGatewayFinding.Kind.
+// HostUpgradeGatewayFindingKind certificate_expired is a gateway that cannot renew its certificate (no key on record) and must be enrolled again; it blocks. certificate_expired_renewable is a gateway that renews by itself once its agent runs and reaches the control plane; it does not block.
 type HostUpgradeGatewayFindingKind string
 
 // HostUpgradeReadiness defines model for HostUpgradeReadiness.

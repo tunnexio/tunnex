@@ -33,7 +33,7 @@ func (s apiServer) GetHostUpgradeReadiness(ctx context.Context, _ api.GetHostUpg
 	orgNames := make(map[[16]byte]string, len(rows))
 	gateways := make([]upgradecheck.Gateway, 0, len(rows))
 	for _, row := range rows {
-		g := upgradecheck.Gateway{ID: row.ID, OrgID: row.OrgID, Name: row.Name, MaxPolicyVersion: int(row.MaxPolicyVersion), AgentVersion: row.AgentVersion}
+		g := upgradecheck.Gateway{ID: row.ID, OrgID: row.OrgID, Name: row.Name, MaxPolicyVersion: int(row.MaxPolicyVersion), AgentVersion: row.AgentVersion, HasRecordedKey: row.HasRecordedKey}
 		if row.PolicyReportedAt.Valid {
 			at := row.PolicyReportedAt.Time
 			g.ReportedAt = &at
@@ -71,7 +71,7 @@ func (s apiServer) GetHostUpgradeReadiness(ctx context.Context, _ api.GetHostUpg
 				at := g.ReportedAt.UTC()
 				f.LastReportedAt = &at
 			}
-			if g.CertNotAfter != nil && kind == api.CertificateExpired {
+			if g.CertNotAfter != nil && (kind == api.CertificateExpired || kind == api.CertificateExpiredRenewable) {
 				at := g.CertNotAfter.UTC()
 				f.CertificateExpiredAt = &at
 			}
@@ -90,6 +90,8 @@ func (s apiServer) GetHostUpgradeReadiness(ctx context.Context, _ api.GetHostUpg
 	add(api.CertificateExpired, true, fleet.CertExpired)
 	add(api.AgentTooOld, true, fleet.TooOld)
 	add(api.NeverReported, true, fleet.NeverReported)
+	// UPG-UX-2 D2: a gateway that renews its expired certificate by itself is named and does not block.
+	add(api.CertificateExpiredRenewable, false, fleet.CertExpiredRenewable)
 	add(api.OtherAgentVersion, false, fleet.OtherAgent)
 	add(api.NotReporting, false, notAlreadyBlocking(fleet))
 	if more > 0 {
@@ -102,7 +104,7 @@ func (s apiServer) GetHostUpgradeReadiness(ctx context.Context, _ api.GetHostUpg
 // "has not reported" adds nothing to "its certificate expired" or "has never reported".
 func notAlreadyBlocking(fleet upgradecheck.Fleet) []upgradecheck.Gateway {
 	listed := map[[16]byte]bool{}
-	for _, list := range [][]upgradecheck.Gateway{fleet.CertExpired, fleet.NeverReported} {
+	for _, list := range [][]upgradecheck.Gateway{fleet.CertExpired, fleet.CertExpiredRenewable, fleet.NeverReported} {
 		for _, g := range list {
 			listed[g.ID] = true
 		}

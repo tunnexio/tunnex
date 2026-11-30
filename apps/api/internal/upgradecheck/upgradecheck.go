@@ -22,17 +22,25 @@ type Gateway struct {
 	ReportedAt       *time.Time
 	CertNotAfter     *time.Time
 	AgentVersion     string
+	// HasRecordedKey reports that the control plane holds the gateway's public key, which is what
+	// lets its agent renew an expired certificate by itself (UPG-UX-2 D1).
+	HasRecordedKey bool
 }
 
 // Fleet is the sorted result. One gateway can be in more than one list.
 type Fleet struct {
 	Total         int
 	OldestAllowed int
-	CertExpired   []Gateway
-	TooOld        []Gateway
-	NeverReported []Gateway
-	Stale         []Gateway
-	OtherAgent    []Gateway
+	// CertExpired holds gateways whose certificate expired and that cannot renew it: enrolling
+	// again is the only way back.
+	CertExpired []Gateway
+	// CertExpiredRenewable holds gateways whose certificate expired and that renew it by
+	// themselves once their agent runs and reaches the control plane. They do not block.
+	CertExpiredRenewable []Gateway
+	TooOld               []Gateway
+	NeverReported        []Gateway
+	Stale                []Gateway
+	OtherAgent           []Gateway
 }
 
 // Blocked reports whether the host preflight would refuse this fleet.
@@ -52,7 +60,11 @@ func Classify(gateways []Gateway, now time.Time, protocol, window int, current s
 	f := Fleet{Total: len(gateways), OldestAllowed: protocol - window + 1}
 	for _, g := range gateways {
 		if g.CertNotAfter != nil && g.CertNotAfter.Before(now) {
-			f.CertExpired = append(f.CertExpired, g)
+			if g.HasRecordedKey {
+				f.CertExpiredRenewable = append(f.CertExpiredRenewable, g)
+			} else {
+				f.CertExpired = append(f.CertExpired, g)
+			}
 		}
 		switch {
 		case g.MaxPolicyVersion == 0:

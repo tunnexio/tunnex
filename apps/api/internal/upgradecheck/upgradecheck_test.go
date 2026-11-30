@@ -59,3 +59,29 @@ func TestClassifyDoesNotBlockOnWhatIsOnlyWorthSaying(t *testing.T) {
 		t.Fatal("compared agent versions against a build that is not a release")
 	}
 }
+
+// UPG-UX-2 D1, D2: an expired certificate stops an upgrade only when the gateway cannot renew it.
+func TestUPGUX2ExpiredCertificateBlocksOnlyWithoutARecordedKey(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+	away := Gateway{Name: "switched-off", MaxPolicyVersion: 16, ReportedAt: at(-72 * time.Hour), CertNotAfter: at(-24 * time.Hour), AgentVersion: "v0.1.55", HasRecordedKey: true}
+	keyless := Gateway{Name: "enrolled-long-ago", MaxPolicyVersion: 16, ReportedAt: at(-72 * time.Hour), CertNotAfter: at(-24 * time.Hour), AgentVersion: "v0.1.55"}
+	valid := Gateway{Name: "fine", MaxPolicyVersion: 16, ReportedAt: at(-time.Minute), CertNotAfter: at(time.Hour), AgentVersion: "v0.1.55", HasRecordedKey: true}
+
+	fleet := Classify([]Gateway{away, valid}, now, 16, 2, "v0.1.55")
+	if fleet.Blocked() || names(fleet.CertExpiredRenewable) != "switched-off " || len(fleet.CertExpired) != 0 {
+		t.Fatalf("a gateway that renews by itself blocked the upgrade: %+v", fleet)
+	}
+	if names(fleet.Stale) != "switched-off " {
+		t.Fatalf("stale = %q", names(fleet.Stale))
+	}
+	fleet = Classify([]Gateway{away, keyless, valid}, now, 16, 2, "v0.1.55")
+	if !fleet.Blocked() || names(fleet.CertExpired) != "enrolled-long-ago " || names(fleet.CertExpiredRenewable) != "switched-off " {
+		t.Fatalf("a gateway that cannot renew did not block: %+v", fleet)
+	}
+	// An unrecorded expiry is unknown, never expired, with or without a key.
+	unknown := Classify([]Gateway{{Name: "u", MaxPolicyVersion: 16, ReportedAt: at(-time.Minute)}}, now, 16, 2, "v0.1.55")
+	if len(unknown.CertExpired)+len(unknown.CertExpiredRenewable) != 0 {
+		t.Fatal("an unrecorded expiry was read as expired")
+	}
+}

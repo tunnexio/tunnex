@@ -562,7 +562,8 @@ RETURNING *;
 -- listed here too; the organization name is only a label.
 SELECT n.id, n.org_id, n.name, COALESCE(o.name, '')::text AS org_name,
        COALESCE((n.capabilities->>'max_policy_version')::int, 0)::int AS max_policy_version,
-       n.policy_reported_at, n.cert_not_after, COALESCE(n.agent_version, '')::text AS agent_version
+       n.policy_reported_at, n.cert_not_after, COALESCE(n.agent_version, '')::text AS agent_version,
+       (n.cert_public_key IS NOT NULL)::boolean AS has_recorded_key
 FROM nodes n
 LEFT JOIN organizations o ON o.id = n.org_id
 WHERE n.revoked_at IS NULL
