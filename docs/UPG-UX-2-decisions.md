@@ -101,3 +101,25 @@ Go: `internal/upgradecheck` (the two cases, what blocks), `cmd/preflight`
 (text), `internal/http` with a real database (readiness kinds),
 `internal/hostupgrade` (the refusal status). Web: the sentences, the card with
 a renewable gateway not blocking, the health label.
+
+Local results on 2026-11-30: `cmd/preflight`, `internal/hostupgrade`,
+`internal/upgradecheck`, `internal/nodes`, `db` and the full `internal/http`
+package against a migrated database; web full suite (286 files).
+
+### Walk on the test deployment
+
+2026-11-30, this branch built on the test deployment; the host preflight
+binary of that build run in the API container against the test database.
+
+| Decision | Check | Result |
+|---|---|---|
+| D2 | One added gateway row, certificate expired two days ago, key on record | the gateway check passes; the gateway is named as not connected and as renewing by itself |
+| D2 | A second added row, certificate expired, no key on record | the gateway check fails on that gateway only ("no key on record ... RE-ENROLL"); the first is still listed as not connected |
+
+Run by hand the binary also fails its backup confirmation check, which the
+upgrade itself supplies; that is unrelated to this change. Both added rows are
+removed.
+
+Not walked: the console card and the health label on a live deployment, and
+the runner's refusal status from a real runner (the test deployment has no
+host upgrade runner). Covered by tests.
