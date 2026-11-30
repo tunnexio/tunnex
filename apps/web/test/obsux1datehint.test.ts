@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { stripCssComments, stripJsComments } from "./support/source";
 
 // OBS-UX-1 D4: the line under the date range is a hint. Only an error is written in the error colour.
 describe("OBS-UX-1 D4: the date range hint is not an error", () => {
-  const css = readFileSync(join(__dirname, "../src/access-events-workspace.css"), "utf8");
-  const page = readFileSync(join(__dirname, "../src/pages/AccessEvents.tsx"), "utf8");
+  const css = stripCssComments(readFileSync(join(__dirname, "../src/access-events-workspace.css"), "utf8"));
+  const page = stripJsComments(readFileSync(join(__dirname, "../src/pages/AccessEvents.tsx"), "utf8"));
   const rules = css.split("}").map((rule) => rule.trim()).filter((rule) => rule.startsWith(".event-filter-options form > p"));
 
   it("colours only the alert", () => {
