@@ -42,4 +42,8 @@ type LoginResult struct {
 	Next          string
 	// PortalURL is trusted server-side flow state, captured before the IdP redirect.
 	PortalURL string
+	// SSO-SEC-1 D5: a link flow binds an identity to the signed-in actor and issues no session.
+	Link     bool
+	OrgID    uuid.UUID
+	Provider string
 }

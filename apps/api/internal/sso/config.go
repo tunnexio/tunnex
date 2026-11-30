@@ -3,6 +3,9 @@ package sso
 import (
 	"context"
 	"errors"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +25,44 @@ type Config struct {
 	ClientSecret string // decrypted; never persisted in the clear
 	TenantID     string // microsoft only (pinned Entra tenant); empty otherwise
 	Enabled      bool
+	// AllowedDomains is SSO-SEC-1 D7, Google only. Not empty: every sign-in must have a verified email
+	// in one of them. Empty: only people who are already members sign in.
+	AllowedDomains []string
+}
+
+// NormalizeAllowedDomains validates a domain list for a provider configuration (SSO-SEC-1 D7).
+func NormalizeAllowedDomains(provider string, domains []string) ([]string, error) {
+	out := []string{}
+	for _, raw := range domains {
+		d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		if d == "" {
+			continue
+		}
+		if len(d) > 253 || !allowedDomainShape.MatchString(d) {
+			return nil, apierr.BadRequest("invalid_allowed_domains", "an allowed domain must be a plain domain name such as example.com")
+		}
+		if !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	if len(out) > 50 {
+		return nil, apierr.BadRequest("invalid_allowed_domains", "at most 50 allowed domains")
+	}
+	if len(out) > 0 && provider != "google" {
+		return nil, apierr.BadRequest("invalid_allowed_domains", "allowed domains apply to Google sign-in only; Microsoft sign-in is limited to the tenant")
+	}
+	return out, nil
+}
+
+var allowedDomainShape = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// domainAllowed reports whether the email's domain is exactly one of the allowed domains.
+func domainAllowed(domains []string, email string) bool {
+	at := strings.LastIndex(email, "@")
+	if at < 0 {
+		return false
+	}
+	return slices.Contains(domains, strings.ToLower(email[at+1:]))
 }
 
 // ConfigService reads/writes per-org SSO config, sealing the client secret at
@@ -64,7 +105,11 @@ func (c *ConfigService) withTx(ctx context.Context, fn func(*sqlc.Queries) error
 // high-privilege config change is never invisible to the audit log). The audit
 // metadata carries only NON-SECRET fields (provider, client_id, enabled, and the
 // keyed 12-hex fingerprint) — never the secret or the sealed bytes.
-func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool) error {
+func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool, allowedDomains []string) error {
+	domains, err := NormalizeAllowedDomains(provider, allowedDomains)
+	if err != nil {
+		return err
+	}
 	sealed, err := c.sealer.Seal([]byte(clientSecret))
 	if err != nil {
 		return err
@@ -85,11 +130,12 @@ func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provide
 			SecretFingerprint: fingerprint,
 			TenantID:          tid,
 			Enabled:           enabled,
+			AllowedDomains:    domains,
 		}); e != nil {
 			return e
 		}
 		return audit(ctx, q, orgID, &actor, "sso.config_updated", "sso_config", provider,
-			map[string]any{"provider": provider, "client_id": clientID, "enabled": enabled, "secret_fingerprint": fingerprint})
+			map[string]any{"provider": provider, "client_id": clientID, "enabled": enabled, "secret_fingerprint": fingerprint, "allowed_domains": domains})
 	})
 }
 
@@ -102,6 +148,7 @@ type ConfigView struct {
 	TenantID          string
 	SecretFingerprint string
 	Enabled           bool
+	AllowedDomains    []string
 	UpdatedAt         time.Time
 }
 
@@ -125,6 +172,7 @@ func (c *ConfigService) View(ctx context.Context, orgID uuid.UUID, provider stri
 		TenantID:          tenantID,
 		SecretFingerprint: row.SecretFingerprint,
 		Enabled:           row.Enabled,
+		AllowedDomains:    row.AllowedDomains,
 		UpdatedAt:         row.UpdatedAt,
 	}, nil
 }
@@ -147,11 +195,12 @@ func (c *ConfigService) Get(ctx context.Context, orgID uuid.UUID, provider strin
 		tenantID = *row.TenantID
 	}
 	return Config{
-		OrgID:        row.OrgID,
-		Provider:     row.Provider,
-		ClientID:     row.ClientID,
-		ClientSecret: string(secret),
-		TenantID:     tenantID,
-		Enabled:      row.Enabled,
+		OrgID:          row.OrgID,
+		Provider:       row.Provider,
+		ClientID:       row.ClientID,
+		ClientSecret:   string(secret),
+		TenantID:       tenantID,
+		Enabled:        row.Enabled,
+		AllowedDomains: row.AllowedDomains,
 	}, nil
 }

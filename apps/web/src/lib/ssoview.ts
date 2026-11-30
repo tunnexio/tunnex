@@ -47,3 +47,28 @@ export function secretPlaceholder(configured: boolean): string {
 export function toggleReflectsServer(configured: boolean): boolean {
   return configured;
 }
+
+/**
+ * SSO-SEC-1 D7: the Google domain list as typed. Commas, spaces or new lines separate; a leading "@"
+ * and capitals are dropped; a domain is listed once. The server validates the shape.
+ */
+export function parseAllowedDomains(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/[\s,;]+/)) {
+    const domain = raw.trim().replace(/^@/, "").toLowerCase();
+    if (domain && !out.includes(domain)) out.push(domain);
+  }
+  return out;
+}
+
+/** What the list means, said where the administrator types it. An empty list is NOT "anyone". */
+export function allowedDomainsNote(domains: string[]): string {
+  if (domains.length === 0)
+    return "No domain listed: only people who are already members can sign in with Google. Nobody new is added.";
+  return `People with a Google address at ${domains.join(", ")} can sign in, and are added to the organization the first time. Everyone else is refused.`;
+}
+
+/** The provider name a person reads. */
+export function ssoProviderName(provider: string): string {
+  return provider === "microsoft" ? "Microsoft" : provider === "google" ? "Google" : provider;
+}

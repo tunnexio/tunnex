@@ -38,23 +38,28 @@ func NewSSOPort(pool *pgxpool.Pool, sealer *crypto.Sealer, rdb *redis.Client, ba
 // StartLogin resolves the org whose IdP credentials build the redirect. An EMPTY slug is the
 // normal browser case, not an error: the login page asks for an email and a provider and nothing
 // else, so the tenant has to be derived rather than typed.
-func (a *ssoAdapter) StartLogin(ctx context.Context, orgSlug, provider string) (string, error) {
-	return a.StartLoginWithReturn(ctx, orgSlug, provider, "")
-}
-func (a *ssoAdapter) StartLoginWithReturn(ctx context.Context, orgSlug, provider, next string) (string, error) {
+func (a *ssoAdapter) StartLogin(ctx context.Context, orgSlug, provider, next, browserBinding string) (string, error) {
 	q := sqlc.New(a.pool)
 	if orgSlug == "" {
 		orgID, err := soleSSOOrg(ctx, q, provider)
 		if err != nil {
 			return "", err
 		}
-		return a.svc.StartLoginWithReturn(ctx, orgID, provider, next)
+		return a.svc.StartLogin(ctx, orgID, provider, next, browserBinding)
 	}
 	org, err := q.GetOrganizationBySlug(ctx, orgSlug)
 	if err != nil {
 		return "", apierr.NotFound("org_not_found", "organization not found")
 	}
-	return a.svc.StartLoginWithReturn(ctx, org.ID, provider, next)
+	return a.svc.StartLogin(ctx, org.ID, provider, next, browserBinding)
+}
+
+func (a *ssoAdapter) StartLink(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (string, error) {
+	return a.svc.StartLink(ctx, orgID, provider, actor, browserBinding)
+}
+
+func (a *ssoAdapter) ProviderLinks(ctx context.Context, orgID, userID uuid.UUID) ([]sso.ProviderLink, error) {
+	return a.svc.ProviderLinks(ctx, orgID, userID)
 }
 
 // enabledSSOOrgLister is the single query soleSSOOrg needs; *sqlc.Queries satisfies it.
@@ -94,12 +99,12 @@ func soleSSOOrg(ctx context.Context, q enabledSSOOrgLister, provider string) (uu
 	}
 }
 
-func (a *ssoAdapter) HandleCallback(ctx context.Context, provider, code, state string) (uuid.UUID, error) {
-	return a.svc.HandleCallback(ctx, provider, code, state)
+func (a *ssoAdapter) HandleCallback(ctx context.Context, provider, code, state, browserBinding string, actor uuid.UUID) (sso.LoginResult, error) {
+	return a.svc.HandleCallback(ctx, provider, code, state, browserBinding, actor)
 }
 
-func (a *ssoAdapter) SetConfig(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool) error {
-	return a.svc.Configs().Set(ctx, actor, orgID, provider, clientID, clientSecret, tenantID, enabled)
+func (a *ssoAdapter) SetConfig(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool, allowedDomains []string) error {
+	return a.svc.Configs().Set(ctx, actor, orgID, provider, clientID, clientSecret, tenantID, enabled, allowedDomains)
 }
 
 func (a *ssoAdapter) ViewConfig(ctx context.Context, orgID uuid.UUID, provider string) (SSOConfigView, error) {
@@ -113,10 +118,7 @@ func (a *ssoAdapter) ViewConfig(ctx context.Context, orgID uuid.UUID, provider s
 		TenantID:          v.TenantID,
 		SecretFingerprint: v.SecretFingerprint,
 		Enabled:           v.Enabled,
+		AllowedDomains:    v.AllowedDomains,
 		UpdatedAt:         v.UpdatedAt,
 	}, nil
-}
-
-func (a *ssoAdapter) HandleCallbackWithAuthority(ctx context.Context, provider, code, state string) (sso.LoginResult, error) {
-	return a.svc.HandleCallbackWithAuthority(ctx, provider, code, state)
 }

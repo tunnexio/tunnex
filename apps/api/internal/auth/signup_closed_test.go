@@ -14,7 +14,8 @@ import (
 //	· /api/v1/auth/invitations/accept is `security: []` and calls CreateUser ITSELF — being invited IS the
 //	  admission and the account is only the credential. An invited user's first sign-in is: click the link,
 //	  set a password, land inside. They never see a signup form and never needed one.
-//	· SSO domain capture creates the user on the CALLBACK (LinkCreate) and never touches this package.
+//	· SSO domain capture creates the user on the CALLBACK (resolveUser calls CreateUser itself; before
+//	  SSO-SEC-1 that branch was named LinkCreate) and never touches this package.
 //
 // ⚠ SO CLOSING SIGNUP DOES NOT KILL DOMAIN CAPTURE — the question that had to be answered before shipping.
 // A captured user arrives through their IdP; the account is minted by the callback, and capture then joins
@@ -22,7 +23,7 @@ import (
 func TestAdmissionPathsDoNotDependOnSignup(t *testing.T) {
 	for _, tc := range []struct{ file, mustCall string }{
 		{"../invites/invites.go", "CreateUser"},
-		{"../sso/service.go", "LinkCreate"},
+		{"../sso/service.go", "q.CreateUser("},
 	} {
 		b := mustRead(t, tc.file)
 		if !strings.Contains(b, tc.mustCall) {

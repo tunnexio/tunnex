@@ -9982,9 +9982,11 @@ type SiteSubnetStatus string
 
 // SsoConfigRequest defines model for SsoConfigRequest.
 type SsoConfigRequest struct {
-	ClientId     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	Enabled      bool   `json:"enabled"`
+	// AllowedDomains Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one of these domains. Empty or omitted: only people who are already members sign in, nobody new is added. Refused for Microsoft, whose boundary is the pinned tenant.
+	AllowedDomains *[]string `json:"allowed_domains,omitempty"`
+	ClientId       string    `json:"client_id"`
+	ClientSecret   string    `json:"client_secret"`
+	Enabled        bool      `json:"enabled"`
 
 	// TenantId Required for Microsoft (the org's Entra tenant ID); unused by Google.
 	TenantId *string `json:"tenant_id,omitempty"`
@@ -9992,6 +9994,7 @@ type SsoConfigRequest struct {
 
 // SsoConfigView defines model for SsoConfigView.
 type SsoConfigView struct {
+	AllowedDomains    *[]string             `json:"allowed_domains,omitempty"`
 	ClientId          string                `json:"client_id"`
 	Enabled           bool                  `json:"enabled"`
 	Provider          SsoConfigViewProvider `json:"provider"`
@@ -10052,6 +10055,19 @@ type SsoConnectionRequestProvider string
 type SsoConnectionTestRequest struct {
 	// LinkAccount Explicitly link the tested identity to the initiating account after verification.
 	LinkAccount bool `json:"link_account"`
+}
+
+// SsoProviderLink defines model for SsoProviderLink.
+type SsoProviderLink struct {
+	Linked bool `json:"linked"`
+
+	// Provider google or microsoft.
+	Provider string `json:"provider"`
+}
+
+// SsoProviderLinkList defines model for SsoProviderLinkList.
+type SsoProviderLinkList struct {
+	Items []SsoProviderLink `json:"items"`
 }
 
 // SsoRedirect defines model for SsoRedirect.
@@ -10589,8 +10605,10 @@ type StartSsoConnectionParams struct {
 
 // SsoCallbackParams defines parameters for SsoCallback.
 type SsoCallbackParams struct {
-	Code  string `form:"code" json:"code"`
-	State string `form:"state" json:"state"`
+	// Code Absent when the person cancelled at the provider; the callback then returns to the login page.
+	Code  *string `form:"code,omitempty" json:"code,omitempty"`
+	State string  `form:"state" json:"state"`
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
 }
 
 // SsoCallbackParamsProvider defines parameters for SsoCallback.
@@ -14080,6 +14098,9 @@ type ClientInterface interface {
 
 	TestSsoConnection(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, body TestSsoConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListSsoProviderLinks request
+	ListSsoProviderLinks(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetSsoConfig request
 	GetSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -14087,6 +14108,9 @@ type ClientInterface interface {
 	SetSsoConfigWithBody(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	SetSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, body SetSsoConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// LinkSsoProvider request
+	LinkSsoProvider(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListVaultEntries request
 	ListVaultEntries(ctx context.Context, orgId openapi_types.UUID, params *ListVaultEntriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -23114,6 +23138,18 @@ func (c *Client) TestSsoConnection(ctx context.Context, orgId openapi_types.UUID
 	return c.Client.Do(req)
 }
 
+func (c *Client) ListSsoProviderLinks(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSsoProviderLinksRequest(c.Server, orgId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) GetSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetSsoConfigRequest(c.Server, orgId, provider)
 	if err != nil {
@@ -23140,6 +23176,18 @@ func (c *Client) SetSsoConfigWithBody(ctx context.Context, orgId openapi_types.U
 
 func (c *Client) SetSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, body SetSsoConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSetSsoConfigRequest(c.Server, orgId, provider, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) LinkSsoProvider(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewLinkSsoProviderRequest(c.Server, orgId, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -26396,16 +26444,20 @@ func NewSsoCallbackRequest(server string, provider SsoCallbackParamsProvider, pa
 	if params != nil {
 		queryValues := queryURL.Query()
 
-		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "code", runtime.ParamLocationQuery, params.Code); err != nil {
-			return nil, err
-		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-			return nil, err
-		} else {
-			for k, v := range parsed {
-				for _, v2 := range v {
-					queryValues.Add(k, v2)
+		if params.Code != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "code", runtime.ParamLocationQuery, *params.Code); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
 				}
 			}
+
 		}
 
 		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "state", runtime.ParamLocationQuery, params.State); err != nil {
@@ -26418,6 +26470,22 @@ func NewSsoCallbackRequest(server string, provider SsoCallbackParamsProvider, pa
 					queryValues.Add(k, v2)
 				}
 			}
+		}
+
+		if params.Error != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error", runtime.ParamLocationQuery, *params.Error); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -48763,6 +48831,40 @@ func NewTestSsoConnectionRequestWithBody(server string, orgId openapi_types.UUID
 	return req, nil
 }
 
+// NewListSsoProviderLinksRequest generates requests for ListSsoProviderLinks
+func NewListSsoProviderLinksRequest(server string, orgId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso-links", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetSsoConfigRequest generates requests for GetSsoConfig
 func NewGetSsoConfigRequest(server string, orgId openapi_types.UUID, provider string) (*http.Request, error) {
 	var err error
@@ -48854,6 +48956,47 @@ func NewSetSsoConfigRequestWithBody(server string, orgId openapi_types.UUID, pro
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewLinkSsoProviderRequest generates requests for LinkSsoProvider
+func NewLinkSsoProviderRequest(server string, orgId openapi_types.UUID, provider string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "provider", runtime.ParamLocationPath, provider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso/%s/link", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -51972,6 +52115,9 @@ type ClientWithResponsesInterface interface {
 
 	TestSsoConnectionWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, body TestSsoConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*TestSsoConnectionResponse, error)
 
+	// ListSsoProviderLinksWithResponse request
+	ListSsoProviderLinksWithResponse(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListSsoProviderLinksResponse, error)
+
 	// GetSsoConfigWithResponse request
 	GetSsoConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*GetSsoConfigResponse, error)
 
@@ -51979,6 +52125,9 @@ type ClientWithResponsesInterface interface {
 	SetSsoConfigWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSsoConfigResponse, error)
 
 	SetSsoConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, body SetSsoConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSsoConfigResponse, error)
+
+	// LinkSsoProviderWithResponse request
+	LinkSsoProviderWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*LinkSsoProviderResponse, error)
 
 	// ListVaultEntriesWithResponse request
 	ListVaultEntriesWithResponse(ctx context.Context, orgId openapi_types.UUID, params *ListVaultEntriesParams, reqEditors ...RequestEditorFn) (*ListVaultEntriesResponse, error)
@@ -63687,6 +63836,29 @@ func (r TestSsoConnectionResponse) StatusCode() int {
 	return 0
 }
 
+type ListSsoProviderLinksResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *SsoProviderLinkList
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r ListSsoProviderLinksResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListSsoProviderLinksResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetSsoConfigResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -63726,6 +63898,29 @@ func (r SetSsoConfigResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r SetSsoConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type LinkSsoProviderResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *SsoRedirect
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r LinkSsoProviderResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r LinkSsoProviderResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -70717,6 +70912,15 @@ func (c *ClientWithResponses) TestSsoConnectionWithResponse(ctx context.Context,
 	return ParseTestSsoConnectionResponse(rsp)
 }
 
+// ListSsoProviderLinksWithResponse request returning *ListSsoProviderLinksResponse
+func (c *ClientWithResponses) ListSsoProviderLinksWithResponse(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListSsoProviderLinksResponse, error) {
+	rsp, err := c.ListSsoProviderLinks(ctx, orgId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListSsoProviderLinksResponse(rsp)
+}
+
 // GetSsoConfigWithResponse request returning *GetSsoConfigResponse
 func (c *ClientWithResponses) GetSsoConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*GetSsoConfigResponse, error) {
 	rsp, err := c.GetSsoConfig(ctx, orgId, provider, reqEditors...)
@@ -70741,6 +70945,15 @@ func (c *ClientWithResponses) SetSsoConfigWithResponse(ctx context.Context, orgI
 		return nil, err
 	}
 	return ParseSetSsoConfigResponse(rsp)
+}
+
+// LinkSsoProviderWithResponse request returning *LinkSsoProviderResponse
+func (c *ClientWithResponses) LinkSsoProviderWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*LinkSsoProviderResponse, error) {
+	rsp, err := c.LinkSsoProvider(ctx, orgId, provider, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseLinkSsoProviderResponse(rsp)
 }
 
 // ListVaultEntriesWithResponse request returning *ListVaultEntriesResponse
@@ -87411,6 +87624,39 @@ func ParseTestSsoConnectionResponse(rsp *http.Response) (*TestSsoConnectionRespo
 	return response, nil
 }
 
+// ParseListSsoProviderLinksResponse parses an HTTP response from a ListSsoProviderLinksWithResponse call
+func ParseListSsoProviderLinksResponse(rsp *http.Response) (*ListSsoProviderLinksResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListSsoProviderLinksResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SsoProviderLinkList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetSsoConfigResponse parses an HTTP response from a GetSsoConfigWithResponse call
 func ParseGetSsoConfigResponse(rsp *http.Response) (*GetSsoConfigResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -87458,6 +87704,39 @@ func ParseSetSsoConfigResponse(rsp *http.Response) (*SetSsoConfigResponse, error
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseLinkSsoProviderResponse parses an HTTP response from a LinkSsoProviderWithResponse call
+func ParseLinkSsoProviderResponse(rsp *http.Response) (*LinkSsoProviderResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &LinkSsoProviderResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SsoRedirect
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

@@ -85,7 +85,7 @@ type recordingSSOPort struct {
 	called  bool
 }
 
-func (r *recordingSSOPort) StartLogin(_ context.Context, orgSlug, _ string) (string, error) {
+func (r *recordingSSOPort) StartLogin(_ context.Context, orgSlug, _, _, _ string) (string, error) {
 	r.gotSlug = orgSlug
 	r.called = true
 	return "https://idp.example/authorize", nil

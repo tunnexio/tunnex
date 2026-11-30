@@ -182,7 +182,7 @@ func (s apiServer) SsoConnectionCallback(ctx context.Context, req api.SsoConnect
 		code = *req.Params.Code
 	}
 	binding := connectionFlowBinding(ctx, req.Params.TnxOidcFlow)
-	result, e := svc.CompleteConnection(ctx, code, req.Params.State, binding, actor)
+	result, e := svc.CompleteConnection(accountAuditContext(ctx), code, req.Params.State, binding, actor)
 	return s.completeSSOConnectionResponse(ctx, result, e)
 }
 
@@ -256,7 +256,7 @@ func connectionErrorCode(err error) string {
 	var e *apierr.Error
 	if errors.As(err, &e) {
 		switch e.Code {
-		case "directory_membership_required", "directory_identity_conflict", "invalid_state", "sso_test_stale", "sso_discovery_failed", "sso_verification_failed", "sso_link_required", "sso_consent_denied", "forbidden":
+		case "directory_membership_required", "directory_identity_conflict", "invalid_state", "sso_test_stale", "sso_discovery_failed", "sso_verification_failed", "sso_link_required", "sso_consent_denied", "forbidden", "account_deactivated":
 			return e.Code
 		}
 	}

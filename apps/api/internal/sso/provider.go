@@ -37,6 +37,7 @@ type RawClaims struct {
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
 	Tid               string `json:"tid"`
+	Oid               string `json:"oid"`
 }
 
 // Normalizer maps a provider's raw claims into the internal Identity. This is
@@ -133,6 +134,7 @@ func (p *oidcProvider) Exchange(ctx context.Context, code, verifier, expectedNon
 		return Identity{}, err
 	}
 	id.Provider = p.name
+	id.Issuer = idt.Issuer
 	// Never obtain MFA assurance from UserInfo, an auth-method label or token issue time.
 	id.MFAVerifiedAt = verifiedIDTokenMFATime(idt, time.Now())
 	return id, nil
@@ -140,8 +142,8 @@ func (p *oidcProvider) Exchange(ctx context.Context, code, verifier, expectedNon
 
 // googleNormalizer trusts Google's standard email + email_verified claims.
 func googleNormalizer(r RawClaims) (Identity, error) {
-	if r.Email == "" {
-		return Identity{}, errors.New("google id_token has no email")
+	if r.Email == "" || r.Sub == "" {
+		return Identity{}, errors.New("google id_token has no email or subject")
 	}
 	return Identity{Subject: r.Sub, Email: r.Email, EmailVerified: r.EmailVerified, Name: r.Name}, nil
 }

@@ -2,10 +2,11 @@ package sso
 
 import (
 	"context"
-
+	"crypto/sha256"
 	"errors"
-	"github.com/tunnexio/tunnex/apps/api/internal/publicurl"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
+	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
+	"github.com/tunnexio/tunnex/apps/api/internal/publicurl"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 )
 
@@ -23,6 +26,18 @@ type ProviderFactory func(ctx context.Context, cfg Config, redirectURL string) (
 
 // DefaultProviderFactory maps a config to its provider. Adding Microsoft is one
 // case: config (TenantID) + adapter (NewMicrosoft) — no change to the shared flow.
+// NormalizerFor returns the claims normalizer of a provider, nil for an unknown one. It is what turns a
+// verified token into an Identity, so a test that stands in another issuer still runs the real rules.
+func NormalizerFor(provider string) Normalizer {
+	switch provider {
+	case "google":
+		return googleNormalizer
+	case "microsoft":
+		return microsoftNormalizer
+	}
+	return nil
+}
+
 func DefaultProviderFactory(ctx context.Context, cfg Config, redirectURL string) (Provider, error) {
 	switch cfg.Provider {
 	case "google":
@@ -83,14 +98,27 @@ func (s *Service) redirectURL(provider string, contexts ...context.Context) stri
 	return publicurl.From(ctx, s.baseURL) + "/api/v1/auth/sso/" + provider + "/callback"
 }
 
-// StartLogin builds the IdP redirect URL for org/provider and stores flow state.
-func (s *Service) StartLogin(ctx context.Context, orgID uuid.UUID, provider string) (string, error) {
-	return s.StartLoginWithReturn(ctx, orgID, provider, "")
+// StartLogin builds the IdP redirect URL for org/provider and stores flow state. SSO-SEC-1 D8: the flow
+// is tied to the browser that holds browserBinding; the callback completes only with the same value.
+func (s *Service) StartLogin(ctx context.Context, orgID uuid.UUID, provider, next, browserBinding string) (string, error) {
+	return s.start(ctx, orgID, provider, next, browserBinding, uuid.Nil)
 }
-func (s *Service) StartLoginWithReturn(ctx context.Context, orgID uuid.UUID, provider, next string) (string, error) {
+
+// StartLink starts the flow that binds the signed-in actor's own provider identity (SSO-SEC-1 D5).
+func (s *Service) StartLink(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (string, error) {
+	if actor == uuid.Nil {
+		return "", apierr.New(401, "unauthorized", "sign in to link company sign-in")
+	}
+	return s.start(ctx, orgID, provider, "", browserBinding, actor)
+}
+
+func (s *Service) start(ctx context.Context, orgID uuid.UUID, provider, next, browserBinding string, linkActor uuid.UUID) (string, error) {
 	next, e := SafeInternalReturn(next)
 	if e != nil {
 		return "", e
+	}
+	if len(browserBinding) < 32 {
+		return "", apierr.BadRequest("invalid_state", "browser binding required")
 	}
 	cfg, err := s.configs.Get(ctx, orgID, provider)
 	if err != nil {
@@ -115,35 +143,51 @@ func (s *Service) StartLoginWithReturn(ctx context.Context, orgID uuid.UUID, pro
 	if err != nil {
 		return "", err
 	}
-	if err := s.flows.Save(ctx, state, flowState{Next: next, Nonce: nonce, Verifier: verifier, OrgID: orgID, Provider: provider, PortalURL: publicurl.From(ctx, s.baseURL)}); err != nil {
+	mode := flowModeLogin
+	if linkActor != uuid.Nil {
+		mode = flowModeLink
+	}
+	if err := s.flows.Save(ctx, state, flowState{Next: next, Nonce: nonce, Verifier: verifier, OrgID: orgID, Provider: provider, PortalURL: publicurl.From(ctx, s.baseURL), BrowserHash: sha256.Sum256([]byte(browserBinding)), Mode: mode, Actor: linkActor}); err != nil {
 		return "", err
 	}
 	return prov.AuthCodeURL(state, nonce, challenge), nil
 }
 
-// HandleCallback validates state, exchanges+verifies the code, applies the
-// linking policy, provisions/links the user, ensures org membership, and returns
-// the resolved user id for the caller to mint a session.
-func (s *Service) HandleCallback(ctx context.Context, provider, code, state string) (uuid.UUID, error) {
-	out, e := s.HandleCallbackWithAuthority(ctx, provider, code, state)
-	return out.UserID, e
-}
-func (s *Service) HandleCallbackWithAuthority(ctx context.Context, provider, code, state string) (out LoginResult, err error) {
-	fs, err := s.flows.Take(ctx, state)
+// HandleCallback validates the browser-bound state, exchanges and verifies the code, and resolves the
+// account by the provider's identifier (SSO-SEC-1). actor is the signed-in browser session, if any; it
+// matters only to a link flow. On refusal the result still carries the flow's return, portal and mode so
+// the caller can land the person on the right page.
+func (s *Service) HandleCallback(ctx context.Context, provider, code, state, browserBinding string, actor uuid.UUID) (out LoginResult, err error) {
+	fs, err := s.flows.Take(ctx, state, browserBinding)
+	if errors.Is(err, ErrFlowBrowser) {
+		return out, apierr.BadRequest("invalid_state", "finish sign-in in the browser where you started it")
+	}
 	if err != nil {
 		return out, apierr.BadRequest("invalid_state", "the SSO login could not be verified; please try again")
 	}
 	out.Next, _ = SafeInternalReturn(fs.Next)
+	out.PortalURL = fs.PortalURL
+	out.OrgID = fs.OrgID
+	out.Provider = fs.Provider
+	out.Link = fs.Mode == flowModeLink
 	if fs.Provider != provider {
 		return out, apierr.BadRequest("invalid_state", "provider mismatch")
 	}
-	out.PortalURL = fs.PortalURL
+	if out.Link && (actor == uuid.Nil || actor != fs.Actor) {
+		return out, apierr.New(409, "sso_test_stale", "the session that started linking is no longer active")
+	}
+	if code == "" {
+		return out, apierr.BadRequest("sso_consent_denied", "sign-in was cancelled or the provider did not return an authorization code")
+	}
 	if fs.PortalURL != "" {
 		ctx = publicurl.With(ctx, fs.PortalURL)
 	}
 	cfg, err := s.configs.Get(ctx, fs.OrgID, provider)
 	if err != nil {
 		return out, err
+	}
+	if !cfg.Enabled {
+		return out, apierr.NotFound("sso_not_configured", "SSO is not enabled for this provider")
 	}
 	prov, err := s.factory(ctx, cfg, s.redirectURL(provider, ctx))
 	if err != nil {
@@ -153,36 +197,96 @@ func (s *Service) HandleCallbackWithAuthority(ctx context.Context, provider, cod
 	if err != nil {
 		return out, apierr.New(401, "sso_verification_failed", "could not verify the SSO login")
 	}
-	resolved, e := s.resolveUserWithAuthority(ctx, identity, fs.OrgID)
-	resolved.Next = out.Next
-	resolved.PortalURL = out.PortalURL
-	return resolved, e
+	identity.Provider = provider
+	if out.Link {
+		return out, s.linkIdentity(ctx, cfg, identity, actor)
+	}
+	resolved, e := s.resolveUser(ctx, cfg, identity)
+	out.UserID, out.AppAuthEpoch, out.MFAVerifiedAt = resolved.UserID, resolved.AppAuthEpoch, resolved.MFAVerifiedAt
+	return out, e
 }
 
-// resolveUser applies DecideLink and provisions/links the user + org membership.
-func (s *Service) resolveUser(ctx context.Context, id Identity, orgID uuid.UUID) (uuid.UUID, error) {
-	out, e := s.resolveUserWithAuthority(ctx, id, orgID)
-	return out.UserID, e
+func accountDeactivated() error {
+	// The sentence password sign-in gives (auth.Authenticate).
+	return apierr.New(403, "account_deactivated", "this account has been deactivated")
 }
-func (s *Service) resolveUserWithAuthority(ctx context.Context, id Identity, orgID uuid.UUID) (LoginResult, error) {
+
+func linkRequired() error {
+	return apierr.New(409, "sso_link_required",
+		"an account with this email exists; sign in with your existing method and link company sign-in in Settings")
+}
+
+func membershipRequired() error {
+	return apierr.New(403, "sso_membership_required",
+		"this sign-in is for members of the organization; ask an administrator for an invitation")
+}
+
+// admitIdentity is what must hold for every sign-in and link of this identity, bound or not.
+func admitIdentity(cfg Config, id Identity) error {
+	if strings.TrimSpace(id.Subject) == "" || len(id.Subject) > 255 || id.Issuer == "" {
+		return apierr.New(401, "sso_verification_failed", "the provider did not identify the person")
+	}
+	if !id.EmailVerified {
+		return apierr.New(403, "idp_email_unverified", "the identity provider has not verified this email address")
+	}
+	// SSO-SEC-1 D7: a Google configuration with a domain list admits only those domains.
+	if cfg.Provider == "google" && len(cfg.AllowedDomains) > 0 && !domainAllowed(cfg.AllowedDomains, id.Email) {
+		return apierr.New(403, "sso_domain_not_allowed", "this email address is not in a domain the organization allows")
+	}
+	return nil
+}
+
+// resolveUser finds the account of a verified identity (SSO-SEC-1 D1 to D4).
+func (s *Service) resolveUser(ctx context.Context, cfg Config, id Identity) (LoginResult, error) {
+	id.Email = normalizeEmail(id.Email)
+	id.AltEmail = normalizeEmail(id.AltEmail)
+	if err := admitIdentity(cfg, id); err != nil {
+		return LoginResult{}, err
+	}
+	orgID := cfg.OrgID
 	var epoch int64
-	var userID uuid.UUID
+	var userID, refused uuid.UUID
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
-		local, err := q.GetUserByEmail(ctx, id.Email)
-		localExists := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		// D1: the provider's identifier first. The email never decides who a bound person is.
+		bound, err := q.GetSSOProviderIdentity(ctx, sqlc.GetSSOProviderIdentityParams{OrgID: orgID, Provider: cfg.Provider, Issuer: id.Issuer, Subject: id.Subject})
+		if err == nil {
+			account, e := q.GetUserByID(ctx, bound)
+			if errors.Is(e, pgx.ErrNoRows) {
+				return accountDeactivated() // deleted
+			}
+			if e != nil {
+				return e
+			}
+			if account.Status != "active" {
+				refused = account.ID
+				return accountDeactivated()
+			}
+			// D2: no session through this organization's provider for a person it no longer holds.
+			if _, e = q.GetMembership(ctx, sqlc.GetMembershipParams{OrgID: orgID, UserID: account.ID}); e != nil {
+				if errors.Is(e, pgx.ErrNoRows) {
+					return membershipRequired()
+				}
+				return e
+			}
+			userID, epoch = account.ID, account.AppAuthEpoch
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		localVerified := localExists && local.EmailVerifiedAt.Valid
 
-		switch DecideLink(localExists, localVerified, id.EmailVerified) {
-		case LinkReject:
-			return apierr.New(409, "sso_link_required",
-				"an account with this email exists; sign in and link SSO from settings")
-		case LinkCreate:
+		local, err := q.GetUserByEmail(ctx, id.Email)
+		if errors.Is(err, pgx.ErrNoRows) && id.AltEmail != "" && id.AltEmail != id.Email {
+			// D6: an account made from the old, untrusted attribute is found, never created.
+			local, err = q.GetUserByEmail(ctx, id.AltEmail)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			// D3: a new person.
+			if cfg.Provider == "google" && len(cfg.AllowedDomains) == 0 {
+				return membershipRequired() // D7: empty list, members only
+			}
 			// ⛔ ADMISSION IS WHAT LAPSES, NOT ACCESS. A deployment past its licence keeps every person it
-			// already has — they sign in exactly as before — and stops minting accounts for identities it
-			// has never seen. The refusal is 403 with a reason a human can act on, not a silent no-op.
+			// already has and stops minting accounts for identities it has never seen.
 			if !s.mayOnboard() {
 				return apierr.New(403, "edition_required",
 					"This deployment's licence does not cover adding new people through SSO. Existing "+
@@ -193,28 +297,163 @@ func (s *Service) resolveUserWithAuthority(ctx context.Context, id Identity, org
 			if e != nil {
 				return e
 			}
-			if e := q.MarkEmailVerified(ctx, created.ID); e != nil { // IdP asserted verified
+			if e := q.MarkEmailVerified(ctx, created.ID); e != nil { // the provider verified it
 				return e
 			}
-			userID = created.ID
-			epoch = created.AppAuthEpoch
-		case LinkAttach:
-			userID = local.ID
-			epoch = local.AppAuthEpoch
+			if e := q.InsertSSOProviderIdentity(ctx, sqlc.InsertSSOProviderIdentityParams{OrgID: orgID, Provider: cfg.Provider, Issuer: id.Issuer, Subject: id.Subject, UserID: created.ID}); e != nil {
+				return e
+			}
+			userID, epoch = created.ID, created.AppAuthEpoch
+			// JIT membership, only for the account this sign-in created.
+			return s.ensureMembership(ctx, q, orgID, userID, "sso_login", id)
+		}
+		if err != nil {
+			return err
 		}
 
-		// JIT membership into the org the user logged in through.
-		if e := s.ensureMembership(ctx, q, orgID, userID, "sso_login", id); e != nil {
+		// D4: an account with this email exists and this identity is not bound to it.
+		if !local.EmailVerifiedAt.Valid {
+			return apierr.New(409, "unverified_local_exists",
+				"an account with this email exists and its email is not verified; sign in, verify it, then link company sign-in")
+		}
+		if _, e := q.GetMembership(ctx, sqlc.GetMembershipParams{OrgID: orgID, UserID: local.ID}); e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				return membershipRequired()
+			}
 			return e
 		}
-
+		ok, e := attachable(ctx, q, orgID, local)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			return linkRequired()
+		}
+		if local.Status != "active" {
+			refused = local.ID
+			return accountDeactivated()
+		}
+		if e := q.InsertSSOProviderIdentity(ctx, sqlc.InsertSSOProviderIdentityParams{OrgID: orgID, Provider: cfg.Provider, Issuer: id.Issuer, Subject: id.Subject, UserID: local.ID}); e != nil {
+			return e
+		}
+		if e := q.DeleteSSOLegacyAttachCandidate(ctx, local.ID); e != nil {
+			return e
+		}
+		uid := local.ID
+		if e := audit(ctx, q, orgID, &uid, "sso.identity_attached", "sso_config", cfg.Provider,
+			map[string]any{"provider": cfg.Provider, "idp_subject": id.Subject}); e != nil {
+			return e
+		}
+		userID, epoch = local.ID, local.AppAuthEpoch
 		return nil
 	})
 	if err != nil {
+		if refused != uuid.Nil {
+			// D10: recorded like the password refusal. Best effort; it never changes the answer.
+			if _, e := accountaudit.SignInFailed(ctx, s.q, refused, accountaudit.ReasonAccountDeactivated); e != nil && s.logger != nil {
+				s.logger.Warn("sign_in_failure_audit_failed", slog.String("user_id", refused.String()), slog.String("error", e.Error()))
+			}
+		}
 		return LoginResult{}, err
 	}
 	return LoginResult{UserID: userID, AppAuthEpoch: epoch, MFAVerifiedAt: id.MFAVerifiedAt}, nil
 }
+
+// attachable is SSO-SEC-1 D4: the only accounts a first sign-in may be attached to by email. The caller
+// has checked the verified email and the membership in this organization.
+//
+// An account recorded before the upgrade with no password, that still has no password and no other
+// identity, was made by a provider sign-in and can be used only through one. When it belongs to this
+// organization alone and is not a deployment administrator it holds nothing this organization's SSO
+// configuration could not already reach.
+func attachable(ctx context.Context, q *sqlc.Queries, orgID uuid.UUID, account sqlc.User) (bool, error) {
+	if account.PasswordHash != nil || account.CpAdmin {
+		return false, nil
+	}
+	recorded, err := q.IsSSOLegacyAttachCandidate(ctx, account.ID)
+	if err != nil || !recorded {
+		return false, err
+	}
+	other, err := q.UserHasSSOIdentity(ctx, account.ID)
+	if err != nil || other {
+		return false, err
+	}
+	memberships, err := q.ListMembershipsByUser(ctx, account.ID)
+	if err != nil {
+		return false, err
+	}
+	return len(memberships) == 1 && memberships[0].OrgID == orgID, nil
+}
+
+// linkIdentity binds the provider identity to the signed-in actor (SSO-SEC-1 D5).
+func (s *Service) linkIdentity(ctx context.Context, cfg Config, id Identity, actor uuid.UUID) error {
+	id.Email = normalizeEmail(id.Email)
+	id.AltEmail = normalizeEmail(id.AltEmail)
+	if err := admitIdentity(cfg, id); err != nil {
+		return err
+	}
+	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		// Recheck the actor after the external round trip.
+		account, err := q.GetUserByID(ctx, actor)
+		if err != nil || account.Status != "active" {
+			return apierr.New(403, "forbidden", "your account can no longer complete this operation")
+		}
+		if _, err = q.GetMembership(ctx, sqlc.GetMembershipParams{OrgID: cfg.OrgID, UserID: actor}); err != nil {
+			return apierr.New(403, "forbidden", "organization membership is required")
+		}
+		email := normalizeEmail(account.Email)
+		if !account.EmailVerifiedAt.Valid || (email != id.Email && (id.AltEmail == "" || email != id.AltEmail)) {
+			return apierr.New(409, "sso_link_required", "the provider identity must match your verified account email to link")
+		}
+		key := sqlc.GetSSOProviderIdentityParams{OrgID: cfg.OrgID, Provider: cfg.Provider, Issuer: id.Issuer, Subject: id.Subject}
+		existing, err := q.GetSSOProviderIdentity(ctx, key)
+		if err == nil && existing != actor {
+			return apierr.New(409, "sso_link_required", "identity is already linked to another account")
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Linking again replaces the person's earlier identity for this provider.
+			if err = q.DeleteSSOProviderIdentityForUser(ctx, sqlc.DeleteSSOProviderIdentityForUserParams{OrgID: cfg.OrgID, Provider: cfg.Provider, UserID: actor}); err != nil {
+				return err
+			}
+			if err = q.InsertSSOProviderIdentity(ctx, sqlc.InsertSSOProviderIdentityParams{OrgID: cfg.OrgID, Provider: cfg.Provider, Issuer: id.Issuer, Subject: id.Subject, UserID: actor}); err != nil {
+				return err
+			}
+		}
+		if err = q.DeleteSSOLegacyAttachCandidate(ctx, actor); err != nil {
+			return err
+		}
+		return audit(ctx, q, cfg.OrgID, &actor, "sso.identity_linked", "sso_config", cfg.Provider,
+			map[string]any{"provider": cfg.Provider, "idp_subject": id.Subject})
+	})
+}
+
+// ProviderLink is one enabled provider of an organization and whether a person has linked it.
+type ProviderLink struct {
+	Provider string
+	Linked   bool
+}
+
+// ProviderLinks lists the organization's enabled providers for a member (SSO-SEC-1 D5).
+func (s *Service) ProviderLinks(ctx context.Context, orgID, userID uuid.UUID) ([]ProviderLink, error) {
+	providers, err := s.q.ListEnabledSSOProviders(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	linked, err := s.q.ListSSOProviderLinks(ctx, sqlc.ListSSOProviderLinksParams{OrgID: orgID, UserID: userID})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProviderLink, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, ProviderLink{Provider: p, Linked: slices.Contains(linked, p)})
+	}
+	return out, nil
+}
+
+func normalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
 // ensureMembership adds a member-role membership if absent, auditing the JIT join
 // (with the IdP subject) only when it actually creates one — no audit spam on

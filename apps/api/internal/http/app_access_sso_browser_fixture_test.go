@@ -157,8 +157,12 @@ func TestAppAccessOwnedSSOBrowserFixture(t *testing.T) {
 		})
 	}
 	configs := sso.NewConfigService(pool, sealer)
-	if e = configs.Set(ctx, user, org, "google", clientID, "owned-test-secret", "", true); e != nil {
+	if e = configs.Set(ctx, user, org, "google", clientID, "owned-test-secret", "", true, nil); e != nil {
 		t.Fatal("audited SSO config failed")
+	}
+	// SSO-SEC-1 D1: an existing member signs in by the provider's identifier, so the fixture binds it.
+	if _, e = pool.Exec(ctx, `INSERT INTO sso_provider_identities(org_id,provider,issuer,subject,user_id) VALUES($1,'google',$2,'aa8-owned-subject',$3) ON CONFLICT DO NOTHING`, org, issuer, user); e != nil {
+		t.Fatal("owned SSO identity binding failed")
 	}
 	ssoSvc := sso.NewService(pool, configs, sso.NewFlowStore(rdb, 10*time.Minute), factory, console, logger)
 	appSvc := appaccess.NewService(pool, appaccess.Config{AppBaseDomain: "apps.example.net", ConsoleHosts: []string{"console.example.com"}, ConsoleURL: "https://console.example.com"}).WithSessionAuthority(parents, appaccess.NewAppSessionStore(rdb), sealer, func(context.Context, uuid.UUID) (bool, error) { return false, nil })

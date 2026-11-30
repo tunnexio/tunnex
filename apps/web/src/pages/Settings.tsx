@@ -8,6 +8,7 @@ import { AppAccessFeatureSettings } from "../components/AppAccessFeatureSettings
 import { EmailDeliverySettings } from "../components/EmailDeliverySettings";
 import { SsoSelfLink } from "../components/SsoSelfLink";
 import { SsoConnections } from "../components/SsoConnections";
+import { SsoAllowedDomains } from "../components/SsoAllowedDomains";
 import { RelayFallbackSettings } from "../components/RelayFallbackSettings";
 import { FeaturesWorkspace, type FeatureEntry } from "../components/FeaturesWorkspace";
 import { NetworkFeatureControl } from "../components/NetworkFeatureControl";
@@ -54,6 +55,7 @@ import {
 } from "../lib/idpsyncview";
 import {
   enabledLabel,
+  parseAllowedDomains,
   secretPlaceholder,
   toggleReflectsServer,
 } from "../lib/ssoview";
@@ -2049,6 +2051,8 @@ function SsoProvider({
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [tenantId, setTenantId] = useState("");
+  // SSO-SEC-1 D7: the Google domain list, as typed.
+  const [domains, setDomains] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -2115,6 +2119,7 @@ function SsoProvider({
     setClientId(data.client_id);
     setEnabled(data.enabled);
     setTenantId(data.tenant_id ?? "");
+    setDomains((data.allowed_domains ?? []).join(", "));
   }
   useEffect(() => {
     let cancelled = false;
@@ -2138,6 +2143,10 @@ function SsoProvider({
           client_secret: clientSecret,
           tenant_id: tenantId || undefined,
           enabled,
+          // Google only; the server refuses a list for Microsoft, whose boundary is the tenant.
+          ...(provider === "google"
+            ? { allowed_domains: parseAllowedDomains(domains) }
+            : {}),
         },
       },
     );
@@ -2213,8 +2222,14 @@ function SsoProvider({
       value={
         configured && view ? (
           <SettingValue tone={view.enabled ? "live" : "muted"}>
-            {view.enabled ? "Enabled" : "Disabled"} ·{" "}
-            {relativeAge(view.updated_at)}
+            {view.enabled ? "Enabled" : "Disabled"}
+            {/* SSO-SEC-1 D7: an empty Google list admits nobody new, and the row says so. */}
+            {provider === "google" &&
+            view.enabled &&
+            (view.allowed_domains ?? []).length === 0
+              ? " · members only"
+              : ""}{" "}
+            · {relativeAge(view.updated_at)}
           </SettingValue>
         ) : (
           <SettingValue>Not configured</SettingValue>
@@ -2297,6 +2312,13 @@ function SsoProvider({
             <p className="font-sans text-xs text-slate-500">
               stored secret fingerprint: {view.secret_fingerprint}
             </p>
+          )}
+          {provider === "google" && (
+            <SsoAllowedDomains
+              value={domains}
+              onChange={setDomains}
+              disabled={!canEdit}
+            />
           )}
           {provider === "microsoft" && (
             <Field label="Tenant ID (Entra)">

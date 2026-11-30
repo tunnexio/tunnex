@@ -76,11 +76,15 @@ func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
 
 func (f *fakeIdP) issuer() string { return f.server.URL }
 
-// factory returns a ProviderFactory that points at this fake IdP (google-style
-// claims normalization is sufficient for the flow tests).
+// factory returns a ProviderFactory that points at this fake IdP, with the real claims normalizer
+// of the configured provider.
 func (f *fakeIdP) factory() ProviderFactory {
 	return func(ctx context.Context, cfg Config, redirectURL string) (Provider, error) {
-		return NewOIDCProvider(ctx, cfg.Provider, f.issuer(), cfg.ClientID, cfg.ClientSecret, redirectURL, []string{"openid", "email"}, googleNormalizer)
+		normalize := googleNormalizer
+		if cfg.Provider == "microsoft" {
+			normalize = microsoftNormalizer
+		}
+		return NewOIDCProvider(ctx, cfg.Provider, f.issuer(), cfg.ClientID, cfg.ClientSecret, redirectURL, []string{"openid", "email"}, normalize)
 	}
 }
 

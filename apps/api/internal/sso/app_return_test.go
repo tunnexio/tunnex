@@ -61,9 +61,18 @@ func TestSSOAppReturnOwnedIntegration(t *testing.T) {
 	defer rdb.Close()
 	idp := newFakeIdP(t, "test-client")
 	svc := NewService(pool, NewConfigService(pool, sealer), NewFlowStore(rdb, 10*time.Minute), idp.factory(), "https://console.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if e := svc.configs.Set(ctx, actor, org, "google", "test-client", "test-secret", "", true); e != nil {
+	if e := svc.configs.Set(ctx, actor, org, "google", "test-client", "test-secret", "", true, []string{"example.test"}); e != nil {
 		t.Fatal(e)
 	}
+	// SSO-SEC-1 D4: this test signed in as an existing account by email. That is now allowed only for a
+	// member of this organization that the upgrade recorded as having no other way to sign in.
+	if _, e := pool.Exec(ctx, "INSERT INTO memberships(org_id,user_id,role)VALUES($1,$2,'member')", org, actor); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := pool.Exec(ctx, "INSERT INTO sso_legacy_attach_candidates(user_id)VALUES($1)", actor); e != nil {
+		t.Fatal(e)
+	}
+	binding := strings.Repeat("r", 32)
 	next := "/app-access/launch?orgId=" + org.String() + "&target=%2Fwork%3Fa%3Db"
 	const configuredPortal = "https://configured.example.test"
 	startContext := publicurl.With(ctx, configuredPortal)
@@ -76,7 +85,7 @@ func TestSSOAppReturnOwnedIntegration(t *testing.T) {
 		return factory(ctx, cfg, callback)
 	}
 	start := func() (string, string) {
-		redirect, e := svc.StartLoginWithReturn(startContext, org, "google", next)
+		redirect, e := svc.StartLogin(startContext, org, "google", next, binding)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -86,11 +95,11 @@ func TestSSOAppReturnOwnedIntegration(t *testing.T) {
 	verifiedMFATime := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
 	state, nonce := start()
 	idp.mint(idp.key, map[string]any{"sub": "return-actor", "email": actor.String() + "@example.test", "email_verified": true, "nonce": nonce, "amr": []string{"pwd", "mfa"}, "auth_time": verifiedMFATime.Unix()})
-	result, e := svc.HandleCallbackWithAuthority(callbackContext, "google", "code", state)
+	result, e := svc.HandleCallback(callbackContext, "google", "code", state, binding, uuid.Nil)
 	if e != nil || result.UserID != actor || result.AppAuthEpoch != 7 || result.Next != next || result.PortalURL != configuredPortal || !result.MFAVerifiedAt.Equal(verifiedMFATime) {
 		t.Fatalf("callback lost verified authority/return: %+v %v", result, e)
 	}
-	if _, e = svc.HandleCallbackWithAuthority(ctx, "google", "code", state); e == nil {
+	if _, e = svc.HandleCallback(ctx, "google", "code", state, binding, uuid.Nil); e == nil {
 		t.Fatal("state replay accepted")
 	}
 	if _, e = pool.Exec(ctx, "UPDATE users SET app_auth_epoch=8 WHERE id=$1", actor); e != nil {
@@ -107,13 +116,13 @@ func TestSSOAppReturnOwnedIntegration(t *testing.T) {
 	}
 	state, _ = start()
 	idp.mint(idp.key, map[string]any{"sub": "bad", "email": "bad@example.test", "email_verified": true, "nonce": "wrong"})
-	result, e = svc.HandleCallbackWithAuthority(ctx, "google", "code", state)
+	result, e = svc.HandleCallback(ctx, "google", "code", state, binding, uuid.Nil)
 	if e == nil || result.Next != next || result.PortalURL != configuredPortal {
 		t.Fatal("verified server return lost on callback failure")
 	}
 	state, _ = start()
 	mr.FastForward(10 * time.Minute)
-	if _, e = svc.HandleCallbackWithAuthority(ctx, "google", "code", state); e == nil {
+	if _, e = svc.HandleCallback(ctx, "google", "code", state, binding, uuid.Nil); e == nil {
 		t.Fatal("expired state accepted")
 	}
 	connection := uuid.New()
@@ -138,7 +147,7 @@ func TestSSOAppReturnOwnedIntegration(t *testing.T) {
 		}
 		return idp.factory()(ctx, Config{Provider: "google", ClientID: "test-client", ClientSecret: secret}, callback)
 	}
-	binding := strings.Repeat("b", 43)
+	binding = strings.Repeat("b", 43)
 	redirect, e := svc.StartConnectionWithReturn(startContext, uuid.Nil, connection, uuid.Nil, false, false, binding, next)
 	if e != nil {
 		t.Fatal(e)

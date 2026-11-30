@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/tunnexio/tunnex/apps/api/internal/sso"
 	"net/http"
@@ -23,16 +24,16 @@ import (
 
 // ssoPort is the enterprise SSO capability. It is nil in the open build, so the
 // handlers return a clean edition_required envelope — same shape as the org cap.
+//
+// SSO-SEC-1 D8: there is ONE start and ONE callback, and both carry the browser binding. A second,
+// unbound pair would be a way around it.
 type ssoPort interface {
-	StartLogin(ctx context.Context, orgSlug, provider string) (redirectURL string, err error)
-	HandleCallback(ctx context.Context, provider, code, state string) (userID uuid.UUID, err error)
-	SetConfig(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool) error
+	StartLogin(ctx context.Context, orgSlug, provider, next, browserBinding string) (redirectURL string, err error)
+	StartLink(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (redirectURL string, err error)
+	HandleCallback(ctx context.Context, provider, code, state, browserBinding string, actor uuid.UUID) (sso.LoginResult, error)
+	ProviderLinks(ctx context.Context, orgID, userID uuid.UUID) ([]sso.ProviderLink, error)
+	SetConfig(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool, allowedDomains []string) error
 	ViewConfig(ctx context.Context, orgID uuid.UUID, provider string) (SSOConfigView, error)
-}
-
-type ssoAuthorityPort interface {
-	StartLoginWithReturn(context.Context, string, string, string) (string, error)
-	HandleCallbackWithAuthority(context.Context, string, string, string) (sso.LoginResult, error)
 }
 
 // SSOConfigView is the non-secret projection returned by the read endpoint. It
@@ -43,6 +44,7 @@ type SSOConfigView struct {
 	TenantID          string
 	SecretFingerprint string
 	Enabled           bool
+	AllowedDomains    []string
 	UpdatedAt         time.Time
 }
 
@@ -101,22 +103,47 @@ func (s apiServer) StartSsoLogin(ctx context.Context, req api.StartSsoLoginReque
 	if e != nil {
 		return nil, e
 	}
-	var redirect string
-	var err error
-	if port, ok := s.sso.(ssoAuthorityPort); ok {
-		redirect, err = port.StartLoginWithReturn(ctx, org, string(req.Provider), next)
-	} else if next != "" {
-		return nil, apierr.New(503, "sso_return_unavailable", "sign-in return unavailable")
-	} else {
-		redirect, err = s.sso.StartLogin(ctx, org, string(req.Provider))
-	}
+	binding, err := sso.RandomToken()
 	if err != nil {
 		return nil, err
 	}
-	return api.StartSsoLogin200JSONResponse{
-		Body:    api.SsoRedirect{RedirectUrl: redirect},
-		Headers: api.StartSsoLogin200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
-	}, nil
+	redirect, err := s.sso.StartLogin(ctx, org, string(req.Provider), next, binding)
+	if err != nil {
+		return nil, err
+	}
+	return ssoStartResponse{redirect: redirect, binding: binding, secure: requestCookieSecure(ctx, s.cookieSecure), flowCookieName: ssoFlowCookieName(ctx), requestID: middleware.GetReqID(ctx)}, nil
+}
+
+// ssoStartResponse returns the provider redirect and sets the browser binding cookie (SSO-SEC-1 D8).
+type ssoStartResponse struct {
+	redirect, binding, flowCookieName, requestID string
+	secure                                       bool
+}
+
+func (r ssoStartResponse) write(w http.ResponseWriter) error {
+	setSSOFlowCookie(w, r.flowCookieName, r.binding, r.secure, 600)
+	if r.requestID != "" {
+		w.Header().Set("X-Request-Id", r.requestID)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(api.SsoRedirect{RedirectUrl: r.redirect})
+}
+func (r ssoStartResponse) VisitStartSsoLoginResponse(w http.ResponseWriter) error { return r.write(w) }
+func (r ssoStartResponse) VisitLinkSsoProviderResponse(w http.ResponseWriter) error {
+	return r.write(w)
+}
+
+// setSSOFlowCookie writes or clears (maxAge < 0) the binding cookie. The __Host- name requires path "/";
+// the others are sent only to the Google and Microsoft start and callback paths.
+func setSSOFlowCookie(w http.ResponseWriter, name, value string, secure bool, maxAge int) {
+	if name == "" {
+		name = "tnx_sso_flow"
+	}
+	path := "/api/v1/auth/sso"
+	if name == "__Host-tnx_sso_flow" {
+		path = "/"
+	}
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
 }
 
 // ssoCallbackResponse issues a browser redirect after the IdP round-trip. On
@@ -125,14 +152,16 @@ func (s apiServer) StartSsoLogin(ctx context.Context, req api.StartSsoLoginReque
 // human-readable guidance (never a raw JSON error envelope — the browser followed
 // the IdP redirect here, so a person is looking at this response).
 type ssoCallbackResponse struct {
-	sess       session.Session
-	setCookie  bool
-	secure     bool
-	cookieName string
-	location   string
+	sess           session.Session
+	setCookie      bool
+	secure         bool
+	cookieName     string
+	flowCookieName string
+	location       string
 }
 
 func (r ssoCallbackResponse) VisitSsoCallbackResponse(w http.ResponseWriter) error {
+	setSSOFlowCookie(w, r.flowCookieName, "", r.secure, -1) // the binding is single use
 	if r.setCookie {
 		session.SetNamedCookie(w, r.sess, r.cookieName, r.secure)
 	}
@@ -146,42 +175,53 @@ func (s apiServer) SsoCallback(ctx context.Context, req api.SsoCallbackRequestOb
 	if s.sso == nil {
 		return nil, editionRequired()
 	}
-	var result sso.LoginResult
-	var err error
-	port, stamped := s.sso.(ssoAuthorityPort)
-	if stamped {
-		result, err = port.HandleCallbackWithAuthority(ctx, string(req.Provider), req.Params.Code, req.Params.State)
-	} else {
-		result.UserID, err = s.sso.HandleCallback(ctx, string(req.Provider), req.Params.Code, req.Params.State)
+	// A link flow (SSO-SEC-1 D5) completes only for the browser session that started it.
+	actor := uuid.Nil
+	if p, _ := authctx.PrincipalFrom(ctx); p != nil && (p.AuthMethod == authctx.AuthSSO || p.AuthMethod == authctx.AuthLocalPassword) {
+		actor = p.UserID
 	}
+	code := ""
+	if req.Params.Code != nil {
+		code = *req.Params.Code
+	}
+	result, err := s.sso.HandleCallback(accountAuditContext(ctx), string(req.Provider), code, req.Params.State, ssoFlowBinding(ctx), actor)
 	next, _ := sso.SafeInternalReturn(result.Next)
 	portalURL := s.ssoCallbackPortalURL(ctx, result.PortalURL)
+	done := ssoCallbackResponse{secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: ssoFlowCookieName(ctx)}
+	if result.Link {
+		// Back to Settings with the outcome. No session is made: the person is already signed in.
+		status := "linked"
+		if err != nil {
+			status = ssoLinkErrorCode(err)
+		}
+		query := url.Values{"section": {"authentication"}, "sso_test": {status}, "sso_org": {result.OrgID.String()}, "sso_provider": {result.Provider}}
+		done.location = portalURL + "/settings?" + query.Encode()
+		return done, nil
+	}
 	if err != nil {
 		// Redirect to a human-readable login landing carrying the reject reason,
 		// not a raw error body. Reflect only KNOWN reject codes into the URL (never
 		// arbitrary error text), falling back to a generic code otherwise.
-		return ssoCallbackResponse{location: ssoLoginRetryURL(portalURL, next, ssoErrorCode(err))}, nil
+		done.location = ssoLoginRetryURL(portalURL, next, ssoErrorCode(err))
+		return done, nil
+	}
+	if result.AppAuthEpoch <= 0 {
+		return nil, apierr.New(503, "sso_authority_unavailable", "sign-in authority unavailable")
 	}
 	if err := s.auditSignIn(ctx, result.UserID, accountaudit.MethodSSO); err != nil {
 		return nil, err
 	}
-	var sess session.Session
-	if stamped {
-		if result.AppAuthEpoch <= 0 {
-			return nil, apierr.New(503, "sso_authority_unavailable", "sign-in authority unavailable")
-		}
-		if result.MFAVerifiedAt.IsZero() {
-			sess, err = s.sessions.CreateWithAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch)
-		} else {
-			sess, err = s.sessions.CreateWithMFAAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch, result.MFAVerifiedAt, "sso_mfa")
-		}
+	if result.MFAVerifiedAt.IsZero() {
+		done.sess, err = s.sessions.CreateWithAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch)
 	} else {
-		sess, err = s.sessions.Create(ctx, result.UserID, authctx.AuthSSO)
+		done.sess, err = s.sessions.CreateWithMFAAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch, result.MFAVerifiedAt, "sso_mfa")
 	}
 	if err != nil {
 		return nil, err
 	}
-	return ssoCallbackResponse{sess: sess, setCookie: true, secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), location: ssoSuccessURL(portalURL, next)}, nil
+	done.setCookie = true
+	done.location = ssoSuccessURL(portalURL, next)
+	return done, nil
 }
 
 // Keep the landing on the host that received the callback and its host-only
@@ -197,10 +237,20 @@ func (s apiServer) ssoCallbackPortalURL(ctx context.Context, pinned string) stri
 // ssoRejectCodes is the allowlist of SSO callback reject reasons the SPA renders
 // as guidance. Anything else collapses to "sso_failed" so no arbitrary error
 // text is ever reflected into the login URL.
+//
+// SSO-SEC-1 D9: every code the service refuses a person with is here, and the login page has a sentence
+// for each (apps/web/src/pages/Login.tsx). Before, the service said sso_link_required and this list did
+// not have it, so the person read the generic failure.
 var ssoRejectCodes = map[string]bool{
+	"sso_link_required":       true,
+	"sso_membership_required": true,
+	"sso_domain_not_allowed":  true,
+	"account_deactivated":     true,
 	"unverified_local_exists": true,
 	"idp_email_unverified":    true,
 	"edition_required":        true,
+	"invalid_state":           true,
+	"sso_consent_denied":      true,
 }
 
 func ssoErrorCode(err error) string {
@@ -209,6 +259,66 @@ func ssoErrorCode(err error) string {
 		return ae.Code
 	}
 	return "sso_failed"
+}
+
+// ssoLinkErrorCode is the same allowlist for a link flow's return to Settings.
+func ssoLinkErrorCode(err error) string {
+	var ae *apierr.Error
+	if errors.As(err, &ae) {
+		switch ae.Code {
+		case "sso_link_required", "sso_domain_not_allowed", "idp_email_unverified", "sso_test_stale", "sso_verification_failed", "sso_consent_denied", "forbidden":
+			return ae.Code
+		}
+	}
+	return "sso_failed"
+}
+
+// ListSsoProviderLinks implements GET /api/v1/organizations/{orgId}/sso-links (SSO-SEC-1 D5).
+func (s apiServer) ListSsoProviderLinks(ctx context.Context, req api.ListSsoProviderLinksRequestObject) (api.ListSsoProviderLinksResponseObject, error) {
+	if _, err := authorize(ctx, req.OrgId, rbac.PermOrgView); err != nil {
+		return nil, err
+	}
+	items := []api.SsoProviderLink{}
+	if s.sso == nil {
+		// A deployment without SSO has no provider to link. That is the answer, not a refusal.
+		return api.ListSsoProviderLinks200JSONResponse{Items: items}, nil
+	}
+	p, _ := authctx.PrincipalFrom(ctx)
+	links, err := s.sso.ProviderLinks(ctx, req.OrgId, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range links {
+		items = append(items, api.SsoProviderLink{Provider: l.Provider, Linked: l.Linked})
+	}
+	return api.ListSsoProviderLinks200JSONResponse{Items: items}, nil
+}
+
+// LinkSsoProvider implements POST /api/v1/organizations/{orgId}/sso/{provider}/link (SSO-SEC-1 D5): the
+// signed-in member starts a browser-bound flow that binds their own provider identity.
+func (s apiServer) LinkSsoProvider(ctx context.Context, req api.LinkSsoProviderRequestObject) (api.LinkSsoProviderResponseObject, error) {
+	p, err := requireVerifiedSessionUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = authorize(ctx, req.OrgId, rbac.PermOrgView); err != nil {
+		return nil, err
+	}
+	if s.sso == nil {
+		return nil, apierr.NotFound("sso_not_configured", "SSO is not configured for this provider")
+	}
+	if err = requireSSOCallbackTransport(ctx, s.publicURL(ctx)); err != nil {
+		return nil, err
+	}
+	binding, err := sso.RandomToken()
+	if err != nil {
+		return nil, err
+	}
+	redirect, err := s.sso.StartLink(ctx, req.OrgId, string(req.Provider), p.UserID, binding)
+	if err != nil {
+		return nil, err
+	}
+	return ssoStartResponse{redirect: redirect, binding: binding, secure: requestCookieSecure(ctx, s.cookieSecure), flowCookieName: ssoFlowCookieName(ctx), requestID: middleware.GetReqID(ctx)}, nil
 }
 
 // SetSsoConfig implements PUT /api/v1/organizations/{orgId}/sso/{provider}.
@@ -233,7 +343,11 @@ func (s apiServer) SetSsoConfig(ctx context.Context, req api.SetSsoConfigRequest
 	if req.Body.TenantId != nil {
 		tenantID = *req.Body.TenantId
 	}
-	if err := s.sso.SetConfig(ctx, p.UserID, req.OrgId, req.Provider, req.Body.ClientId, req.Body.ClientSecret, tenantID, req.Body.Enabled); err != nil {
+	var allowedDomains []string
+	if req.Body.AllowedDomains != nil {
+		allowedDomains = *req.Body.AllowedDomains
+	}
+	if err := s.sso.SetConfig(ctx, p.UserID, req.OrgId, req.Provider, req.Body.ClientId, req.Body.ClientSecret, tenantID, req.Body.Enabled, allowedDomains); err != nil {
 		return nil, err
 	}
 	return api.SetSsoConfig204Response{
@@ -269,6 +383,8 @@ func (s apiServer) GetSsoConfig(ctx context.Context, req api.GetSsoConfigRequest
 	if v.TenantID != "" {
 		body.TenantId = &v.TenantID
 	}
+	domains := append([]string{}, v.AllowedDomains...)
+	body.AllowedDomains = &domains
 	return api.GetSsoConfig200JSONResponse{
 		Body:    body,
 		Headers: api.GetSsoConfig200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},

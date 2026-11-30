@@ -32,6 +32,7 @@ type requestTransportState struct {
 	secure           bool
 	splitCookies     bool
 	flowBinding      string
+	ssoFlowBinding   string // SSO-SEC-1 D8: the Google/Microsoft flow's browser binding
 	sessionToken     string
 	ambiguousSession bool
 	authority        string
@@ -137,6 +138,10 @@ func (t *requestTransport) middleware(next http.Handler) http.Handler {
 			state.flowBinding = c.Value
 			ctx = context.WithValue(r.Context(), requestTransportKey{}, state)
 		}
+		if c, err := r.Cookie(ssoFlowCookieName(ctx)); err == nil {
+			state.ssoFlowBinding = c.Value
+			ctx = context.WithValue(r.Context(), requestTransportKey{}, state)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -202,6 +207,25 @@ func connectionFlowCookieName(ctx context.Context) string {
 		return "tnx_oidc_flow"
 	}
 	return "tnx_oidc_flow_http"
+}
+
+// ssoFlowCookieName is the browser binding cookie of the Google and Microsoft flow (SSO-SEC-1 D8). It is
+// separate from the connections cookie so the two flows cannot overwrite each other.
+func ssoFlowCookieName(ctx context.Context) string {
+	state, _ := ctx.Value(requestTransportKey{}).(requestTransportState)
+	if state.secure {
+		return "__Host-tnx_sso_flow"
+	}
+	if !state.splitCookies {
+		return "tnx_sso_flow"
+	}
+	return "tnx_sso_flow_http"
+}
+
+// ssoFlowBinding is the value of that cookie on this request; empty when the browser did not send it.
+func ssoFlowBinding(ctx context.Context) string {
+	state, _ := ctx.Value(requestTransportKey{}).(requestTransportState)
+	return state.ssoFlowBinding
 }
 
 func connectionFlowBinding(ctx context.Context, legacy *string) string {

@@ -601,6 +601,10 @@ type Querier interface {
 	// Returns rows-affected so the caller can tell "no such node" from "that node is not revoked" instead of
 	// reporting a success that deleted nothing.
 	DeleteRevokedNode(ctx context.Context, arg DeleteRevokedNodeParams) (int64, error)
+	// lint:cross-org SSO-SEC-1 D4: attached or linked once, never attached by email again.
+	DeleteSSOLegacyAttachCandidate(ctx context.Context, userID uuid.UUID) error
+	// SSO-SEC-1 D5: linking again replaces the person's earlier identity for this provider.
+	DeleteSSOProviderIdentityForUser(ctx context.Context, arg DeleteSSOProviderIdentityForUserParams) error
 	// S8.3 D4: WIRED — the deleteSite endpoint (name-typed confirm + cascade preview in the UI). The cascade
 	// it triggers (dst_kind='site'/src_kind='site' rules + subnets, ON DELETE CASCADE) is exercised by
 	// TestPolicyRuleSiteDstCascade; the bound gateway is unbound (nodes.site_id -> NULL via the FK).
@@ -1012,6 +1016,8 @@ type Querier interface {
 	GetSSOConnection(ctx context.Context, id uuid.UUID) (SsoConnection, error)
 	// lint:cross-org — identity namespace is the explicit connection plus issuer and subject; callback checks flow ownership, and directory sync resolves the connection from its tenant-scoped config.
 	GetSSOConnectionIdentity(ctx context.Context, arg GetSSOConnectionIdentityParams) (uuid.UUID, error)
+	// SSO-SEC-1 D1: the account bound to this organization's provider identity.
+	GetSSOProviderIdentity(ctx context.Context, arg GetSSOProviderIdentityParams) (uuid.UUID, error)
 	// Public redemption identity derives entirely from the hash-bound sandbox.
 	GetSandboxBootstrapToken(ctx context.Context, tokenHash []byte) (GetSandboxBootstrapTokenRow, error)
 	GetSandboxEnforcementNode(ctx context.Context, arg GetSandboxEnforcementNodeParams) (Node, error)
@@ -1096,6 +1102,7 @@ type Querier interface {
 	// ── user_recovery_codes (single-use, hashed) ──────────────────────────────────────
 	// lint:cross-org — user-scoped credential.
 	InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error
+	InsertSSOProviderIdentity(ctx context.Context, arg InsertSSOProviderIdentityParams) error
 	InsertScheduledAccessEventRetentionRun(ctx context.Context, arg InsertScheduledAccessEventRetentionRunParams) (AccessEventRetentionRun, error)
 	InsertScheduledAuditLogRetentionRun(ctx context.Context, arg InsertScheduledAuditLogRetentionRunParams) (AuditLogRetentionRun, error)
 	// Append a system/service-initiated audit row: actor_user_id is NULL and the actor is NAMED in
@@ -1115,6 +1122,8 @@ type Querier interface {
 	IsDirectoryImportedIdentity(ctx context.Context, arg IsDirectoryImportedIdentityParams) (bool, error)
 	// lint:cross-org — checks whether the already selected exact connection is directory managed; callers validate owner or server-side callback flow first.
 	IsDirectoryManagedConnection(ctx context.Context, ssoConnectionID pgtype.UUID) (bool, error)
+	// lint:cross-org SSO-SEC-1 D4: recorded once by the migration, per account.
+	IsSSOLegacyAttachCandidate(ctx context.Context, userID uuid.UUID) (bool, error)
 	// K8sAPIAccessSchemaPresent says whether this database has the 0239 API access table. The control plane
 	// also runs against a schema that has not been migrated that far; there the feature simply has no data,
 	// and the shared paths (compiler snapshot, topology, address allocation) must not name the table.
@@ -1436,6 +1445,8 @@ type Querier interface {
 	// ⛔ LIMIT 2, NEVER `ORDER BY ... LIMIT 1`. One row is the answer; two rows are AMBIGUITY and
 	// the caller REJECTS. A LIMIT 1 here would silently pick one tenant's IdP for another's user.
 	ListEnabledSSOOrgsByProvider(ctx context.Context, provider string) ([]uuid.UUID, error)
+	// SSO-SEC-1 D5: the providers a member of this organization can link.
+	ListEnabledSSOProviders(ctx context.Context, orgID uuid.UUID) ([]string, error)
 	// lint:cross-org — CP-internal (the failover tick iterates every org). Orgs whose persisted hub set has
 	// MORE THAN ONE member — i.e. a pinned HA set with at least one standby; a single-hub org has nothing to
 	// fail over (S8.6 Slice 4). Reads the CONFIGURED membership (the intent) — the reduce's field rename.
@@ -1708,6 +1719,8 @@ type Querier interface {
 	// appear on the CRL — it's rejected on validity anyway). Slice 5 renders these into the CRL.
 	ListRevokedOVPNSerialsByOrg(ctx context.Context, orgID uuid.UUID) ([]ListRevokedOVPNSerialsByOrgRow, error)
 	ListSSOConnections(ctx context.Context, orgID uuid.UUID) ([]SsoConnection, error)
+	// SSO-SEC-1 D5: which of this organization's providers the person has linked.
+	ListSSOProviderLinks(ctx context.Context, arg ListSSOProviderLinksParams) ([]string, error)
 	// Only explicitly pinned, current active sandbox/terminal pairs provide routes.
 	// Transport carries no grant and does not include the historical reservation.
 	ListScopedSandboxTerminalRoutes(ctx context.Context, orgID uuid.UUID) ([]ListScopedSandboxTerminalRoutesRow, error)
@@ -2475,6 +2488,9 @@ type Querier interface {
 	// runs migrate (matching no rows, since there are no users yet) and then seeds a demo owner with the
 	// column at DEFAULT false — unable to create anything, with no "+ New" in the switcher and no walk.
 	UpsertUser(ctx context.Context, arg UpsertUserParams) (User, error)
+	// lint:cross-org SSO-SEC-1 D4: "has another way to sign in" is a fact about the account, in any
+	// organization: a bound provider identity or a connection identity.
+	UserHasSSOIdentity(ctx context.Context, userID uuid.UUID) (bool, error)
 	// lint:cross-org — spans a user's orgs by design: does ANY org the user belongs to enforce MFA?
 	// The D8/D5 enforcement predicate (local-auth users only; SSO is exempt at the login seam).
 	UserInEnforcingOrg(ctx context.Context, userID uuid.UUID) (bool, error)

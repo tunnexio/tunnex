@@ -27,11 +27,7 @@ type portalLandingSSOStub struct {
 	err    error
 }
 
-func (s portalLandingSSOStub) StartLoginWithReturn(context.Context, string, string, string) (string, error) {
-	panic("not used in callback test")
-}
-
-func (s portalLandingSSOStub) HandleCallbackWithAuthority(context.Context, string, string, string) (sso.LoginResult, error) {
+func (s portalLandingSSOStub) HandleCallback(context.Context, string, string, string, string, uuid.UUID) (sso.LoginResult, error) {
 	return s.result, s.err
 }
 

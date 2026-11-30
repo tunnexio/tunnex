@@ -112,6 +112,7 @@ func main() {
 		ClientSecretSealed: []byte(sealed),
 		SecretFingerprint:  fingerprint,
 		Enabled:            true,
+		AllowedDomains:     []string{},
 	}); err != nil {
 		logger.Error("seed_enterprise_sso_failed", slog.String("error", err.Error()))
 		os.Exit(1)
