@@ -5624,6 +5624,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/upgrade/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What would stop an upgrade, before it is requested
+         * @description Requires `users.cp_admin`. UPG-UX-1 D1: sorts every unrevoked gateway with the same code the host preflight uses. `blocked` is true when the preflight would refuse. Informational: requesting an upgrade is not refused on it, and no host output crosses this API.
+         */
+        get: operations["getHostUpgradeReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/upgrade/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read the signed release catalog now
+         * @description Requires `users.cp_admin`. UPG-UX-1 D4: reads the signed catalog on request instead of waiting for the periodic read. At most one read every 30 seconds for the installation; a call inside that time answers from the last read. 409 `update_check_disabled` when update checks are off or no catalog is set.
+         */
+        post: operations["checkForUpgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/gateway-endpoint": {
         parameters: {
             query?: never;
@@ -15127,6 +15167,49 @@ export interface components {
         HostUpgradeReauthInput: {
             /** @description Required when the caller has a local password. */
             current_password?: string;
+        };
+        HostUpgradeReadiness: {
+            /** @description True when the host preflight would refuse the upgrade on these gateways. */
+            blocked: boolean;
+            total_gateways: number;
+            oldest_supported_policy_version: number;
+            control_plane_version?: string;
+            /** Format: date-time */
+            checked_at: string;
+            findings: components["schemas"]["HostUpgradeGatewayFinding"][];
+            /** @description Findings left out of `findings` because of its size limit. */
+            more_findings?: number;
+        };
+        HostUpgradeGatewayFinding: {
+            /** @enum {string} */
+            kind: "certificate_expired" | "agent_too_old" | "never_reported" | "not_reporting" | "other_agent_version";
+            blocking: boolean;
+            /** Format: uuid */
+            gateway_id: string;
+            gateway_name: string;
+            /** Format: uuid */
+            org_id: string;
+            org_name: string;
+            /** Format: date-time */
+            certificate_expired_at?: string;
+            /** Format: date-time */
+            last_reported_at?: string;
+            policy_version?: number;
+            agent_version?: string;
+        };
+        UpgradeCheckResult: {
+            /** @enum {string} */
+            outcome: "newer_release" | "up_to_date" | "unreachable";
+            /** @description The newer release */
+            version?: string;
+            current_version?: string;
+            /**
+             * Format: date-time
+             * @description When the catalog was last read.
+             */
+            checked_at: string;
+            /** @description False when this call answered from an earlier read. */
+            fresh: boolean;
         };
         HostUpgradeStatus: {
             available: boolean;
@@ -24647,6 +24730,54 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostUpgradeStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getHostUpgradeReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gateway findings. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostUpgradeReadiness"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    checkForUpgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Result of the latest catalog read. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeCheckResult"];
                 };
             };
             default: components["responses"]["Error"];

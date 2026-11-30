@@ -1068,6 +1068,61 @@ func (q *Queries) ListNodes(ctx context.Context, orgID uuid.UUID) ([]Node, error
 	return items, nil
 }
 
+const listUpgradeReadinessGateways = `-- name: ListUpgradeReadinessGateways :many
+SELECT n.id, n.org_id, n.name, COALESCE(o.name, '')::text AS org_name,
+       COALESCE((n.capabilities->>'max_policy_version')::int, 0)::int AS max_policy_version,
+       n.policy_reported_at, n.cert_not_after, COALESCE(n.agent_version, '')::text AS agent_version
+FROM nodes n
+LEFT JOIN organizations o ON o.id = n.org_id
+WHERE n.revoked_at IS NULL
+ORDER BY org_name, n.name
+LIMIT 2000
+`
+
+type ListUpgradeReadinessGatewaysRow struct {
+	ID               uuid.UUID          `json:"id"`
+	OrgID            uuid.UUID          `json:"org_id"`
+	Name             string             `json:"name"`
+	OrgName          string             `json:"org_name"`
+	MaxPolicyVersion int32              `json:"max_policy_version"`
+	PolicyReportedAt pgtype.Timestamptz `json:"policy_reported_at"`
+	CertNotAfter     pgtype.Timestamptz `json:"cert_not_after"`
+	AgentVersion     string             `json:"agent_version"`
+}
+
+// lint:cross-org — UPG-UX-1 D1: upgrade readiness for a deployment administrator reads every
+// organization's unrevoked gateways, exactly the rows the host preflight reads.
+// lint:allow-deleted — a removed organization's gateway still stops the host preflight, so it is
+// listed here too; the organization name is only a label.
+func (q *Queries) ListUpgradeReadinessGateways(ctx context.Context) ([]ListUpgradeReadinessGatewaysRow, error) {
+	rows, err := q.db.Query(ctx, listUpgradeReadinessGateways)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUpgradeReadinessGatewaysRow{}
+	for rows.Next() {
+		var i ListUpgradeReadinessGatewaysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.Name,
+			&i.OrgName,
+			&i.MaxPolicyVersion,
+			&i.PolicyReportedAt,
+			&i.CertNotAfter,
+			&i.AgentVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markCertDelivered = `-- name: MarkCertDelivered :exec
 UPDATE nodes SET cert_delivered = true, cert_delivered_at = now() WHERE id = $1 AND cert_delivered = false
 `

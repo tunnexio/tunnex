@@ -23,6 +23,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/config"
 	"github.com/tunnexio/tunnex/apps/api/internal/dbcheck"
 	"github.com/tunnexio/tunnex/apps/api/internal/policyspec"
+	"github.com/tunnexio/tunnex/apps/api/internal/upgradecheck"
 )
 
 // check is one preflight verdict. A check that cannot be evaluated is NOT a pass — it is reported as unknown
@@ -179,38 +180,38 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 	}
 	defer rows.Close()
 
-	var tooOld, unknown, stale, bricked []string
-	total := 0
+	var fleetRows []upgradecheck.Gateway
 	for rows.Next() {
-		var name string
-		var v int
-		var reportedAt, certNotAfter *time.Time
-		if err := rows.Scan(&name, &v, &reportedAt, &certNotAfter); err != nil {
+		var g upgradecheck.Gateway
+		if err := rows.Scan(&g.Name, &g.MaxPolicyVersion, &g.ReportedAt, &g.CertNotAfter); err != nil {
 			return check{"agent version window", false, "scan: " + err.Error()}
 		}
-		total++
-		// S11 WF-S11-6 — collected FIRST and reported as a FAILURE, because a fleet containing gateways that
-		// cannot reconnect is not a fleet it is safe to roll. The previous behaviour counted these inside the
-		// version window on last-known data and printed "all N gateway(s) ... safe to proceed" — a
-		// reassuring-green gate, and the exact class this repo has ruled against repeatedly. Their reported
-		// version is real; their ability to receive anything is not.
-		if certNotAfter != nil && certNotAfter.Before(time.Now()) {
-			bricked = append(bricked, fmt.Sprintf("%s (cert expired %s)", name, ago(certNotAfter)))
-		}
-		switch {
-		case v == 0:
-			unknown = append(unknown, name)
-		case v < oldest:
-			tooOld = append(tooOld, fmt.Sprintf("%s (v%d, %s)", name, v, since(reportedAt)))
-		}
-		// Tracked SEPARATELY from tooOld: a stale reporter is not a blocker — its last-known version is a
-		// conservative floor — but it must not hide inside a summary line that reads as a liveness claim.
-		if reportedAt == nil || time.Since(*reportedAt) > staleAfter {
-			stale = append(stale, fmt.Sprintf("%s (v%d, %s)", name, v, since(reportedAt)))
-		}
+		fleetRows = append(fleetRows, g)
 	}
 	if err := rows.Err(); err != nil {
 		return check{"agent version window", false, err.Error()}
+	}
+	// UPG-UX-1 D1: the sorting is shared with the console's readiness answer, so the two cannot
+	// disagree about a gateway. The sentences below are this tool's own.
+	//
+	// S11 WF-S11-6: gateways that cannot reconnect are reported as a FAILURE before anything else. Their
+	// reported version is real; their ability to receive anything is not.
+	fleet := upgradecheck.Classify(fleetRows, time.Now(), policyspec.ProtocolVersion, policyspec.SupportedWindow, "")
+	total := fleet.Total
+	var tooOld, unknown, stale, bricked []string
+	for _, g := range fleet.CertExpired {
+		bricked = append(bricked, fmt.Sprintf("%s (cert expired %s)", g.Name, ago(g.CertNotAfter)))
+	}
+	for _, g := range fleet.NeverReported {
+		unknown = append(unknown, g.Name)
+	}
+	for _, g := range fleet.TooOld {
+		tooOld = append(tooOld, fmt.Sprintf("%s (v%d, %s)", g.Name, g.MaxPolicyVersion, since(g.ReportedAt)))
+	}
+	// A stale reporter is not a blocker — its last-known version is a conservative floor — but it must
+	// not hide inside a summary line that reads as a liveness claim.
+	for _, g := range fleet.Stale {
+		stale = append(stale, fmt.Sprintf("%s (v%d, %s)", g.Name, g.MaxPolicyVersion, since(g.ReportedAt)))
 	}
 
 	switch {
@@ -253,7 +254,7 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 // staleAfter is when "it reported v6" stops being a statement about now. Deliberately generous: agents report
 // on their reconcile interval, so an hour of silence is unusual without being alarming, and this threshold
 // changes WORDING only — never whether preflight passes.
-const staleAfter = time.Hour
+const staleAfter = upgradecheck.StaleAfter
 
 // since renders a REPORT age, or names its absence. A nil report time is not "0s ago"; it is "never".
 func since(t *time.Time) string {

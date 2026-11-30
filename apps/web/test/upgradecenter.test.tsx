@@ -198,7 +198,7 @@ describe("control-plane upgrade authority", () => {
     meta.upgrade.available = false;
     mocks.hostState = { available: true, state: "failed", reason_code: "app_access_authority_changed", target_version: "v0.1.7", target_source_sha: "b".repeat(40), rerun_available: false };
     render(<UpgradeCenter />);
-    expect(await screen.findByText(/Upgrade stopped before completion/)).toBeTruthy();
+    expect(await screen.findByText(/App Access signing authority changed during the upgrade\. Do not run it again/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Run the upgrade again" })).toBeNull();
     expect(mocks.post).not.toHaveBeenCalled();
   });
