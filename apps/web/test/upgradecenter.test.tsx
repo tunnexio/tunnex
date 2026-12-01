@@ -83,7 +83,7 @@ describe("control-plane upgrade authority", () => {
     render(<UpgradeCenter />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Upgrade control plane" }));
-    expect(screen.getByText(/Create and verify a database backup/)).toBeTruthy();
+    expect(screen.getByText(/This backs up the database and checks the backup/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Confirm upgrade" }));
 
     await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));

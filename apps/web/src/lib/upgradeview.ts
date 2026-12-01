@@ -124,3 +124,28 @@ export function upgradeCheckSentence(result: UpgradeCheckResult, now = Date.now(
 export function dismissedUpgradeKey(host: Pick<HostUpgradeStatus, "request_id" | "target_source_sha">): string {
   return `tunnex.upgrade.dismissed.${host.request_id ?? host.target_source_sha ?? "unknown"}`;
 }
+
+/** UPG-UX-3 D1, D2: the card's title. `state` is the host status only when it is about this release. */
+export function upgradeCardTitle(version: string, state: string | undefined): string {
+  if (state === "healthy") return `Tunnex ${version} upgrade completed`;
+  if (state === "failed") return `Tunnex ${version} upgrade stopped`;
+  if (state && ACTIVE_UPGRADE_STATES.has(state)) return `Upgrading to Tunnex ${version}`;
+  return `Tunnex ${version} is available`;
+}
+
+/** UPG-UX-3 D3: the release's edition fact as a sentence, not as the catalog's token. */
+export function upgradeEditionSentence(compatibility: string | undefined): string {
+  switch (compatibility) {
+    case undefined:
+    case "":
+      return "";
+    case "open+enterprise":
+      return "For the open and enterprise editions.";
+    case "open":
+      return "For the open edition.";
+    case "enterprise":
+      return "For the enterprise edition.";
+    default:
+      return `Compatibility: ${compatibility}.`;
+  }
+}
