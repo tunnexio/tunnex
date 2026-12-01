@@ -24,8 +24,12 @@ const STOPPED_STAGE: Record<string, string> = {
 };
 
 /** D7: each stage as done, in progress, stopped or waiting. */
-export function upgradeStageProgress(host: Pick<HostUpgradeStatus, "state" | "reason_code">): Array<{ state: string; label: string; progress: StageProgress }> {
+export function upgradeStageProgress(host: Pick<HostUpgradeStatus, "state" | "reason_code">, unreachable = false): Array<{ state: string; label: string; progress: StageProgress }> {
   const order = UPGRADE_STAGES.map((stage) => stage.state as string);
+  // UPG-UX-3 D4: a running upgrade whose API stopped answering is restarting; the last stage read is behind.
+  if (unreachable && ACTIVE_UPGRADE_STATES.has(host.state) && order.indexOf(host.state) < order.indexOf("restarting")) {
+    return upgradeStageProgress({ state: "restarting" });
+  }
   if (host.state === "healthy") return UPGRADE_STAGES.map((stage) => ({ ...stage, progress: "done" as const }));
   const stoppedAt = host.state === "failed" ? order.indexOf(STOPPED_STAGE[host.reason_code ?? ""] ?? "") : -1;
   const at = host.state === "failed" ? stoppedAt : order.indexOf(host.state);
@@ -123,4 +127,29 @@ export function upgradeCheckSentence(result: UpgradeCheckResult, now = Date.now(
 /** D6: the browser key that remembers a dismissed finished upgrade. */
 export function dismissedUpgradeKey(host: Pick<HostUpgradeStatus, "request_id" | "target_source_sha">): string {
   return `tunnex.upgrade.dismissed.${host.request_id ?? host.target_source_sha ?? "unknown"}`;
+}
+
+/** UPG-UX-3 D1, D2: the card's title. `state` is the host status only when it is about this release. */
+export function upgradeCardTitle(version: string, state: string | undefined): string {
+  if (state === "healthy") return `Tunnex ${version} upgrade completed`;
+  if (state === "failed") return `Tunnex ${version} upgrade stopped`;
+  if (state && ACTIVE_UPGRADE_STATES.has(state)) return `Upgrading to Tunnex ${version}`;
+  return `Tunnex ${version} is available`;
+}
+
+/** UPG-UX-3 D3: the release's edition fact as a sentence, not as the catalog's token. */
+export function upgradeEditionSentence(compatibility: string | undefined): string {
+  switch (compatibility) {
+    case undefined:
+    case "":
+      return "";
+    case "open+enterprise":
+      return "For the open and enterprise editions.";
+    case "open":
+      return "For the open edition.";
+    case "enterprise":
+      return "For the enterprise edition.";
+    default:
+      return `Compatibility: ${compatibility}.`;
+  }
 }

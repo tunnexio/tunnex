@@ -1,7 +1,7 @@
 import "../resource-summary.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiErrorCode, apiErrorMessage, type HostUpgradeReadiness, type HostUpgradeStatus, type Meta, type UpgradeCheckResult } from "../lib/api";
-import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, notConnectedSummary, otherAgentSummary, upgradeCheckSentence, upgradeFindingSentence, upgradeStageProgress, upgradeStopMessage } from "../lib/upgradeview";
+import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, upgradeCardTitle, upgradeEditionSentence, notConnectedSummary, otherAgentSummary, upgradeCheckSentence, upgradeFindingSentence, upgradeStageProgress, upgradeStopMessage } from "../lib/upgradeview";
 import { InlineTerminalMfa } from "./InlineTerminalMfa";
 import { useAuth } from "../lib/auth";
 
@@ -33,7 +33,7 @@ const localSharingReasons: Record<string, string> = {
   local_sharing_start_failed: "The control plane was upgraded and is healthy, but the Local Sharing proxy did not start. It was left stopped; fix the cause in the runner journal and run the upgrade again.",
 };
 
-export function UpgradeCenter() {
+export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running: boolean) => void } = {}) {
   const { state } = useAuth();
   const cpAdmin = state.status === "authed" && Boolean(state.user.cp_admin);
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -61,6 +61,7 @@ export function UpgradeCenter() {
   // UPG-UX-1 D6: a dismissed finished upgrade, remembered in this browser.
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const loadReadiness = useCallback(async () => {
     if (!cpAdmin) return;
@@ -104,9 +105,16 @@ export function UpgradeCenter() {
   const hasAvailableUpgrade = Boolean(upgrade?.available);
   const active = activeStates.has(host?.state ?? "");
   const statusMatchesAvailable = Boolean(host?.target_source_sha && host.target_source_sha === upgrade?.source_sha);
-  const showProgress = Boolean(host && (active || host.state === "failed" || (host.state === "healthy" && statusMatchesAvailable)));
+  // UPG-UX-3 D1: a status left by an earlier upgrade does not describe a newer release that is offered now.
+  // A refused request names no release (UPG-UX-2 D5): it is about the request just made.
+  const hostApplies = Boolean(host && (active || statusMatchesAvailable || !hasAvailableUpgrade || (host.state === "failed" && !host.target_source_sha)));
+  const showProgress = Boolean(host && hostApplies && (active || host.state === "failed" || (host.state === "healthy" && statusMatchesAvailable)));
   const finished = Boolean(host && host.state === "healthy" && statusMatchesAvailable && !hasAvailableUpgrade);
-  const wantsReadiness = cpAdmin && !active && (hasAvailableUpgrade || host?.state === "failed" || finished);
+  const stopped = Boolean(host && hostApplies && host.state === "failed");
+  const wantsReadiness = cpAdmin && !active && (hasAvailableUpgrade || stopped || finished);
+
+  // UPG-UX-3 D5: the page around the card knows an upgrade is running.
+  useEffect(() => { onRunningChange?.(active); }, [active, onRunningChange]);
 
   useEffect(() => {
     if (wantsReadiness) void loadReadiness();
@@ -246,36 +254,33 @@ export function UpgradeCenter() {
   return (
     <section className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4" aria-label="Upgrade available">
       <h2 className="text-sm font-semibold text-ink-heading">
-        {host?.state === "healthy"
-          ? `Tunnex ${titleVersion} upgrade completed`
-          : host?.state === "failed" && !hasAvailableUpgrade
-            ? `Tunnex ${titleVersion} upgrade stopped`
-            : `Tunnex ${titleVersion} is available`}
+        {upgradeCardTitle(titleVersion, hostApplies ? host?.state : undefined)}
       </h2>
       {upgrade && (
         <p className="mt-1 text-sm text-ink-secondary">
-          {upgrade.compatibility ?? "Review compatibility before upgrading."}
+          {upgradeEditionSentence(upgrade.compatibility)}
           {upgrade.downtime ? ` Downtime: ${upgrade.downtime}.` : ""}
         </p>
       )}
       <dl className="tnx-resource-facts">
         {upgrade && <div><dt className="font-semibold">Installed version</dt><dd>{upgrade.current_version || "unknown"}</dd></div>}
         <div><dt className="font-semibold">Target version</dt><dd>{titleVersion}</dd></div>
-        {host && showProgress && <div><dt className="font-semibold">Upgrade state</dt><dd>{stageLabel[host.state] ?? host.state}</dd></div>}
-        {host?.backup_dump && <div><dt className="font-semibold">{host.state === "failed" ? "Backup taken before the stop (kept)" : "Database backup"}</dt><dd>{host.backup_dump}</dd></div>}
-        {host?.backup_manifest && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
+        {host && showProgress && <div><dt className="font-semibold">Upgrade state</dt><dd>{reconnecting && active ? stageLabel.restarting : stageLabel[host.state] ?? host.state}</dd></div>}
+        {host?.backup_dump && showProgress && <div><dt className="font-semibold">{host.state === "failed" ? "Backup taken before the stop (kept)" : "Database backup"}</dt><dd>{host.backup_dump}</dd></div>}
+        {host?.backup_manifest && showProgress && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
       </dl>
       {host && showProgress && (
         <ol className="mt-3 grid gap-1 text-sm" aria-label="Upgrade stages">
-          {upgradeStageProgress(host).map((stage) => (
+          {upgradeStageProgress(host, reconnecting).map((stage) => (
             <li key={stage.state} data-progress={stage.progress} className={stage.progress === "waiting" ? "text-ink-tertiary" : stage.progress === "stopped" ? "text-red-200" : "text-ink-secondary"}>
               <span className="font-semibold">{stage.label}</span> · {stageMark[stage.progress]}
             </li>
           ))}
         </ol>
       )}
-      {reconnecting && <p className="mt-2 text-xs text-amber-200">Control plane is restarting or temporarily unreachable. Reconnecting…</p>}
-      {host?.state === "failed" && (host.reason_code && localSharingReasons[host.reason_code]
+      {active && <p className="mt-2 text-sm text-ink-secondary" data-testid="upgrade-running-note">Keep this page open. The console restarts for about a minute during the upgrade and this page reconnects by itself. Devices and gateways stay connected.</p>}
+      {reconnecting && <p className="mt-2 text-xs text-amber-200">{active ? "The control plane is restarting. Reconnecting…" : "The control plane cannot be reached right now. Reconnecting…"}</p>}
+      {stopped && host && (host.reason_code && localSharingReasons[host.reason_code]
         ? <p className="mt-2 text-sm text-red-200">{localSharingReasons[host.reason_code]}</p>
         : <div className="mt-2 text-sm" data-testid="upgrade-stop-reason">
             <p className="text-red-200">{upgradeStopMessage(host.reason_code)}</p>
@@ -309,7 +314,7 @@ export function UpgradeCenter() {
         confirming ? (
           <div className="mt-3 rounded-md border border-amber-300/30 p-3">
             <form aria-label="Confirm upgrade" onSubmit={event => { event.preventDefault(); void requestUpgrade(); }}>
-              <p className="text-sm text-ink-secondary">Create and verify a database backup, run preflight, then upgrade this control plane to {upgrade.version}. Running tunnels continue from their applied state during the brief management-plane restart.</p>
+              <p className="text-sm text-ink-secondary">This backs up the database and checks the backup, runs preflight, then upgrades this control plane to {upgrade.version}. It usually takes a few minutes. Devices and gateways stay connected; this console is away for about a minute while it restarts.</p>
               {reauthFields("Confirm upgrade")}
             </form>
             {mfaStep("Upgrade the control plane", false)}
@@ -339,11 +344,12 @@ export function UpgradeCenter() {
 
       {!direct && hasAvailableUpgrade && (
         <div className="mt-3">
-          <p className="text-sm text-ink-secondary">This installation predates UI-managed upgrades. Repair the managed host upgrade support, then return here.</p>
-          <button type="button" className="mt-2 rounded-md border border-amber-300/40 px-3 py-2 text-sm" onClick={() => void navigator.clipboard?.writeText(repairCommand)}>Copy repair installer command</button>
+          <p className="text-sm text-ink-secondary">This installation predates UI-managed upgrades. Run this once on the server to add upgrade support, then return here.</p>
+          <p className="mt-2 text-sm"><code>{repairCommand}</code></p>
+          <button type="button" className="mt-2 rounded-md border border-amber-300/40 px-3 py-2 text-sm" onClick={() => { void navigator.clipboard?.writeText(repairCommand); setCopied(true); }}>{copied ? "Copied" : "Copy repair installer command"}</button>
         </div>
       )}
-      <p className="mt-2 text-xs text-ink-tertiary">The local runner verifies the signed release, creates the database backup, runs preflight, upgrades, and checks health. The browser and API never receive Docker/root authority.</p>
+      <p className="mt-2 text-xs text-ink-tertiary">The upgrade runs on the server, not in this browser: it verifies the signed release, backs up the database, runs preflight, upgrades and checks health. This console is never given root access to the server.</p>
     </section>
   );
 }
