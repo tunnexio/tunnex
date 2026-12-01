@@ -1439,7 +1439,7 @@ jobs:
     # becomes success only after every architecture of every service has been pushed.
     needs: [publish, publish-pullable, cli-release, tooling]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75 # 15 for the work, 45 for the website sync wait (REL-CI-1)
     permissions:
       contents: write
       packages: write
@@ -1781,8 +1781,12 @@ jobs:
             -bootstrap-verifier-assets ../../verifier-publication-check)
       # Dispatch starts a separate reviewed sync and deploy. A tagged release
       # becomes latest only after both public launchers serve this source.
+      # REL-CI-1: the sync is a reviewed pull request on the website, opened by
+      # sync-installer-site minutes earlier. Wait for it instead of failing.
       - name: Verify deployed platform installers before tagged release promotion
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TUNNEX_INSTALLER_SITE_WAIT_SECONDS: '2700'
         run: sh deploy/verify-installer-site.sh "$GITHUB_SHA"
       - name: Publish only the completed source-ledger release
         env:
