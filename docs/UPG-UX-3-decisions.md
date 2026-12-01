@@ -66,9 +66,9 @@ otherwise.
 | Foot of the card | "The local runner verifies the signed release ... The browser and API never receive Docker/root authority." | "The upgrade runs on the server, not in this browser: it verifies the signed release, backs up the database, runs preflight, upgrades and checks health. This console is never given root access to the server." |
 | No upgrade support | button only | the command is shown, the button answers "Copied", and the text says to run it once on the server |
 
-"A few minutes" and "about a minute": the two console upgrades of the demo
-deployment took under two minutes each, with the console away for well under a
-minute. A larger database takes longer to back up, so no number is promised.
+"A few minutes" and "about a minute": the console upgrade of the demo
+deployment to 0.1.56 took under two minutes by the runner's journal; how long
+the console was away was not measured. A larger database takes longer to back up, so no number is promised.
 
 ## Found and not changed here
 
