@@ -19,6 +19,13 @@ then offered it read:
 | 7 | "Running tunnels continue from their applied state during the brief management-plane restart." and "The browser and API never receive Docker/root authority." | Internal terms. Neither says how long it takes or what the administrator will see. |
 | 8 | An installation without upgrade support has a "Copy repair installer command" button. | The command is not shown and the button gives no sign that it copied. |
 
+The upgrade to 0.1.57 was then run from that card and watched:
+
+| # | What happened | What is wrong |
+|---|---|---|
+| 9 | While the control plane restarted, the stage list stayed on "Pull the new images · In progress" with "Restart the control plane · Waiting" under it, for about 20 seconds. | The API that reports the stage is the thing being restarted. The last stage read is shown until it answers again. |
+| 10 | Under the card the whole overview disappeared and a red "Could not reach the API." took its place. It came back by itself. | During an upgrade the API being away is expected. It reads as a failure of the upgrade. |
+
 Rows 1 to 3 are in every release that has the card: they appear on the second
 upgrade of any installation.
 
@@ -66,9 +73,27 @@ otherwise.
 | Foot of the card | "The local runner verifies the signed release ... The browser and API never receive Docker/root authority." | "The upgrade runs on the server, not in this browser: it verifies the signed release, backs up the database, runs preflight, upgrades and checks health. This console is never given root access to the server." |
 | No upgrade support | button only | the command is shown, the button answers "Copied", and the text says to run it once on the server |
 
-"A few minutes" and "about a minute": the console upgrade of the demo
-deployment to 0.1.56 took under two minutes by the runner's journal; how long
-the console was away was not measured. A larger database takes longer to back up, so no number is promised.
+"A few minutes" and "about a minute": the console upgrades of the demo
+deployment to 0.1.56 and 0.1.57 each took under two minutes, and in the second
+the console was away for about 30 seconds. A larger database takes longer to back up, so no number is promised.
+
+### D4. The restart is shown as the restart
+
+When an upgrade is running and the console cannot read its status, the stage
+list and the state row show "Restart the control plane" as in progress, with
+the stages before it done. Only a running upgrade at a stage before the restart
+is moved; a stopped or finished one is shown as read.
+
+This is an inference, and a safe one: the runner restarts the API only at that
+stage, and a running upgrade whose API is away for another reason shows the
+same line it showed before ("restarting ... Reconnecting") until it answers.
+
+### D5. The overview under the card waits quietly
+
+While an upgrade is running, an overview that cannot be read shows "The
+overview returns when the control plane has restarted." in place of the red
+error. When the upgrade ends the overview is read again at once. Outside an
+upgrade the error is as before.
 
 ## Found and not changed here
 
@@ -88,8 +113,11 @@ release keeps its reason and backup; the running title and note; every title;
 the sentences; the command and "Copied"). The earlier upgrade tests still pass,
 with one sentence updated.
 
-Local results on 2026-12-01: web full suite (288 files), type check.
+Local results on 2026-12-01: web full suite (288 files), type check,
+production build.
 
-Not walked on a live deployment: rows 1, 2 and 6 to 8 were seen on the demo
-deployment on 0.1.56 and are fixed here by tests only. The running card has not
-been seen live in any release.
+Rows 1, 2, 6 to 10 were seen on the demo deployment on 0.1.56 (the upgrade to
+0.1.57 took about 70 seconds from the first stage to the finished line). The
+fixes are verified by tests only: the card shown is the installed release's,
+so they are first seen live on an upgrade started from a release that has
+them. D5 has no test of its own; the overview page's existing tests pass.

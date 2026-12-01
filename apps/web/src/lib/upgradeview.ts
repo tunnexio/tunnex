@@ -24,8 +24,12 @@ const STOPPED_STAGE: Record<string, string> = {
 };
 
 /** D7: each stage as done, in progress, stopped or waiting. */
-export function upgradeStageProgress(host: Pick<HostUpgradeStatus, "state" | "reason_code">): Array<{ state: string; label: string; progress: StageProgress }> {
+export function upgradeStageProgress(host: Pick<HostUpgradeStatus, "state" | "reason_code">, unreachable = false): Array<{ state: string; label: string; progress: StageProgress }> {
   const order = UPGRADE_STAGES.map((stage) => stage.state as string);
+  // UPG-UX-3 D4: a running upgrade whose API stopped answering is restarting; the last stage read is behind.
+  if (unreachable && ACTIVE_UPGRADE_STATES.has(host.state) && order.indexOf(host.state) < order.indexOf("restarting")) {
+    return upgradeStageProgress({ state: "restarting" });
+  }
   if (host.state === "healthy") return UPGRADE_STAGES.map((stage) => ({ ...stage, progress: "done" as const }));
   const stoppedAt = host.state === "failed" ? order.indexOf(STOPPED_STAGE[host.reason_code ?? ""] ?? "") : -1;
   const at = host.state === "failed" ? stoppedAt : order.indexOf(host.state);

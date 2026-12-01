@@ -33,7 +33,7 @@ const localSharingReasons: Record<string, string> = {
   local_sharing_start_failed: "The control plane was upgraded and is healthy, but the Local Sharing proxy did not start. It was left stopped; fix the cause in the runner journal and run the upgrade again.",
 };
 
-export function UpgradeCenter() {
+export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running: boolean) => void } = {}) {
   const { state } = useAuth();
   const cpAdmin = state.status === "authed" && Boolean(state.user.cp_admin);
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -112,6 +112,9 @@ export function UpgradeCenter() {
   const finished = Boolean(host && host.state === "healthy" && statusMatchesAvailable && !hasAvailableUpgrade);
   const stopped = Boolean(host && hostApplies && host.state === "failed");
   const wantsReadiness = cpAdmin && !active && (hasAvailableUpgrade || stopped || finished);
+
+  // UPG-UX-3 D5: the page around the card knows an upgrade is running.
+  useEffect(() => { onRunningChange?.(active); }, [active, onRunningChange]);
 
   useEffect(() => {
     if (wantsReadiness) void loadReadiness();
@@ -262,13 +265,13 @@ export function UpgradeCenter() {
       <dl className="tnx-resource-facts">
         {upgrade && <div><dt className="font-semibold">Installed version</dt><dd>{upgrade.current_version || "unknown"}</dd></div>}
         <div><dt className="font-semibold">Target version</dt><dd>{titleVersion}</dd></div>
-        {host && showProgress && <div><dt className="font-semibold">Upgrade state</dt><dd>{stageLabel[host.state] ?? host.state}</dd></div>}
+        {host && showProgress && <div><dt className="font-semibold">Upgrade state</dt><dd>{reconnecting && active ? stageLabel.restarting : stageLabel[host.state] ?? host.state}</dd></div>}
         {host?.backup_dump && showProgress && <div><dt className="font-semibold">{host.state === "failed" ? "Backup taken before the stop (kept)" : "Database backup"}</dt><dd>{host.backup_dump}</dd></div>}
         {host?.backup_manifest && showProgress && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
       </dl>
       {host && showProgress && (
         <ol className="mt-3 grid gap-1 text-sm" aria-label="Upgrade stages">
-          {upgradeStageProgress(host).map((stage) => (
+          {upgradeStageProgress(host, reconnecting).map((stage) => (
             <li key={stage.state} data-progress={stage.progress} className={stage.progress === "waiting" ? "text-ink-tertiary" : stage.progress === "stopped" ? "text-red-200" : "text-ink-secondary"}>
               <span className="font-semibold">{stage.label}</span> · {stageMark[stage.progress]}
             </li>

@@ -1,6 +1,6 @@
 import { SetupChoices } from "./Setup";
 import "../overview-scan.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useOrg } from "../lib/useOrg";
 import { useAuth } from "../lib/auth";
@@ -96,6 +96,15 @@ function OverviewContent({ orgId, orgName }: { orgId: string; orgName: string })
   const [attempt, setAttempt] = useState(0);
   const [readAt, setReadAt] = useState<Date | null>(null);
   const backgroundRead = useRef(false);
+  // UPG-UX-3 D5: while the control plane is being upgraded an unreachable API is expected, not an error.
+  const [upgradeRunning, setUpgradeRunning] = useState(false);
+  const wasUpgradeRunning = useRef(false);
+  const onUpgradeRunning = useCallback((running: boolean) => {
+    // The upgrade ended: read the overview again now instead of waiting for the minute.
+    if (wasUpgradeRunning.current && !running) { backgroundRead.current = false; setAttempt(value => value + 1); }
+    wasUpgradeRunning.current = running;
+    setUpgradeRunning(running);
+  }, []);
   // Re-read once a minute while the tab is in front, so a wall display or a tab left open stays true.
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -196,8 +205,10 @@ function OverviewContent({ orgId, orgName }: { orgId: string; orgName: string })
         <RefreshButton label="Refresh overview" disabled={reading} onClick={() => { backgroundRead.current = false; setAttempt(value => value + 1); }} />
       </div>
     </div>
-    <UpgradeCenter />
-    <ErrorText>{error}</ErrorText>
+    <UpgradeCenter onRunningChange={onUpgradeRunning} />
+    {upgradeRunning && error
+      ? <p className="scan-read-at" role="status" data-testid="overview-during-upgrade">The overview returns when the control plane has restarted.</p>
+      : <ErrorText>{error}</ErrorText>}
     {reading && !data && <div className="scan-loading"><Loading label="Loading your overview…" /></div>}
     {data && <>
       <section aria-label="Fleet summary" className="scan-fleet">
