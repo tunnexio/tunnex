@@ -21,6 +21,7 @@ Nothing was changed, which is right. What is wrong is everything before it.
 | 5 | Dismissing the finished line also removes the note that gateways run a different agent version. | The note is about the gateways, not about the upgrade that finished (left open in UPG-UX-3). It is also never shown on an installation that was not upgraded from the console. |
 | 6 | The running card says the stage twice: in the "Upgrade state" row and in the stage list. | Left open in UPG-UX-3. |
 | 7 | UPG-UX-3 D5 (the overview waits quietly during an upgrade) has no test of its own. | Left open in UPG-UX-3. |
+| 8 | After the upgrade the browser still runs the console of the release before: the version at the foot of the menu is the old one, and a page of the old console that was not opened yet may no longer load. | The page is only replaced when the administrator reloads it. Seen in the walk below. |
 
 ## Decisions
 
@@ -82,6 +83,14 @@ the title says whether it runs, stopped or finished.
 "The overview returns when the control plane has restarted." and no error, and
 reads the overview again when the upgrade ends.
 
+### D7. The new release's console is loaded when the upgrade is healthy
+
+A page that watched an upgrade run loads the console again once the upgrade is
+healthy. The finished line ("Tunnex v0.1.60 is installed.") is then shown by
+the new release's console, and the version at the foot of the menu is the new
+one. A page opened after the upgrade finished, and an upgrade that stopped, do
+not load it again.
+
 ## Found and not changed here
 
 - The request to upgrade does not carry the release the administrator saw, so
@@ -95,7 +104,22 @@ reads the overview again when the upgrade ends.
 
 Web: `apps/web/test/upgux4.test.tsx` and the existing upgrade tests.
 
-Before the release is tagged the whole card is walked in a browser against a
-recorded sequence of server answers (offered, changed release, running,
-restart, finished, stopped), because a card is otherwise first seen on the next
-real upgrade.
+Local results on 2026-12-02: web full suite, type check, production build.
+
+### Walk in a browser before the tag
+
+2026-12-02, this branch's console in a browser against a fixture that replays
+the server's answers of an upgrade, including the seconds in which the API does
+not answer. A card is otherwise first seen on the next real upgrade.
+
+| Decision | Check | Result |
+|---|---|---|
+| D1 | v0.1.58 offered, catalog names v0.1.59, button pressed | card becomes v0.1.59 with the "was published after this page was loaded" line; no password asked; second press opens the confirmation for v0.1.59 |
+| D5 | Upgrade run from request to healthy | "Request accepted", then each stage in turn in the list; no "Upgrade state" row from the first stage on |
+| UPG-UX-3 D4, D5 | The API does not answer for 14 seconds | "Restart the control plane" in progress, "The control plane is restarting. Reconnecting…", the overview says it returns after the restart |
+| D7 | The upgrade becomes healthy | the console is loaded again and shows "Tunnex v0.1.60 is installed." with Details and Dismiss |
+| D4 | Dismiss | the installed line keeps the agent version note |
+| D3 | An upgrade stopped at the backup | "Tunnex v0.1.60 upgrade stopped", the backup stage marked, the reason, "Try the upgrade again" |
+
+Not walked: a real server. The first real upgrade from a release that has this
+change is the upgrade after the one that installs it.
