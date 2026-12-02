@@ -106,7 +106,7 @@ describe("UPG-UX-3 D3: the words", () => {
   it("says what the upgrade does and how long before it asks for the password", async () => {
     render(<UpgradeCenter />);
     fireEvent.click(await screen.findByRole("button", { name: "Upgrade control plane" }));
-    expect(screen.getByText("This backs up the database and checks the backup, runs preflight, then upgrades this control plane to v0.1.57. It usually takes a few minutes. Devices and gateways stay connected; this console is away for about a minute while it restarts.")).toBeTruthy();
+    expect(await screen.findByText("This backs up the database and checks the backup, runs preflight, then upgrades this control plane to v0.1.57. It usually takes a few minutes. Devices and gateways stay connected; this console is away for about a minute while it restarts.")).toBeTruthy();
     expect(screen.getByText(/The upgrade runs on the server, not in this browser/)).toBeTruthy();
     expect(screen.queryByText(/Docker\/root authority|applied state|management-plane/)).toBeNull();
   });
@@ -151,7 +151,7 @@ describe("UPG-UX-3 D4: the restart is shown as the restart", () => {
       expect(await screen.findByRole("heading", { name: "Upgrading to Tunnex v0.1.57" })).toBeTruthy();
       await vi.advanceTimersByTimeAsync(2500);
       expect(await screen.findByText("The control plane is restarting. Reconnecting…")).toBeTruthy();
-      expect(screen.getByText("Restarting the control plane")).toBeTruthy();
+      expect(screen.getByText("Restart the control plane").closest("li")?.getAttribute("data-progress")).toBe("current");
       expect(running.at(-1)).toBe(true);
     } finally { vi.useRealTimers(); }
   });
