@@ -45,7 +45,11 @@ class VerifyInstallerSiteTest < Minitest::Test
         case "$url" in
           https://get.tunnex.io)
             [ "$FIXTURE_SCENARIO" != get-error ] || exit 22
-            cp "$FIXTURE_DIR/get.sh" "$destination" ;;
+            if [ "$FIXTURE_SCENARIO" = late ] && [ "$(grep -c '^https://get.tunnex.io$' "$FIXTURE_DIR/requests")" -lt 3 ]; then
+              sed 's/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$FIXTURE_DIR/get.sh" > "$destination"
+            else
+              cp "$FIXTURE_DIR/get.sh" "$destination"
+            fi ;;
           https://get.tunnex.io/install.ps1)
             [ "$FIXTURE_SCENARIO" != powershell-error ] || exit 22
             cp "$FIXTURE_DIR/install.ps1" "$destination" ;;
@@ -91,6 +95,60 @@ class VerifyInstallerSiteTest < Minitest::Test
         assert_match(/error:/, error, scenario)
       end
     end
+  end
+
+  # REL-CI-1
+  def test_waits_for_a_site_that_deploys_this_source_later
+    fixture('late') do |env, dir|
+      output, err, status = Open3.capture3(env.merge('TUNNEX_INSTALLER_SITE_WAIT_SECONDS' => '10', 'TUNNEX_INSTALLER_SITE_INTERVAL_SECONDS' => '1'), 'sh', File.join(ROOT, 'deploy/verify-installer-site.sh'), SOURCE)
+      assert status.success?, err
+      assert_includes output, "Verified public platform installers for source #{SOURCE}"
+      assert_equal 1, output.scan('::notice::').length
+      assert_includes output, "sync platform installers from Tunnex #{SOURCE[0, 7]}"
+      assert_equal 3, File.readlines(File.join(dir, 'requests'), chomp: true).count('https://get.tunnex.io')
+    end
+  end
+
+  def test_a_late_site_still_fails_at_once_without_a_wait
+    fixture('late') do |env, dir|
+      _, error, status = Open3.capture3(env, 'sh', File.join(ROOT, 'deploy/verify-installer-site.sh'), SOURCE)
+      refute status.success?
+      assert_match(/does not match this release source/, error)
+      assert_equal 1, File.readlines(File.join(dir, 'requests'), chomp: true).count('https://get.tunnex.io')
+    end
+  end
+
+  def test_the_wait_ends_and_leaves_the_release_a_draft
+    %w[stale wrong-powershell get-error].each do |scenario|
+      fixture(scenario) do |env, dir|
+        waiting = env.merge('TUNNEX_INSTALLER_SITE_WAIT_SECONDS' => '2', 'TUNNEX_INSTALLER_SITE_INTERVAL_SECONDS' => '1')
+        _, error, status = Open3.capture3(waiting, 'sh', File.join(ROOT, 'deploy/verify-installer-site.sh'), SOURCE)
+        refute status.success?, scenario
+        assert_match(/error: waited 2 seconds for the public installers; merge the installer sync pull request for #{SOURCE} in tunnexio\/tunnex-web, then re-run this job/, error, scenario)
+        _, _, release = run_release_steps(waiting)
+        refute release.success?, scenario
+        refute File.exist?(File.join(dir, 'promoted')), scenario
+      end
+    end
+  end
+
+  def test_rejects_a_wait_that_is_not_bounded_whole_seconds
+    [['TUNNEX_INSTALLER_SITE_WAIT_SECONDS', '-1'], ['TUNNEX_INSTALLER_SITE_WAIT_SECONDS', '5m'], ['TUNNEX_INSTALLER_SITE_WAIT_SECONDS', '7201'], ['TUNNEX_INSTALLER_SITE_INTERVAL_SECONDS', '0'], ['TUNNEX_INSTALLER_SITE_INTERVAL_SECONDS', 'x']].each do |name, value|
+      fixture('matching') do |env, dir|
+        _, error, status = Open3.capture3(env.merge(name => value), 'sh', File.join(ROOT, 'deploy/verify-installer-site.sh'), SOURCE)
+        refute status.success?, "#{name}=#{value}"
+        assert_match(/error:/, error)
+        refute File.exist?(File.join(dir, 'requests'))
+      end
+    end
+  end
+
+  def test_workflow_waits_for_the_site_inside_the_job_timeout
+    gate = STEPS.find { |s| s['name'] == GATE_NAME }
+    wait = Integer(gate.fetch('env').fetch('TUNNEX_INSTALLER_SITE_WAIT_SECONDS'))
+    assert_equal 2700, wait
+    assert_operator RELEASE.fetch('timeout-minutes') * 60, :>=, wait + 15 * 60
+    assert_equal %w[TUNNEX_INSTALLER_SITE_WAIT_SECONDS], gate.fetch('env').keys
   end
 
   def test_rejects_invalid_source_before_network_access
