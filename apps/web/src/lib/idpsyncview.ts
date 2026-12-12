@@ -387,6 +387,25 @@ export function idpGroupIdHelp(provider: string): string {
   );
 }
 
+/** SSO-UX-1 D16: directory sync is removed only when no group is mapped. */
+export const UNMAP_BEFORE_REMOVING =
+  "Un-map every group before removing directory sync.";
+
+/** What removing directory sync does, said before it is done. */
+export function directoryRemoveConsequences(provider: string): string[] {
+  const consequences = [
+    "The stored credential and the configuration are deleted.",
+    "Groups that were un-mapped stay as ordinary groups.",
+  ];
+  // An Okta connection that directory sync is bound to admits only people of the mapped groups.
+  // Without directory sync it is an ordinary connection again.
+  if (provider === "okta")
+    consequences.push(
+      "The Okta connection stops being managed by directory sync: if it is enabled, a person with a verified email who is not yet a member can then sign in and become a member.",
+    );
+  return consequences;
+}
+
 /** Server error codes, each read off the service rather than guessed. */
 export function idpErrorCopy(code: string | null | undefined): string {
   switch (code) {
@@ -397,6 +416,8 @@ export function idpErrorCopy(code: string | null | undefined): string {
       return "Check the service-account JSON and the delegated administrator's email address.";
     case "conflict":
       return "That directory group is already mapped to a Tunnex group.";
+    case "groups_mapped":
+      return UNMAP_BEFORE_REMOVING;
     case "invalid_okta_credentials": return "Check the Okta API Services client ID and RSA private JWK, including its key ID.";
     case "invalid_okta_connection": return "Select a tested and enabled Okta SSO connection from the same directory.";
     case "directory_namespace_locked": return "This directory is already bound to its SSO connection. Reload the configuration; its directory and connection cannot be replaced.";

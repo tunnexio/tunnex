@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, apiErrorCode, apiErrorMessage } from "../lib/api";
 import type { components } from "@tunnex/shared";
 import { ssoResultMessages } from "./SsoConnections";
+import { isProviderTestResult, readSsoTestResult } from "../lib/ssoerrors";
 import { ssoProviderName } from "../lib/ssoview";
 
 type ProviderLink = components["schemas"]["SsoProviderLink"];
@@ -63,15 +64,14 @@ export function SsoSelfLink({ orgId }: { orgId: string }) {
       gone = true;
     };
   }, [orgId]);
-  const query = new URLSearchParams(window.location.search);
-  const result = query.get("sso_test");
-  if (
-    !items.length &&
-    !providers.length &&
-    !error &&
-    !(result && query.get("sso_org") === orgId)
-  )
-    return null;
+  // The result of a link or of a connection test for this organization. The result of a TEST of
+  // Google or Microsoft sign-in is shown on that provider's row only (SSO-UX-1 D15).
+  const returned = readSsoTestResult(window.location.search);
+  const result =
+    returned && returned.orgId === orgId && !isProviderTestResult(returned)
+      ? returned.result
+      : null;
+  if (!items.length && !providers.length && !error && !result) return null;
 
   async function link(start: () => Promise<{ data?: { redirect_url: string }; error?: unknown }>) {
     setBusy(true);
@@ -96,7 +96,7 @@ export function SsoSelfLink({ orgId }: { orgId: string }) {
         Keep your existing account and connect your company identity. Sign in
         with the same verified email address.
       </p>
-      {result && query.get("sso_org") === orgId && (
+      {result && (
         <p role="status">
           {ssoResultMessages[result] ?? ssoResultMessages.sso_failed}
         </p>

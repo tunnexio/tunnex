@@ -401,3 +401,131 @@ func TestSSOUX1HealthNamesACredentialCheckFailure(t *testing.T) {
 		t.Fatalf("good sync: %+v err=%v", h, err)
 	}
 }
+
+// SSO-UX-1 D16: directory sync is removed when no group is mapped. The configuration and the sealed
+// credential go; nothing else does.
+func TestSSOUX1RemoveDirectorySync(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	svc, _, org := ssoUX1Service(t, pool)
+
+	if err := svc.RemoveConfig(ctx, org, "google"); !hasCode(err, 404, "idp_sync_not_configured") {
+		t.Fatalf("removing what is not configured: %v", err)
+	}
+	if err := svc.RemoveConfig(ctx, uuid.New(), "microsoft"); !hasCode(err, 404, "idp_sync_not_configured") {
+		t.Fatalf("removing in another organization: %v", err)
+	}
+	if err := svc.RemoveConfig(ctx, org, "oidc"); !hasCode(err, 400, "provider_not_supported") {
+		t.Fatalf("unknown provider: %v", err)
+	}
+	// A group is mapped: refused, and the configuration is still there.
+	g, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Engineering"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.RemoveConfig(ctx, org, "microsoft"); !hasCode(err, 409, "groups_mapped") || errMessage(err) != "Un-map every group before removing directory sync." {
+		t.Fatalf("removing with a mapped group: %v", err)
+	}
+	if _, err = svc.Health(ctx, org, "microsoft"); err != nil {
+		t.Fatalf("a refused removal deleted the configuration: %v", err)
+	}
+	// A group mapped for another provider, and another organization's group, do not hold this one.
+	other := uuid.New()
+	exec(t, pool, `INSERT INTO organizations (id,name,slug) VALUES ($1,'o',$2)`, other, "ux1-"+other.String()[:13])
+	exec(t, pool, `INSERT INTO user_groups (org_id,name,origin,idp_provider,idp_group_id) VALUES ($1,'theirs','idp_sync','microsoft','g-x')`, other)
+	exec(t, pool, `INSERT INTO user_groups (org_id,name,origin,idp_provider,idp_group_id) VALUES ($1,'google one','idp_sync','google','g-y')`, org)
+	exec(t, pool, `INSERT INTO idp_sync_configs(org_id,provider,client_id,secret_sealed,enabled) VALUES($1,'microsoft','theirs','sealed',true)`, other)
+	if err = svc.UnmapGroup(ctx, org, "microsoft", g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = svc.RemoveConfig(ctx, org, "microsoft"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	var rows int
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM idp_sync_configs WHERE org_id=$1`, org).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the configuration row is still there (%d, %v)", rows, err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM idp_sync_configs WHERE org_id=$1`, other).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("another organization's configuration was removed (%d, %v)", rows, err)
+	}
+	var clientID, provider string
+	if err = pool.QueryRow(ctx, `SELECT metadata->>'client_id', metadata->>'provider' FROM audit_logs WHERE org_id=$1 AND action='idp_sync.config_removed'`, org).Scan(&clientID, &provider); err != nil || clientID != "cid" || provider != "microsoft" {
+		t.Fatalf("audit row: client %q provider %q err %v", clientID, provider, err)
+	}
+	// Gone: health, sync, listing and mapping all answer "not configured"; a new save starts again.
+	if _, err = svc.Health(ctx, org, "microsoft"); !hasCode(err, 404, "idp_sync_not_configured") {
+		t.Fatalf("health after removal: %v", err)
+	}
+	if _, err = svc.Trigger(ctx, org, "microsoft"); !hasCode(err, 404, "idp_sync_not_configured") {
+		t.Fatalf("sync after removal: %v", err)
+	}
+	if _, err = svc.DirectoryGroups(ctx, org, "microsoft", ""); !hasCode(err, 404, "idp_sync_not_configured") {
+		t.Fatalf("listing after removal: %v", err)
+	}
+	if _, err = svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Engineering again"}); !hasCode(err, 400, "idp_sync_not_configured") {
+		t.Fatalf("mapping after removal: %v", err)
+	}
+	if err = svc.RemoveConfig(ctx, org, "microsoft"); !hasCode(err, 404, "idp_sync_not_configured") {
+		t.Fatalf("removing twice: %v", err)
+	}
+	mustConfig(t, svc, ctx, org)
+	if h, e := svc.Health(ctx, org, "microsoft"); e != nil || h.LastSyncAt != nil || h.LastSyncError != "" {
+		t.Fatalf("a new configuration carries the old health: %+v %v", h, e)
+	}
+}
+
+// SSO-UX-1 D16 for Okta: the configuration row is what binds the directory to its sign-in connection.
+// Removing it releases the binding and touches nobody: the people directory sync imported keep their
+// account, their membership and their link to the connection.
+func TestSSOUX1RemoveOktaDirectorySyncReleasesTheBindingAndKeepsPeople(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	org, connection, user, group := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	exec(t, pool, `INSERT INTO organizations(id,name,slug) VALUES($1,'Okta',$2)`, org, "ux1-okta-"+org.String()[:13])
+	exec(t, pool, `INSERT INTO sso_connections(id,org_id,name,provider,issuer_url,client_id,client_secret_sealed,enabled,revision,tested_revision) VALUES($1,$2,'Workforce','okta','https://company.okta.com','sso-client','test',false,1,1)`, connection, org)
+	exec(t, pool, `INSERT INTO idp_sync_configs(org_id,provider,client_id,secret_sealed,enabled,okta_org_url,sso_connection_id) VALUES($1,'okta','directory-client','test',true,'https://company.okta.com',$2)`, org, connection)
+	exec(t, pool, `INSERT INTO user_groups(id,org_id,name,origin,idp_provider,idp_group_id) VALUES($1,$2,'Engineering','idp_sync','okta','00gEngineering')`, group, org)
+	exec(t, pool, `INSERT INTO users (id,email,name) VALUES ($1,$2,'Imported')`, user, user.String()[:13]+"@t.io")
+	exec(t, pool, `INSERT INTO memberships (org_id,user_id,role) VALUES ($1,$2,'member')`, org, user)
+	exec(t, pool, `INSERT INTO sso_connection_identities(connection_id,issuer_url,subject,user_id,directory_imported) VALUES($1,'https://company.okta.com','00uImported',$2,true)`, connection, user)
+	svc := newService(t, pool)
+	bound := func() (n int) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM idp_sync_configs WHERE sso_connection_id=$1`, connection).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// The connection cannot be deleted while the directory is bound to it (the database refuses too).
+	if _, err := pool.Exec(ctx, `DELETE FROM sso_connections WHERE id=$1`, connection); err == nil {
+		t.Fatal("the bound connection was deleted")
+	}
+	if err := svc.RemoveConfig(ctx, org, "okta"); !hasCode(err, 409, "groups_mapped") || bound() != 1 {
+		t.Fatalf("removing Okta sync with a mapped group: %v", err)
+	}
+	if err := svc.UnmapGroup(ctx, org, "okta", group); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RemoveConfig(ctx, org, "okta"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if bound() != 0 {
+		t.Fatal("the directory is still bound to the connection")
+	}
+	// The imported person is untouched.
+	var status string
+	var revoked, imported bool
+	if err := pool.QueryRow(ctx, `SELECT u.status, m.access_revoked_at IS NOT NULL, i.directory_imported
+		FROM users u JOIN memberships m ON m.user_id=u.id AND m.org_id=$1
+		JOIN sso_connection_identities i ON i.user_id=u.id AND i.connection_id=$2 WHERE u.id=$3`, org, connection, user).Scan(&status, &revoked, &imported); err != nil {
+		t.Fatalf("the imported person, membership or link is gone: %v", err)
+	}
+	if status != "active" || revoked || !imported {
+		t.Fatalf("the imported person changed: status %s revoked %v imported %v", status, revoked, imported)
+	}
+	// Released: the connection is free to be removed now.
+	if _, err := pool.Exec(ctx, `DELETE FROM sso_connections WHERE id=$1`, connection); err != nil {
+		t.Fatalf("the connection is still held after the binding was released: %v", err)
+	}
+}

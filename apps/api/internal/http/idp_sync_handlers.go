@@ -26,6 +26,7 @@ type idpSyncPort interface {
 	MapGroup(ctx context.Context, orgID uuid.UUID, provider string, in idpsyncspec.MapInput) (sqlc.UserGroup, error)
 	UnmapGroup(ctx context.Context, orgID uuid.UUID, provider string, groupID uuid.UUID) error
 	DirectoryGroups(ctx context.Context, orgID uuid.UUID, provider, q string) ([]idpsyncspec.DirectoryGroup, error)
+	RemoveConfig(ctx context.Context, orgID uuid.UUID, provider string) error
 	PollAll(ctx context.Context)
 }
 
@@ -61,6 +62,23 @@ func (s apiServer) PutIdpSyncConfig(ctx context.Context, req api.PutIdpSyncConfi
 	return api.PutIdpSyncConfig200JSONResponse{
 		Body:    toAPIIdpSyncConfig(view),
 		Headers: api.PutIdpSyncConfig200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
+	}, nil
+}
+
+// RemoveIdpSyncConfig implements DELETE /idp-sync/{provider} (SSO-UX-1 D16), with the permission and
+// gate of the PUT beside it. The service refuses while any group is mapped to the provider.
+func (s apiServer) RemoveIdpSyncConfig(ctx context.Context, req api.RemoveIdpSyncConfigRequestObject) (api.RemoveIdpSyncConfigResponseObject, error) {
+	if _, err := authorize(ctx, req.OrgId, rbac.PermPolicyManage); err != nil {
+		return nil, err
+	}
+	if s.idpSync == nil {
+		return nil, editionRequired()
+	}
+	if err := s.idpSync.RemoveConfig(ctx, req.OrgId, req.Provider); err != nil {
+		return nil, err
+	}
+	return api.RemoveIdpSyncConfig204Response{
+		Headers: api.RemoveIdpSyncConfig204ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
 	}, nil
 }
 

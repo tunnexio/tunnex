@@ -1,20 +1,36 @@
 import { RefreshButton, SecretInput } from "./ui";
 import { CopyableValue } from "./CopyableValue";
-import { connectionCallbackUrl } from "../lib/ssoview";
-import { ssoResultMessages } from "../lib/ssoerrors";
+import {
+  CONNECTION_DISABLE_BEFORE_REMOVING,
+  CONNECTION_REMOVE_CONSEQUENCE,
+  CONNECTION_USAGE_UNKNOWN,
+  connectionCallbackUrl,
+  connectionUsageSentence,
+} from "../lib/ssoview";
+import {
+  isProviderTestResult,
+  readSsoTestResult,
+  ssoResultMessages,
+} from "../lib/ssoerrors";
+import { ConfirmRemoval } from "./ConfirmRemoval";
 import { SiOkta, SiOpenid } from "react-icons/si";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api, apiErrorMessage } from "../lib/api";
 import type { components } from "@tunnex/shared";
 import "./sso-connections.css";
 
 type Connection = components["schemas"]["SsoConnection"];
 type Draft = components["schemas"]["SsoConnectionRequest"];
+type Usage = components["schemas"]["SsoConnectionUsage"];
 export interface SsoConnectionTransport {
   list(org: string): Promise<Connection[]>;
   save(org: string, id: string, draft: Draft): Promise<Connection>;
   test(org: string, id: string, link: boolean): Promise<string>;
   activate(org: string, c: Connection, enabled: boolean): Promise<Connection>;
+  /** How many people sign in through the connection, and how many of them have no password. */
+  usage(org: string, id: string): Promise<Usage>;
+  /** Removes a disabled connection that directory sync does not use, with its links. */
+  remove(org: string, id: string): Promise<void>;
 }
 function failure(error: unknown): never {
   throw new Error(
@@ -57,6 +73,23 @@ const liveTransport: SsoConnectionTransport = {
     if (error || !data) return failure(error);
     return data;
   },
+  async usage(orgId, connectionId) {
+    const { data, error } = await api.GET(
+      "/api/v1/organizations/{orgId}/sso-connections/{connectionId}/usage",
+      { params: { path: { orgId, connectionId } } },
+    );
+    if (error || !data) return failure(error);
+    return data;
+  },
+  async remove(orgId, connectionId) {
+    // The refusals carry the sentence to show: "Disable the connection before removing it.",
+    // "Directory sync uses this connection. Remove directory sync for Okta first."
+    const { error } = await api.DELETE(
+      "/api/v1/organizations/{orgId}/sso-connections/{connectionId}",
+      { params: { path: { orgId, connectionId } } },
+    );
+    if (error) return failure(error);
+  },
 };
 // The sentences are in lib/ssoerrors, beside the sign-in page's, so the two stay in step.
 export { ssoResultMessages };
@@ -90,6 +123,19 @@ export function SsoConnections({
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState(false);
   const [notice, setNotice] = useState("");
+  // SSO-UX-1 D16: the confirmation of a removal, and the count it shows. `null` is "not counted yet",
+  // "failed" is a count that could not be read; neither is zero.
+  const [removing, setRemoving] = useState(false);
+  const [usage, setUsage] = useState<Usage | "failed" | null>(null);
+  const removeReasonId = useId();
+  async function countUsage(id: string) {
+    setUsage(null);
+    try {
+      setUsage(await transport.usage(orgId, id));
+    } catch {
+      setUsage("failed");
+    }
+  }
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -163,12 +209,14 @@ export function SsoConnections({
     setLink(false);
     setError("");
     setNotice("");
+    setRemoving(false);
   }
   // SSO-UX-1 D4: a saved connection carries the server's own callback address. Before the first save
   // it is built from the server's public address, not from the address the console was opened with.
   const callback =
     current?.callback_url ??
     connectionCallbackUrl(publicBaseUrl, window.location.origin);
+  const returned = readSsoTestResult(window.location.search);
   return (
     <section className="sso-workspace" aria-label="Company single sign-on">
       <fieldset disabled={busy} className="sso-request-boundary">
@@ -191,15 +239,13 @@ export function SsoConnections({
             are sent.
           </div>
         )}
-        {new URLSearchParams(window.location.search).get("sso_test") &&
-          new URLSearchParams(window.location.search).get("sso_org") ===
-            orgId && (
-            <p role="status">
-              {ssoResultMessages[
-                new URLSearchParams(window.location.search).get("sso_test")!
-              ] ?? ssoResultMessages.sso_failed}
-            </p>
-          )}
+        {/* The result of a connection test or a link. The result of a test of Google or Microsoft
+            sign-in is shown on that provider's row only (SSO-UX-1 D15). */}
+        {returned && returned.orgId === orgId && !isProviderTestResult(returned) && (
+          <p role="status">
+            {ssoResultMessages[returned.result] ?? ssoResultMessages.sso_failed}
+          </p>
+        )}
         <RefreshButton label="Refresh status" disabled={loading} onClick={() =>
             run(async () => {
               const fresh = await transport.list(orgId);
@@ -546,6 +592,69 @@ export function SsoConnections({
                   </button>
                 </footer>
               </>
+            )}
+            {/* SSO-UX-1 D16: a connection that is disabled can be removed, from any step of managing
+                it. The confirmation says who signs in through it before anything is deleted. */}
+            {current && !removing && (
+              <div className="sso-remove">
+                <button
+                  type="button"
+                  className="sso-danger"
+                  disabled={!canEdit || busy || current.enabled}
+                  aria-describedby={current.enabled ? removeReasonId : undefined}
+                  onClick={() => {
+                    setError("");
+                    setRemoving(true);
+                    void countUsage(current.id);
+                  }}
+                >
+                  Remove connection
+                </button>
+                {current.enabled && (
+                  <p id={removeReasonId} className="sso-hint">
+                    {CONNECTION_DISABLE_BEFORE_REMOVING}
+                  </p>
+                )}
+              </div>
+            )}
+            {current && removing && (
+              <ConfirmRemoval
+                data-testid="sso-connection-remove"
+                question={`Remove ${current.name}?`}
+                consequences={[CONNECTION_REMOVE_CONSEQUENCE]}
+                confirmName={current.name}
+                actionLabel="Remove connection"
+                busyLabel="Removing…"
+                busy={busy}
+                blocked={usage === null || usage === "failed"}
+                onConfirm={() =>
+                  run(async () => {
+                    await transport.remove(orgId, current.id);
+                    setItems((v) => v.filter((i) => i.id !== current.id));
+                    setRemoving(false);
+                    setEditing(false);
+                    setCurrent(null);
+                    setDraft(empty);
+                    setNotice("Connection removed.");
+                  })
+                }
+                onCancel={() => setRemoving(false)}
+              >
+                {usage === null ? (
+                  <p role="status">Counting the people who sign in through it…</p>
+                ) : usage === "failed" ? (
+                  <p role="status">
+                    {CONNECTION_USAGE_UNKNOWN}{" "}
+                    <button type="button" onClick={() => void countUsage(current.id)}>
+                      Count again
+                    </button>
+                  </p>
+                ) : (
+                  <p role="status">
+                    {connectionUsageSentence(usage.linked_people, usage.without_password)}
+                  </p>
+                )}
+              </ConfirmRemoval>
             )}
           </div>
         )}

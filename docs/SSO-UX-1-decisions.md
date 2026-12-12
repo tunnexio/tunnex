@@ -296,6 +296,81 @@ text, which imports people.
 - The broken line in the "status unknown" text is repaired.
 - The comment that un-mapping is not audited is removed; it is.
 
+### D15. Google and Microsoft sign-in can be tested before they are enabled
+
+A saved configuration has "Test sign-in" in its dialog, enabled or not. It sends
+the administrator to the provider with the same redirect address as a real
+sign-in, verifies the answer exactly as a sign-in does, and returns to Settings ›
+Authentication with the result: "The test sign-in worked. Nobody was signed in
+and nothing was changed." or the sentence of D11 for what went wrong. No email
+address is returned or shown.
+
+The result is shown on the row of the provider that was tested, and in its
+dialog, and nowhere else. The button waits for unsaved changes: "Save your
+changes before testing." A test that was started in another session reads "The
+test was started in another session, or you signed out. Start it again."
+
+The return of a test carries `sso_flow=test`, which is how the console tells it
+from the return of linking a Google or Microsoft identity, whose address is
+otherwise the same.
+
+A test signs nobody in, changes no session, creates no account and links
+nothing. The administrator's browser must be the one that started it, as for
+every sign-in.
+
+Enabling does not require a test: deployments that are enabled today stay as
+they are. The dialog says "Test it before you enable it." for a configuration
+that is not enabled.
+
+### D16. What was configured can be removed
+
+- Google or Microsoft sign-in: "Remove" in the dialog of a configuration that is
+  disabled. The administrator types the provider's name. The configuration and
+  its stored secret are deleted. The links between people and their provider
+  accounts are kept, so that configuring the same tenant again lets the same
+  people sign in.
+- An Okta or OpenID Connect connection: "Remove connection" on a connection that
+  is disabled and that directory sync does not use. The confirmation says how
+  many people sign in through it and how many of them have no password; those
+  need an invitation or a password reset afterwards. The connection and its
+  links are deleted.
+- Directory sync: "Remove directory sync" when no group is mapped. The stored
+  credential and the configuration are deleted. Groups that were un-mapped stay
+  as ordinary groups. For Okta the confirmation adds: "The Okta connection stops
+  being managed by directory sync: if it is enabled, a person with a verified
+  email who is not yet a member can then sign in and become a member."
+
+Each confirmation lists what will happen and asks for the name of what is
+removed, as un-mapping a group does.
+
+Each removal is in the audit log. The permissions are those of saving the same
+thing. Nothing is removed while it is in use: an enabled sign-in, a connection
+that directory sync is bound to, a directory with mapped groups are refused
+with a sentence that says what to do first.
+
+### D17. Google directory sync reads every member of a group
+
+The members of a Google group were read one page (200) at a time and only the
+first page was used, so in a larger group the people after the first 200 were
+not added, and were removed if they had been added by hand before the group was
+mapped. All pages are read. A page that fails makes the whole read fail, so
+membership is kept (as for every failed read) rather than cut short.
+
+### D18. A failure after the provider's answer returns to the sign-in page
+
+When the session cannot be created after a successful exchange, the browser was
+left on the callback address with a JSON answer. It is sent to the sign-in page
+with "Company sign-in is not available right now. Ask an administrator."
+
+### D19. The audit log names what changed in a sign-in configuration
+
+`sso.config_updated` ("Sign-in settings changed"), `sso.config_tested`
+("Sign-in settings tested"), `sso.config_removed` ("Sign-in settings removed"),
+`sso.connection_removed` ("Sign-in connection removed") and
+`idp_sync.config_removed` ("Directory sync removed") have titles. "Tenant ID",
+"Secret replaced" (Yes or No), "Outcome", "People linked" and "Issuer" are
+labelled.
+
 ## Not weakened
 
 - Nothing that was refused is accepted, except a save without a secret for a
@@ -308,10 +383,10 @@ text, which imports people.
 
 ## Found and not changed here
 
-- Google and Microsoft sign-in have no test before they are enabled, and cannot
-  be removed, only disabled. Okta and OpenID Connect have a test and cannot be
-  removed either. Moving Google and Microsoft onto connections (SSO-SEC-1,
-  founder question 1) would give them the test.
+- Enabling Google or Microsoft sign-in does not require a test; an Okta or
+  OpenID Connect connection cannot be enabled without one. Google and Microsoft
+  are still configured per provider, one each, and not as connections
+  (SSO-SEC-1, founder question 1).
 - An unmanaged Okta or OpenID Connect connection adds any verified email as a
   member (SSO-SEC-1 row 6).
 - Every organization's enabled connections are on the public sign-in page; the
@@ -319,9 +394,6 @@ text, which imports people.
   one (SSO-SEC-1 row 7).
 - A first sign-in makes a member. Administrators are not told; the audit log has
   `member.jit_joined`.
-- Google directory sync reads one page of a group's members (200).
-- After a successful exchange, a failure to create the session answers JSON at
-  the callback address instead of returning to the sign-in page.
 - The website's guide: Google's steps do not mention the domain list; "Generic
   OIDC does not provision users" and the Microsoft linking sentence do not match
   the product. A change in `tunnex-web`.
@@ -335,13 +407,13 @@ text, which imports people.
 
 ## Verification
 
-Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx` and the existing SSO,
-directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
+Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx`, `ssoux1d15.test.ts`,
+`ssoux1d15.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
 `internal/sso`, `internal/http`, and `internal/session`.
 
 Local results on 2026-12-12:
 
-- Web: type check, production build, full suite (292 files, 4046 tests) with
+- Web: type check, production build, full suite (294 files, 4096 tests) with
   Node 24 in an `en_US` locale. Three tests of the data-retention settings,
   which this change does not touch, fail in an `en_IN` locale ("500,000" is
   written "5,00,000").
@@ -359,7 +431,8 @@ Local results on 2026-12-12:
 
 Not run:
 
-- The end-to-end suite. Two of its files follow the new words.
+- The end-to-end suite. Three of its files follow the new words and the new
+  audit payload.
 - A real directory. The requests to Entra, Google and Okta for the check and
   for the group list are tested against local servers that answer as the
   directories do.
@@ -372,3 +445,11 @@ tutorial: save a directory credential with a wrong secret and with the right
 one; let the browser offer to fill the secret; choose a group from the list;
 disable Microsoft sign-in without the secret; sign in as a person who is not
 assigned.
+
+For D15 to D19: test Microsoft sign-in while it is disabled, with the right and
+with a wrong secret, and see the result on the Microsoft row only; start a
+link, cancel it at the provider, and see its result with the links; remove a
+disabled sign-in configuration and configure the same tenant again; remove a
+disabled connection that people have signed in through, and read the count
+first; un-map every group and remove directory sync; read the five new titles
+and the "Secret replaced" line in the audit log.

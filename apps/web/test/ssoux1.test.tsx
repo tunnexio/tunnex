@@ -1286,6 +1286,8 @@ describe("D4: the connection wizard uses the server's public address before the 
       save: vi.fn(),
       test: vi.fn(),
       activate: vi.fn(),
+      usage: vi.fn(),
+      remove: vi.fn(),
     };
     render(
       <SsoConnections

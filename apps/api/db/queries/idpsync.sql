@@ -7,6 +7,17 @@
 SELECT * FROM idp_sync_configs
 WHERE org_id = $1 AND provider = $2;
 
+-- name: DeleteIdpSyncConfigWithoutGroups :one
+-- SSO-UX-1 D16: remove a directory-sync configuration and its sealed credential. Refused, in the
+-- statement itself, while any group of the organization is still mapped to this provider. For Okta the
+-- row is also what binds the directory to its sign-in connection, so deleting it releases that binding.
+DELETE FROM idp_sync_configs c
+WHERE c.org_id = $1 AND c.provider = $2
+  AND NOT EXISTS (
+      SELECT 1 FROM user_groups g
+      WHERE g.org_id = c.org_id AND g.origin = 'idp_sync' AND g.idp_provider = c.provider)
+RETURNING *;
+
 -- name: ListEnabledIdpSyncConfigs :many
 -- The poller's work-list: every org/provider with sync turned on. Deliberately CROSS-ORG — the
 -- background poller iterates all tenants; each config is reconciled org-scoped downstream.

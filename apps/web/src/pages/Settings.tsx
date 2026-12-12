@@ -48,6 +48,8 @@ import {
   GROUP_SEARCH_FAILED,
   GROUP_SEARCH_RATE_LIMITED,
   PAUSED_TEXT,
+  UNMAP_BEFORE_REMOVING,
+  directoryRemoveConsequences,
   SYNCING_GROUP,
   credentialCheckFailed,
   UNMAP_CONSEQUENCES,
@@ -64,7 +66,14 @@ import {
   type IdpHealth,
 } from "../lib/idpsyncview";
 import {
+  SAVE_BEFORE_TESTING,
   SECRET_NOTE,
+  SSO_DISABLE_BEFORE_REMOVING,
+  TEST_BEFORE_ENABLING,
+  ssoConfigDirty,
+  ssoRemoveConsequences,
+  ssoRemoveErrorCopy,
+  ssoTestStartErrorCopy,
   SSO_CLIENT_ID_REQUIRED,
   SSO_SECRET_REQUIRED,
   SSO_TENANT_REQUIRED,
@@ -79,6 +88,13 @@ import {
 import { CopyableValue } from "../components/CopyableValue";
 import { ProviderNeeds } from "../components/SsoSetupHelp";
 import { IdpGroupPicker, type DirectoryGroupSearch } from "../components/IdpGroupPicker";
+import { ConfirmRemoval, REMOVE_TRIGGER_CLASS } from "../components/ConfirmRemoval";
+import {
+  isProviderTestResult,
+  readSsoTestResult,
+  ssoProviderTestText,
+  withoutSsoTestParams,
+} from "../lib/ssoerrors";
 import {
   RESIZE_ATOMIC_NOTE,
   orphanReasonCopy,
@@ -1234,6 +1250,7 @@ export function IdpSyncSection({
   const [serviceAccountJSON, setServiceAccountJSON] = useState("");
   const [delegatedAdminEmail, setDelegatedAdminEmail] = useState("");
   const [unmapping, setUnmapping] = useState<UserGroup | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [confirmText, setConfirmText] = useState("");
 
   const [oktaOrgUrl, setOktaOrgUrl] = useState("");
@@ -1245,6 +1262,7 @@ export function IdpSyncSection({
   const [connectionRetry, setConnectionRetry] = useState(0);
   const ready = gate.kind === "ready";
   const pausedTextId = useId();
+  const removeReasonId = useId();
   useEffect(() => {
     if (!ready || provider !== "okta") return;
     let cancelled = false;
@@ -1415,7 +1433,8 @@ export function IdpSyncSection({
       return {
         ok: false,
         message:
-          code === "directory_unavailable"
+          // Both carry a fixed sentence of the server's, shown as it is.
+          code === "directory_unavailable" || code === "directory_search_unavailable"
             ? apiErrorMessage(error, GROUP_SEARCH_FAILED)
             : code === "idp_sync_not_configured" || code === "edition_required"
               ? idpErrorCopy(code)
@@ -1486,6 +1505,24 @@ export function IdpSyncSection({
       await loadGroups(() => false);
     });
     return mappedOk;
+  }
+
+  /** SSO-UX-1 D16: the stored credential and the configuration are deleted. Mapped groups refuse it. */
+  async function removeDirectorySync() {
+    return mutate("remove", async () => {
+      const { error } = await directoryAPI.DELETE(
+        "/api/v1/organizations/{orgId}/idp-sync/{provider}",
+        { params: { path: { orgId, provider } } },
+      );
+      if (error) return setErr(idpErrorCopy(apiErrorCode(error)));
+      setRemoving(false);
+      setShowForm(false);
+      // Nothing of the removed credential stays in the form a new one would be typed into.
+      setClientId("");
+      setTenantId("");
+      setDelegatedAdminEmail("");
+      await load(() => false);
+    });
   }
 
   async function unmap(g: UserGroup) {
@@ -1850,6 +1887,42 @@ export function IdpSyncSection({
             onMap={mapGroup}
           />
         </div>
+      )}
+
+      {/* SSO-UX-1 D16: what was configured can be removed, once nothing uses it. */}
+      {state.kind === "configured" && !removing && (
+        <div className="mt-4 border-t border-white/5 pt-3">
+          <button
+            type="button"
+            className={REMOVE_TRIGGER_CLASS}
+            disabled={!canEdit || busy !== null || mapped.length > 0}
+            aria-describedby={mapped.length > 0 ? removeReasonId : undefined}
+            onClick={() => {
+              setErr(null);
+              setRemoving(true);
+            }}
+          >
+            Remove directory sync
+          </button>
+          {mapped.length > 0 && (
+            <p id={removeReasonId} className="mt-1 text-xs text-slate-500">
+              {UNMAP_BEFORE_REMOVING}
+            </p>
+          )}
+        </div>
+      )}
+      {state.kind === "configured" && removing && (
+        <ConfirmRemoval
+          data-testid={`idp-remove-${provider}`}
+          question={`Remove directory sync for ${directoryLabel(provider)}?`}
+          consequences={directoryRemoveConsequences(provider)}
+          confirmName={directoryLabel(provider)}
+          actionLabel="Remove directory sync"
+          busyLabel="Removing…"
+          busy={busy !== null}
+          onConfirm={() => void removeDirectorySync()}
+          onCancel={() => setRemoving(false)}
+        />
       )}
 
       {/* ⛔ THE UNMAP BLAST RADIUS. Check 7b, one screen over from S14.12's cascade: the verb
@@ -2226,6 +2299,31 @@ export function SsoProvider({
   const [enabled, setEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const testReasonId = useId();
+  const removeReasonId = useId();
+  // SSO-UX-1 D15: the result a test of THIS provider returned to Settings with. It is shown on this
+  // row and nowhere else; it is read once, when the row is mounted, and its parameters are then taken
+  // out of the address so a reload does not show it again. The server marks the return of a test
+  // with `sso_flow=test`; a link of the same provider returns without it and is not this row's.
+  const mine = (): string | null => {
+    const returned = readSsoTestResult(window.location.search);
+    return isProviderTestResult(returned) &&
+      returned.provider === provider &&
+      returned.orgId === orgId
+      ? returned.result
+      : null;
+  };
+  const [testResult, setTestResult] = useState<string | null>(mine);
+  useEffect(() => {
+    if (testResult === null || mine() === null) return;
+    window.history.replaceState(
+      window.history.state,
+      "",
+      withoutSsoTestParams(`${window.location.pathname}${window.location.search}${window.location.hash}`),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // load fetches the current (non-secret) config. sso_not_configured (404) is the
   // normal "no config yet" state, not an error. Guarded against setState after
@@ -2254,6 +2352,7 @@ export function SsoProvider({
     if (error) {
       if (apiErrorCode(error) === "sso_not_configured") {
         setConfigured(false); // a real, knowable state
+        setView(null);
         setLoadFailed(false);
         setGated(false);
         return;
@@ -2338,12 +2437,67 @@ export function SsoProvider({
         ssoSaveErrorCopy(apiErrorCode(error), apiErrorMessage(error, "")),
       );
     setClientSecret(""); // never keep the secret in page state after save
+    setTestResult(null); // the result was of the configuration as it was before this save
     await load(() => false); // refresh to pick up the new fingerprint
     onDone?.();
   }
 
+  /** SSO-UX-1 D15: a test of what is SAVED. It signs nobody in; the result returns to this page. */
+  async function startTest() {
+    setErr(null);
+    setTestResult(null);
+    setBusy(true);
+    const { data, error } = await ssoAPI.POST(
+      "/api/v1/organizations/{orgId}/sso/{provider}/test",
+      { params: { path: { orgId, provider } } },
+    );
+    if (error || !data) {
+      setBusy(false);
+      return setErr(ssoTestStartErrorCopy(apiErrorCode(error)));
+    }
+    window.location.assign(data.redirect_url);
+  }
+
+  /** SSO-UX-1 D16: the configuration and its stored secret are deleted. An enabled one refuses it. */
+  async function remove(onDone: () => void) {
+    setErr(null);
+    setBusy(true);
+    const { error } = await ssoAPI.DELETE(
+      "/api/v1/organizations/{orgId}/sso/{provider}",
+      { params: { path: { orgId, provider } } },
+    );
+    setBusy(false);
+    if (error) return setErr(ssoRemoveErrorCopy(apiErrorCode(error)));
+    // Nothing of the removed configuration stays in the form a new one would be typed into.
+    setRemoving(false);
+    setTestResult(null);
+    setConfigured(false);
+    setView(null);
+    setClientId("");
+    setClientSecret("");
+    setTenantId("");
+    setDomains("");
+    setEnabled(true);
+    onDone();
+    await load(() => false);
+  }
+
   // Display name for the provider — also the label prefix that keeps each provider's fields uniquely named.
   const providerName = provider === "microsoft" ? "Microsoft" : "Google";
+  const dirty =
+    configured && view
+      ? ssoConfigDirty(view, { clientId, clientSecret, tenantId, enabled, domains })
+      : false;
+  const testText = testResult === null ? null : ssoProviderTestText(testResult);
+  // On the row, and again at the top of the dialog when it is open.
+  const testNote = testText && (
+    <span
+      role="status"
+      className={`block ${testResult === "verified" ? "text-ink-body" : "text-danger"}`}
+    >
+      {testText}
+    </span>
+  );
 
   // ⛔ THE PLAN ANSWER COMES FIRST, because it is the only one of the four that is certain and static.
   // ⚠ NO RETRY BUTTON: nothing about this changes by asking again, and a retry offered here trains an
@@ -2412,8 +2566,11 @@ export function SsoProvider({
             {provider === "microsoft" && view.tenant_id && (
               <span className="block">Tenant ID: {view.tenant_id}</span>
             )}
+            {testNote}
           </>
-        ) : undefined
+        ) : (
+          testNote ?? undefined
+        )
       }
       value={
         configured && view ? (
@@ -2455,8 +2612,16 @@ export function SsoProvider({
         </>
       )}
     >
-      {() => (
+      {(close) => (
         <div className="space-y-3">
+          {testText && (
+            <p
+              className={`text-sm ${testResult === "verified" ? "text-ink-body" : "text-danger"}`}
+              data-testid={`sso-test-result-${provider}`}
+            >
+              {testText}
+            </p>
+          )}
           {/* SSO-UX-1 D4: the address to register at the provider, built from the server's public
               address and not from the browser's. */}
           <div>
@@ -2567,6 +2732,66 @@ export function SsoProvider({
             />
             {enabledLabel(configured)}
           </label>
+
+          {/* SSO-UX-1 D15: a saved configuration can be tested, enabled or not. The test runs against
+              what is stored, so it waits for unsaved changes to be saved. */}
+          {configured && view && (
+            <div className="border-t border-white/5 pt-3">
+              {!view.enabled && (
+                <p className="mb-2 text-xs text-slate-400">{TEST_BEFORE_ENABLING}</p>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!canEdit || busy || dirty}
+                aria-describedby={dirty ? testReasonId : undefined}
+                onClick={() => void startTest()}
+              >
+                Test sign-in
+              </Button>
+              {dirty && (
+                <p id={testReasonId} className="mt-1 text-xs text-slate-500">
+                  {SAVE_BEFORE_TESTING}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* SSO-UX-1 D16: a configuration that is disabled can be removed. */}
+          {configured && view && !removing && (
+            <div className="border-t border-white/5 pt-3">
+              <button
+                type="button"
+                className={REMOVE_TRIGGER_CLASS}
+                disabled={!canEdit || busy || view.enabled}
+                aria-describedby={view.enabled ? removeReasonId : undefined}
+                onClick={() => {
+                  setErr(null);
+                  setRemoving(true);
+                }}
+              >
+                Remove
+              </button>
+              {view.enabled && (
+                <p id={removeReasonId} className="mt-1 text-xs text-slate-500">
+                  {SSO_DISABLE_BEFORE_REMOVING}
+                </p>
+              )}
+            </div>
+          )}
+          {configured && view && removing && (
+            <ConfirmRemoval
+              data-testid={`sso-remove-${provider}`}
+              question={`Remove ${providerName} sign-in?`}
+              consequences={ssoRemoveConsequences(providerName)}
+              confirmName={providerName}
+              actionLabel="Remove sign-in"
+              busyLabel="Removing…"
+              busy={busy}
+              onConfirm={() => void remove(close)}
+              onCancel={() => setRemoving(false)}
+            />
+          )}
         </div>
       )}
     </SettingDialogRow>

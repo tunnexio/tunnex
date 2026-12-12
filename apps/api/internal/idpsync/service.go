@@ -205,6 +205,41 @@ func (s *Service) UpsertConfig(ctx context.Context, orgID uuid.UUID, provider st
 	return view, nil
 }
 
+// RemoveConfig deletes a provider's directory-sync configuration and its sealed credential (SSO-UX-1
+// D16), and records idp_sync.config_removed. It is refused while any group of the organization is mapped
+// to the provider: mapped groups carry access, and they are un-mapped first, one by one, on purpose.
+//
+// What it deletes is the one idp_sync_configs row. Nothing references that row, so nothing else goes
+// with it: no group, no membership, no account, and for Okta no link between a person and the sign-in
+// connection (sso_connection_identities, including the ones directory sync imported).
+//
+// For Okta the row is also the binding of the directory to its sign-in connection, the thing
+// directory_namespace_locked protects while it exists. Removing the row releases it: the connection is
+// no longer directory-managed, it can be removed, and directory sync can be configured again with any
+// tested and enabled Okta connection.
+func (s *Service) RemoveConfig(ctx context.Context, orgID uuid.UUID, provider string) error {
+	if err := supportedProvider(provider); err != nil {
+		return err
+	}
+	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.DeleteIdpSyncConfigWithoutGroups(ctx, sqlc.DeleteIdpSyncConfigWithoutGroupsParams{OrgID: orgID, Provider: provider})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Nothing was deleted: there is no configuration, or a group is still mapped.
+			if _, e := q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: orgID, Provider: provider}); errors.Is(e, pgx.ErrNoRows) {
+				return apierr.NotFound("idp_sync_not_configured", "directory sync is not configured for this provider")
+			} else if e != nil {
+				return e
+			}
+			return apierr.New(http.StatusConflict, "groups_mapped", "Un-map every group before removing directory sync.")
+		}
+		if err != nil {
+			return err
+		}
+		return s.humanAudit(ctx, q, orgID, "idp_sync.config_removed", "idp_sync_config", provider,
+			map[string]any{"provider": provider, "client_id": row.ClientID})
+	})
+}
+
 // Health returns the two-tier sync health (derived at read time).
 func (s *Service) Health(ctx context.Context, orgID uuid.UUID, provider string) (idpsyncspec.HealthView, error) {
 	if err := supportedProvider(provider); err != nil {

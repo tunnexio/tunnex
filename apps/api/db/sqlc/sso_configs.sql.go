@@ -11,6 +11,39 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteDisabledSSOConfig = `-- name: DeleteDisabledSSOConfig :one
+DELETE FROM sso_configs
+WHERE org_id = $1 AND provider = $2 AND enabled = false
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
+`
+
+type DeleteDisabledSSOConfigParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// SSO-UX-1 D16: remove a provider's configuration and its sealed secret. Only a disabled one is removed,
+// in the statement itself, so a configuration enabled at the same moment is not deleted. Rows of
+// sso_provider_identities are not touched: configuring the same tenant again lets the same people sign in.
+func (q *Queries) DeleteDisabledSSOConfig(ctx context.Context, arg DeleteDisabledSSOConfigParams) (SsoConfig, error) {
+	row := q.db.QueryRow(ctx, deleteDisabledSSOConfig, arg.OrgID, arg.Provider)
+	var i SsoConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.ClientSecretSealed,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantID,
+		&i.SecretFingerprint,
+		&i.AllowedDomains,
+	)
+	return i, err
+}
+
 const deleteSSOLegacyAttachCandidate = `-- name: DeleteSSOLegacyAttachCandidate :exec
 DELETE FROM sso_legacy_attach_candidates WHERE user_id = $1
 `

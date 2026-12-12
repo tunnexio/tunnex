@@ -107,6 +107,73 @@ func (s *Service) SaveConnection(ctx context.Context, actor, org, id uuid.UUID, 
 	})
 	return
 }
+
+// ConnectionUsage is who would be affected by removing a connection (SSO-UX-1 D16).
+type ConnectionUsage struct {
+	LinkedPeople    int64 // people who sign in through this connection
+	WithoutPassword int64 // of those, people with no password: they need an invitation or a reset afterwards
+}
+
+// ConnectionUsage counts the people linked to one connection of this organization.
+func (s *Service) ConnectionUsage(ctx context.Context, org, id uuid.UUID) (ConnectionUsage, error) {
+	c, err := s.q.GetSSOConnection(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && c.OrgID != org) {
+		return ConnectionUsage{}, apierr.NotFound("sso_not_configured", "connection not found")
+	}
+	if err != nil {
+		return ConnectionUsage{}, err
+	}
+	row, err := s.q.SSOConnectionUsage(ctx, sqlc.SSOConnectionUsageParams{OrgID: org, ID: id})
+	if err != nil {
+		return ConnectionUsage{}, err
+	}
+	return ConnectionUsage{LinkedPeople: row.LinkedPeople, WithoutPassword: row.WithoutPassword}, nil
+}
+
+// RemoveConnection deletes a connection and its links in one transaction (SSO-UX-1 D16) and records
+// sso.connection_removed. It is refused while the connection is enabled, and while directory sync is
+// bound to it (that binding decides who may sign in through it and whose accounts it created).
+//
+// People are not deleted or deactivated. Someone who signed in only through this connection keeps their
+// account and membership and needs an invitation or a password reset to sign in again.
+//
+// A sign-in or test that is at the provider when the connection is removed finds no connection at its
+// callback and ends as sso_test_stale, with no account and no session.
+func (s *Service) RemoveConnection(ctx context.Context, actor, org, id uuid.UUID) error {
+	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		c, err := q.LockSSOConnection(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && c.OrgID != org) {
+			return apierr.NotFound("sso_not_configured", "connection not found")
+		}
+		if err != nil {
+			return err
+		}
+		if c.Enabled {
+			return apierr.New(409, "connection_enabled", "Disable the connection before removing it.")
+		}
+		managed, err := q.IsDirectoryManagedConnection(ctx, pgtype.UUID{Bytes: id, Valid: true})
+		if err != nil {
+			return err
+		}
+		if managed {
+			return apierr.New(409, "connection_in_use", "Directory sync uses this connection. Remove directory sync for Okta first.")
+		}
+		links, err := q.DeleteSSOConnectionIdentities(ctx, sqlc.DeleteSSOConnectionIdentitiesParams{OrgID: org, ID: id})
+		if err != nil {
+			return err
+		}
+		removed, err := q.DeleteSSOConnection(ctx, sqlc.DeleteSSOConnectionParams{OrgID: org, ID: id})
+		if err != nil {
+			return err
+		}
+		if removed != 1 {
+			return apierr.New(409, "connection_enabled", "Disable the connection before removing it.")
+		}
+		return audit(ctx, q, org, &actor, "sso.connection_removed", "sso_connection", id.String(),
+			map[string]any{"connection_id": id.String(), "name": c.Name, "provider": c.Provider, "issuer_url": c.IssuerUrl, "linked_people": links})
+	})
+}
+
 func (s *Service) ActivateConnection(ctx context.Context, actor, org, id uuid.UUID, revision int64, enabled bool) (out sqlc.SsoConnection, err error) {
 	err = s.withTx(ctx, func(q *sqlc.Queries) error {
 		var e error

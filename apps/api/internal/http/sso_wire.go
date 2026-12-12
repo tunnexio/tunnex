@@ -58,6 +58,14 @@ func (a *ssoAdapter) StartLink(ctx context.Context, orgID uuid.UUID, provider st
 	return a.svc.StartLink(ctx, orgID, provider, actor, browserBinding)
 }
 
+func (a *ssoAdapter) StartTest(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (string, error) {
+	return a.svc.StartTest(ctx, orgID, provider, actor, browserBinding)
+}
+
+func (a *ssoAdapter) RemoveConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error {
+	return a.svc.Configs().Remove(ctx, actor, orgID, provider)
+}
+
 func (a *ssoAdapter) ProviderLinks(ctx context.Context, orgID, userID uuid.UUID) ([]sso.ProviderLink, error) {
 	return a.svc.ProviderLinks(ctx, orgID, userID)
 }

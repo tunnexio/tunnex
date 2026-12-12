@@ -30,6 +30,8 @@ function transport(): SsoConnectionTransport {
     save: vi.fn(),
     test: vi.fn(),
     activate: vi.fn(),
+    usage: vi.fn(),
+    remove: vi.fn(),
   };
 }
 afterEach(cleanup);

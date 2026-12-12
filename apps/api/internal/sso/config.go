@@ -187,6 +187,35 @@ func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provide
 	})
 }
 
+// Remove deletes a provider's configuration and its sealed secret (SSO-UX-1 D16), and records
+// sso.config_removed in the same transaction. Only a disabled configuration is removed: an enabled one is
+// refused with sso_enabled, so sign-in is turned off first, on purpose. The links between people and
+// their provider accounts (sso_provider_identities) are kept; a later save for the same tenant lets the
+// same people sign in. After a removal the next save is a first save and needs a secret.
+func (c *ConfigService) Remove(ctx context.Context, actor, orgID uuid.UUID, provider string) error {
+	return c.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.DeleteDisabledSSOConfig(ctx, sqlc.DeleteDisabledSSOConfigParams{OrgID: orgID, Provider: provider})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Nothing was deleted: there is no row, or the row is enabled.
+			if _, e := q.GetSSOConfig(ctx, sqlc.GetSSOConfigParams{OrgID: orgID, Provider: provider}); errors.Is(e, pgx.ErrNoRows) {
+				return apierr.NotFound("sso_not_configured", "SSO is not configured for this provider")
+			} else if e != nil {
+				return e
+			}
+			return apierr.New(409, "sso_enabled", "Disable sign-in before removing it.")
+		}
+		if err != nil {
+			return err
+		}
+		tenantID := ""
+		if row.TenantID != nil {
+			tenantID = *row.TenantID
+		}
+		return audit(ctx, q, orgID, &actor, "sso.config_removed", "sso_config", provider,
+			map[string]any{"provider": provider, "client_id": row.ClientID, "tenant_id": tenantID})
+	})
+}
+
 // configAudit is the metadata of sso.config_updated: what was saved, and never the secret or its sealed
 // bytes. tenant_id is the tenant as stored (empty for Google). secret_replaced says whether this save
 // carried a new secret; when false the fingerprint is the kept secret's, so a save that changes only the

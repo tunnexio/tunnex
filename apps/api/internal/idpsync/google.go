@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -45,6 +46,8 @@ type GoogleWorkspaceProvider struct {
 	jwt   *jwt.Config
 	mu    sync.Mutex
 	token *oauth2.Token
+	// memberPageCeiling overrides googleMemberPageCeiling (tests).
+	memberPageCeiling int
 }
 
 func NewGoogleWorkspaceProvider(serviceAccountJSON, delegatedAdminEmail string, doer httpDoer) (*GoogleWorkspaceProvider, error) {
@@ -245,23 +248,69 @@ func (g *GoogleWorkspaceProvider) ListGroups(ctx context.Context, prefix string)
 	return groups, nil
 }
 
+// googleMemberPageCeiling is how many pages of one group's members are read: 500 pages of 200 is
+// 100,000 members. A listing that goes on past it is not trusted and fails; it is never cut short.
+const googleMemberPageCeiling = 500
+
+// ListGroupMembers reads every page of the group's members (SSO-UX-1 D17) and returns them as one set.
+//
+// ⛔ ALL PAGES OR NOTHING. The reconciler removes whoever is not in the set it is given, so a set that
+// stops at the first page removes everyone after it. Every page is followed by its nextPageToken until
+// there is none. A page that fails, a token that repeats and a listing longer than the ceiling all fail
+// the whole read as a transient error (membership kept), and nothing of the pages already read is
+// returned. Only a 404 on the FIRST page means the group is gone; on a later page it is a failed read.
 func (g *GoogleWorkspaceProvider) ListGroupMembers(ctx context.Context, groupID string) ([]DirectoryMember, error) {
-	resp, err := g.get(ctx, "/groups/"+url.PathEscape(groupID)+"/members?includeDerivedMembership=true&roles=MEMBER&maxResults=200")
-	if err != nil {
-		return nil, err
+	ceiling := g.memberPageCeiling
+	if ceiling <= 0 {
+		ceiling = googleMemberPageCeiling
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrGroupGone
+	out := []DirectoryMember{}
+	seen := map[string]bool{}
+	token := ""
+	for page := 0; ; page++ {
+		if page >= ceiling {
+			slog.WarnContext(ctx, "idp_sync_google_member_pages_exceeded", slog.Int("pages", page), slog.Int("members_read", len(out)))
+			return nil, fmt.Errorf("google list group members: more than %d pages; the read was stopped and membership is kept", ceiling)
+		}
+		query := url.Values{"includeDerivedMembership": {"true"}, "roles": {"MEMBER"}, "maxResults": {"200"}}
+		if token != "" {
+			query.Set("pageToken", token)
+		}
+		members, next, err := g.membersPage(ctx, groupID, query, page == 0)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, members...)
+		if next == "" {
+			return out, nil
+		}
+		if seen[next] {
+			return nil, errors.New("google list group members: the page token repeated; the read was stopped and membership is kept")
+		}
+		seen[next] = true
+		token = next
+	}
+}
+
+// membersPage reads one page of a group's members and the token of the next page, empty on the last.
+func (g *GoogleWorkspaceProvider) membersPage(ctx context.Context, groupID string, query url.Values, first bool) ([]DirectoryMember, string, error) {
+	resp, err := g.get(ctx, "/groups/"+url.PathEscape(groupID)+"/members?"+query.Encode())
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode == http.StatusNotFound && first {
+		return nil, "", ErrGroupGone
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("google list group members: status %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("google list group members: status %d", resp.StatusCode)
 	}
 	var page struct {
-		Members []struct{ ID, Email, Status string } `json:"members"`
+		Members       []struct{ ID, Email, Status string } `json:"members"`
+		NextPageToken string                               `json:"nextPageToken"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out := make([]DirectoryMember, 0, len(page.Members))
 	for _, m := range page.Members {
@@ -271,7 +320,7 @@ func (g *GoogleWorkspaceProvider) ListGroupMembers(ctx context.Context, groupID 
 		}
 		out = append(out, DirectoryMember{ExternalID: m.ID, Email: strings.ToLower(m.Email), Status: st})
 	}
-	return out, nil
+	return out, page.NextPageToken, nil
 }
 
 func (g *GoogleWorkspaceProvider) ResolveUserStatus(ctx context.Context, externalID string) (UserStatus, error) {

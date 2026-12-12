@@ -183,3 +183,94 @@ export const PROVIDER_NEEDS: Record<ProviderNeedsKey, readonly string[]> = {
     "An administrator for the service account to act as.",
   ],
 };
+
+// ── SSO-UX-1 D15: testing a saved configuration ──────────────────────────────────────────
+
+export const SAVE_BEFORE_TESTING = "Save your changes before testing.";
+export const TEST_BEFORE_ENABLING = "Test it before you enable it.";
+
+/**
+ * Whether the dialog holds something that is not saved. The test runs against what is stored, so it is
+ * not offered while what is on screen differs from it.
+ */
+export function ssoConfigDirty(
+  view: {
+    client_id: string;
+    tenant_id?: string;
+    enabled: boolean;
+    allowed_domains?: string[];
+  },
+  form: {
+    clientId: string;
+    clientSecret: string;
+    tenantId: string;
+    enabled: boolean;
+    domains: string;
+  },
+): boolean {
+  return (
+    form.clientId.trim() !== view.client_id ||
+    form.clientSecret !== "" ||
+    form.tenantId.trim() !== (view.tenant_id ?? "") ||
+    form.enabled !== view.enabled ||
+    parseAllowedDomains(form.domains).join(",") !==
+      (view.allowed_domains ?? []).join(",")
+  );
+}
+
+/** A test that could not be started, by code. The server's message is not shown. */
+export function ssoTestStartErrorCopy(code: string | null | undefined): string {
+  switch (code) {
+    case "sso_tenant_required":
+      return SSO_TENANT_REQUIRED;
+    case "sso_discovery_failed":
+      return "The identity provider could not be reached. Try again in a few minutes.";
+    case "sso_not_configured":
+      return "Save the configuration before testing it.";
+    default:
+      return "The test could not be started.";
+  }
+}
+
+// ── SSO-UX-1 D16: removing what was configured ───────────────────────────────────────────
+
+export const SSO_DISABLE_BEFORE_REMOVING = "Disable sign-in before removing it.";
+export const CONNECTION_DISABLE_BEFORE_REMOVING =
+  "Disable the connection before removing it.";
+
+/** What removing Google or Microsoft sign-in does, said before it is done. */
+export function ssoRemoveConsequences(providerName: string): string[] {
+  return [
+    "The configuration and its stored secret are deleted.",
+    "People keep their link to their provider account. Configure the same tenant again and they can sign in as before.",
+    `Until then they cannot sign in with ${providerName}.`,
+  ];
+}
+
+export function ssoRemoveErrorCopy(code: string | null | undefined): string {
+  return code === "sso_enabled"
+    ? SSO_DISABLE_BEFORE_REMOVING
+    : "Could not remove the sign-in settings.";
+}
+
+export const CONNECTION_REMOVE_CONSEQUENCE =
+  "The connection and the links of the people who sign in through it are deleted. Nobody is deleted or deactivated.";
+export const CONNECTION_USAGE_UNKNOWN =
+  "The people who sign in through this connection could not be counted.";
+
+/**
+ * How many people sign in through a connection, and how many of them have no other way in. The counts
+ * are the server's (`GET …/usage`).
+ */
+export function connectionUsageSentence(
+  linkedPeople: number,
+  withoutPassword: number,
+): string {
+  if (linkedPeople <= 0) return "Nobody signs in through this connection.";
+  const needs = "no password and will need an invitation or a password reset.";
+  if (linkedPeople === 1)
+    return `1 person signs in through this connection. They have ${withoutPassword > 0 ? needs : "a password."}`;
+  const first = `${linkedPeople} people sign in through this connection.`;
+  if (withoutPassword <= 0) return `${first} All of them have a password.`;
+  return `${first} ${withoutPassword} of them ${withoutPassword === 1 ? "has" : "have"} ${needs}`;
+}

@@ -2573,6 +2573,50 @@ paths:
           description: Saved.
           headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
         default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeSsoConfig
+      summary: Remove an SSO provider's configuration and its stored secret (enterprise)
+      description: >-
+        SSO-UX-1 D16. Permission and gates of saving the configuration (org:update). Only a disabled
+        configuration is removed: 409 sso_enabled ("Disable sign-in before removing it.") while it is
+        enabled; 404 sso_not_configured when nothing is saved. The links between people and their
+        provider accounts are kept, so configuring the same tenant again lets the same people sign
+        in. Afterwards a save is a first save and needs a secret. Audited as sso.config_removed.
+      tags: [sso]
+      responses:
+        "204":
+          description: Removed.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/organizations/{orgId}/sso/{provider}/test:
+    parameters:
+      - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: provider, in: path, required: true, schema: { type: string, enum: [google, microsoft] } }
+    post:
+      operationId: testSsoProvider
+      summary: Start a test sign-in with a saved Google or Microsoft configuration (enterprise)
+      description: >-
+        SSO-UX-1 D15. Permission and gates of saving the configuration (org:update), from a signed-in
+        browser session. Works for a saved configuration whether or not it is enabled; 404
+        sso_not_configured when nothing is saved; 400 sso_tenant_required and 400
+        sso_discovery_failed as at sign-in. The answer is the provider's address, as for a link. The
+        callback (/api/v1/auth/sso/{provider}/callback) verifies the provider's answer exactly as a
+        sign-in does and stops: nobody is signed in, no session changes, no account, membership or
+        link is created. It returns to
+        /settings?section=authentication&sso_flow=test&sso_test=<result>&sso_org=<orgId>&sso_provider=<provider>,
+        where <result> is `verified` or a failure code; `sso_flow=test` tells it from a link's result,
+        which has no such parameter. Nothing about the identity the provider
+        returned is in that address. Audited as sso.config_tested with the outcome.
+      tags: [sso]
+      security: [{cookieAuth: []}]
+      responses:
+        "200":
+          description: The provider redirect for a browser-bound test flow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoRedirect" }
+        default: { $ref: "#/components/responses/Error" }
 
   /api/v1/organizations/{orgId}/sso/{provider}/link:
     parameters:
@@ -2635,6 +2679,40 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SsoConnection" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeSsoConnection
+      summary: Remove an Okta or OpenID Connect connection and its links
+      description: >-
+        SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 409 connection_enabled
+        ("Disable the connection before removing it.") while it is enabled; 409 connection_in_use
+        ("Directory sync uses this connection. Remove directory sync for Okta first.") while directory
+        sync is bound to it; 404 sso_not_configured for an unknown connection. The connection and the
+        links of people to it are deleted in one transaction. People are not deleted or deactivated;
+        those without a password need an invitation or a password reset afterwards. Audited as
+        sso.connection_removed.
+      tags: [sso]
+      responses:
+        "204":
+          description: Removed.
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/organizations/{orgId}/sso-connections/{connectionId}/usage:
+    parameters:
+      - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getSsoConnectionUsage
+      summary: How many people sign in through a connection, for the confirmation of removing it
+      description: >-
+        SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 404 sso_not_configured
+        for an unknown connection.
+      tags: [sso]
+      responses:
+        "200":
+          description: The people linked to this connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoConnectionUsage" }
         default: { $ref: "#/components/responses/Error" }
   /api/v1/organizations/{orgId}/sso-connections/{connectionId}/activation:
     parameters:
@@ -5206,6 +5284,22 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/IdpSyncConfig" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeIdpSyncConfig
+      summary: Remove a directory-sync configuration and its stored credential (enterprise)
+      description: >-
+        SSO-UX-1 D16. Permission and gates of saving the credential (policy:manage). 409 groups_mapped
+        ("Un-map every group before removing directory sync.") while any group is mapped to this
+        provider; 404 idp_sync_not_configured when nothing is saved. Only the configuration and its
+        sealed credential are deleted: no group, membership, account or sign-in link. For Okta this
+        also releases the binding of the directory to its sign-in connection. Audited as
+        idp_sync.config_removed. Open build → 403 edition_required.
+      tags: [policy]
+      responses:
+        "204":
+          description: Removed.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
         default: { $ref: "#/components/responses/Error" }
 
   /api/v1/organizations/{orgId}/idp-sync/{provider}/health:
@@ -17528,6 +17622,14 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/SsoConnection" }
+
+    # SSO-UX-1 D16: who is affected by removing a connection.
+    SsoConnectionUsage:
+      type: object
+      required: [linked_people, without_password]
+      properties:
+        linked_people: { type: integer, format: int64, minimum: 0, description: People who sign in through this connection. }
+        without_password: { type: integer, format: int64, minimum: 0, description: "Of those, people with no password. They need an invitation or a password reset after the connection is removed." }
 
     SsoConfigRequest:
       type: object

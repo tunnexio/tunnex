@@ -16,6 +16,13 @@ export const ACCOUNT_DEACTIVATED = "This account has been deactivated.";
 const CANCELLED_OR_REFUSED =
   "Company sign-in was cancelled or refused by your identity provider. Try again, or ask your administrator whether you are assigned to Tunnex there.";
 
+/**
+ * A sign-in that could not start, or could not finish for a reason that is not the person's. Declared
+ * here, above the maps that use it.
+ */
+export const SSO_START_FALLBACK =
+  "Company sign-in is not available right now. Ask an administrator.";
+
 const PROVIDER_REFUSED =
   "Your identity provider refused this sign-in. Ask your administrator whether you are assigned to Tunnex there.";
 const CHANGED_WHILE_SIGNING_IN =
@@ -50,6 +57,8 @@ export const SSO_LOGIN_ERRORS: Record<string, string> = {
   sso_not_configured: CHANGED_WHILE_SIGNING_IN,
   sso_test_stale: CHANGED_WHILE_SIGNING_IN,
   sso_discovery_failed: PROVIDER_UNREACHABLE,
+  // SSO-UX-1 D18: the provider's answer was accepted and the session could not be created.
+  sso_unavailable: SSO_START_FALLBACK,
   // At the callback this is a lapsed licence: existing members sign in, nobody new is added.
   edition_required:
     "New people cannot be added to this organization right now. Ask an administrator.",
@@ -67,9 +76,6 @@ export function ssoLoginErrorText(code: string): string {
  * shown: it is written for an administrator ("Microsoft SSO requires your organization's Entra tenant
  * ID; shared endpoints are not supported") and is read by whoever opens the sign-in page.
  */
-export const SSO_START_FALLBACK =
-  "Company sign-in is not available right now. Ask an administrator.";
-
 const SSO_START_ERRORS: Record<string, string> = {
   // The one start failure the person can act on: the page then shows the organization field.
   sso_org_ambiguous:
@@ -115,3 +121,87 @@ export const ssoResultMessages: Record<string, string> = {
   sso_failed:
     "Sign-in could not be completed. Retry, or ask your administrator to check the provider configuration.",
 };
+
+// ── SSO-UX-1 D15: the test of Google or Microsoft sign-in ────────────────────────────────
+
+/** A test signs nobody in and returns no email address, so the sentence names no one. */
+export const SSO_TEST_WORKED =
+  "The test sign-in worked. Nobody was signed in and nothing was changed.";
+
+const SSO_TEST_RESULTS: Record<string, string> = {
+  verified: SSO_TEST_WORKED,
+  // About the administrator's own session, not about the provider.
+  sso_test_stale:
+    "The test was started in another session, or you signed out. Start it again.",
+  forbidden: "You no longer have permission to change sign-in settings.",
+};
+
+/** What the sign-in page would say, for the failures a test shares with a sign-in (D11). */
+const SSO_TEST_AS_SIGN_IN = [
+  "sso_consent_denied",
+  "sso_provider_refused",
+  "sso_verification_failed",
+  "idp_email_unverified",
+  "sso_domain_not_allowed",
+  "sso_not_configured",
+  "sso_discovery_failed",
+];
+
+const SSO_TEST_FAILED =
+  "The test sign-in could not be completed. Check the client ID, the secret and the redirect URI, then test again.";
+
+/** The sentence for the result a test returns to Settings with. Never the code itself. */
+export function ssoProviderTestText(result: string): string {
+  if (SSO_TEST_RESULTS[result]) return SSO_TEST_RESULTS[result];
+  if (SSO_TEST_AS_SIGN_IN.includes(result)) return SSO_LOGIN_ERRORS[result];
+  return SSO_TEST_FAILED;
+}
+
+export type SsoTestResult = {
+  result: string;
+  orgId: string | null;
+  /** google or microsoft when the flow was theirs (a link or a test); null for a connection. */
+  provider: "google" | "microsoft" | null;
+  /** "test" when the server marks the return as that of a test of Google or Microsoft sign-in. */
+  flow: string | null;
+};
+
+/**
+ * The result a flow returned to Settings with, read by parameter name:
+ * `?sso_test=…&sso_org=…[&sso_provider=…][&sso_flow=test]`.
+ *
+ * A connection test carries no `sso_provider`. Linking a Google or Microsoft identity (SSO-SEC-1 D5)
+ * and testing Google or Microsoft sign-in (SSO-UX-1 D15) both carry it, with the same result codes;
+ * the return of a test also carries `sso_flow=test`.
+ */
+export function readSsoTestResult(search: string): SsoTestResult | null {
+  const params = new URLSearchParams(search);
+  const result = params.get("sso_test");
+  if (!result) return null;
+  const provider = params.get("sso_provider");
+  return {
+    result,
+    orgId: params.get("sso_org"),
+    provider: provider === "google" || provider === "microsoft" ? provider : null,
+    flow: params.get("sso_flow"),
+  };
+}
+
+/** The address without the parameters of a result that has been read. Path, other parameters and hash stay. */
+export function withoutSsoTestParams(address: string): string {
+  const url = new URL(address, "http://local");
+  for (const key of ["sso_test", "sso_org", "sso_provider", "sso_flow"])
+    url.searchParams.delete(key);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+/**
+ * Whether a returned result is that of a test of Google or Microsoft sign-in, and so belongs to that
+ * provider's row and to nothing else. Only the server's `sso_flow=test` says so: a link of the same
+ * provider returns with the same parameters and codes, and is shown with the links.
+ */
+export function isProviderTestResult(
+  returned: SsoTestResult | null,
+): returned is SsoTestResult & { provider: "google" | "microsoft" } {
+  return Boolean(returned) && returned!.flow === "test" && returned!.provider !== null;
+}

@@ -44,3 +44,24 @@ INSERT INTO sso_connection_identities (connection_id,issuer_url,subject,user_id,
 -- lint:cross-org — minimal public login choices; explicit IDs prevent tenant guessing.
 SELECT id,name,provider FROM sso_connections
 WHERE enabled=true AND tested_revision=revision ORDER BY name,id;
+
+-- name: SSOConnectionUsage :one
+-- SSO-UX-1 D16: how many people sign in through this connection of this organization, and how many of
+-- them have no password and so need an invitation or a password reset when it is removed.
+SELECT count(*)::bigint AS linked_people,
+       (count(*) FILTER (WHERE u.password_hash IS NULL))::bigint AS without_password
+FROM sso_connection_identities i
+JOIN sso_connections c ON c.id = i.connection_id
+JOIN users u ON u.id = i.user_id
+WHERE c.org_id = $1 AND c.id = $2 AND u.deleted_at IS NULL;
+
+-- name: DeleteSSOConnectionIdentities :execrows
+-- SSO-UX-1 D16: the links of one connection of one organization. People are not deleted.
+DELETE FROM sso_connection_identities i
+USING sso_connections c
+WHERE c.id = i.connection_id AND c.org_id = $1 AND c.id = $2;
+
+-- name: DeleteSSOConnection :execrows
+-- SSO-UX-1 D16: only a disabled connection is removed. idp_sync_configs references it with ON DELETE
+-- RESTRICT, so a connection that directory sync is bound to cannot be deleted even by mistake.
+DELETE FROM sso_connections WHERE org_id = $1 AND id = $2 AND enabled = false;

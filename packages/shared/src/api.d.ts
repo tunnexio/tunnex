@@ -2539,6 +2539,33 @@ export interface paths {
         /** Configure an SSO provider for an organization (enterprise) */
         put: operations["setSsoConfig"];
         post?: never;
+        /**
+         * Remove an SSO provider's configuration and its stored secret (enterprise)
+         * @description SSO-UX-1 D16. Permission and gates of saving the configuration (org:update). Only a disabled configuration is removed: 409 sso_enabled ("Disable sign-in before removing it.") while it is enabled; 404 sso_not_configured when nothing is saved. The links between people and their provider accounts are kept, so configuring the same tenant again lets the same people sign in. Afterwards a save is a first save and needs a secret. Audited as sso.config_removed.
+         */
+        delete: operations["removeSsoConfig"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/sso/{provider}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "google" | "microsoft";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a test sign-in with a saved Google or Microsoft configuration (enterprise)
+         * @description SSO-UX-1 D15. Permission and gates of saving the configuration (org:update), from a signed-in browser session. Works for a saved configuration whether or not it is enabled; 404 sso_not_configured when nothing is saved; 400 sso_tenant_required and 400 sso_discovery_failed as at sign-in. The answer is the provider's address, as for a link. The callback (/api/v1/auth/sso/{provider}/callback) verifies the provider's answer exactly as a sign-in does and stops: nobody is signed in, no session changes, no account, membership or link is created. It returns to /settings?section=authentication&sso_flow=test&sso_test=<result>&sso_org=<orgId>&sso_provider=<provider>, where <result> is `verified` or a failure code; `sso_flow=test` tells it from a link's result, which has no such parameter. Nothing about the identity the provider returned is in that address. Audited as sso.config_tested with the outcome.
+         */
+        post: operations["testSsoProvider"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2615,6 +2642,33 @@ export interface paths {
         };
         get?: never;
         put: operations["saveSsoConnection"];
+        post?: never;
+        /**
+         * Remove an Okta or OpenID Connect connection and its links
+         * @description SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 409 connection_enabled ("Disable the connection before removing it.") while it is enabled; 409 connection_in_use ("Directory sync uses this connection. Remove directory sync for Okta first.") while directory sync is bound to it; 404 sso_not_configured for an unknown connection. The connection and the links of people to it are deleted in one transaction. People are not deleted or deactivated; those without a password need an invitation or a password reset afterwards. Audited as sso.connection_removed.
+         */
+        delete: operations["removeSsoConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/sso-connections/{connectionId}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * How many people sign in through a connection, for the confirmation of removing it
+         * @description SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 404 sso_not_configured for an unknown connection.
+         */
+        get: operations["getSsoConnectionUsage"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -4465,7 +4519,11 @@ export interface paths {
         /** Connect / update a directory-sync provider credential (enterprise) */
         put: operations["putIdpSyncConfig"];
         post?: never;
-        delete?: never;
+        /**
+         * Remove a directory-sync configuration and its stored credential (enterprise)
+         * @description SSO-UX-1 D16. Permission and gates of saving the credential (policy:manage). 409 groups_mapped ("Un-map every group before removing directory sync.") while any group is mapped to this provider; 404 idp_sync_not_configured when nothing is saved. Only the configuration and its sealed credential are deleted: no group, membership, account or sign-in link. For Okta this also releases the binding of the directory to its sign-in connection. Audited as idp_sync.config_removed. Open build → 403 edition_required.
+         */
+        delete: operations["removeIdpSyncConfig"];
         options?: never;
         head?: never;
         patch?: never;
@@ -14776,6 +14834,18 @@ export interface components {
         SsoConnectionList: {
             items: components["schemas"]["SsoConnection"][];
         };
+        SsoConnectionUsage: {
+            /**
+             * Format: int64
+             * @description People who sign in through this connection.
+             */
+            linked_people: number;
+            /**
+             * Format: int64
+             * @description Of those, people with no password. They need an invitation or a password reset after the connection is removed.
+             */
+            without_password: number;
+        };
         SsoConfigRequest: {
             /** @description Stored without surrounding spaces. */
             client_id: string;
@@ -19902,6 +19972,53 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    removeSsoConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "google" | "microsoft";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    testSsoProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "google" | "microsoft";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider redirect for a browser-bound test flow. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoRedirect"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     linkSsoProvider: {
         parameters: {
             query?: never;
@@ -19996,6 +20113,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SsoConnection"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeSsoConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSsoConnectionUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The people linked to this connection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoConnectionUsage"];
                 };
             };
             default: components["responses"]["Error"];
@@ -22751,6 +22914,29 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["IdpSyncConfig"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeIdpSyncConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "microsoft" | "google" | "okta";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

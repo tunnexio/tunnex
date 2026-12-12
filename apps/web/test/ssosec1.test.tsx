@@ -82,6 +82,8 @@ describe("SSO-SEC-1 D9: a refused sign-in says what to do", () => {
     sso_not_configured: /changed or turned off while you were signing in/,
     sso_test_stale: /changed or turned off while you were signing in/,
     sso_discovery_failed: /could not be reached\. Try again in a few minutes/,
+    // SSO-UX-1 D18: the session could not be created after the provider's answer.
+    sso_unavailable: /^Company sign-in is not available right now\. Ask an administrator\.$/,
     invalid_state: /expired or belongs to another browser/,
     sso_consent_denied: /was cancelled or refused by your identity provider/,
   };

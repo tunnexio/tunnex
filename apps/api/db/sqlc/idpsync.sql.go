@@ -201,6 +201,46 @@ func (q *Queries) DeleteGroupMembersByGroup(ctx context.Context, arg DeleteGroup
 	return result.RowsAffected(), nil
 }
 
+const deleteIdpSyncConfigWithoutGroups = `-- name: DeleteIdpSyncConfigWithoutGroups :one
+DELETE FROM idp_sync_configs c
+WHERE c.org_id = $1 AND c.provider = $2
+  AND NOT EXISTS (
+      SELECT 1 FROM user_groups g
+      WHERE g.org_id = c.org_id AND g.origin = 'idp_sync' AND g.idp_provider = c.provider)
+RETURNING id, org_id, provider, client_id, secret_sealed, tenant_id, enabled, last_sync_at, last_sync_ok, last_sync_error, created_at, updated_at, delegated_admin_email, okta_org_url, sso_connection_id
+`
+
+type DeleteIdpSyncConfigWithoutGroupsParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// SSO-UX-1 D16: remove a directory-sync configuration and its sealed credential. Refused, in the
+// statement itself, while any group of the organization is still mapped to this provider. For Okta the
+// row is also what binds the directory to its sign-in connection, so deleting it releases that binding.
+func (q *Queries) DeleteIdpSyncConfigWithoutGroups(ctx context.Context, arg DeleteIdpSyncConfigWithoutGroupsParams) (IdpSyncConfig, error) {
+	row := q.db.QueryRow(ctx, deleteIdpSyncConfigWithoutGroups, arg.OrgID, arg.Provider)
+	var i IdpSyncConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.SecretSealed,
+		&i.TenantID,
+		&i.Enabled,
+		&i.LastSyncAt,
+		&i.LastSyncOk,
+		&i.LastSyncError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DelegatedAdminEmail,
+		&i.OktaOrgUrl,
+		&i.SsoConnectionID,
+	)
+	return i, err
+}
+
 const getIdpSyncConfig = `-- name: GetIdpSyncConfig :one
 
 SELECT id, org_id, provider, client_id, secret_sealed, tenant_id, enabled, last_sync_at, last_sync_ok, last_sync_error, created_at, updated_at, delegated_admin_email, okta_org_url, sso_connection_id FROM idp_sync_configs

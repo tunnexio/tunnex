@@ -21,6 +21,14 @@ SET client_id = $3,
 WHERE org_id = $1 AND provider = $2
 RETURNING *;
 
+-- name: DeleteDisabledSSOConfig :one
+-- SSO-UX-1 D16: remove a provider's configuration and its sealed secret. Only a disabled one is removed,
+-- in the statement itself, so a configuration enabled at the same moment is not deleted. Rows of
+-- sso_provider_identities are not touched: configuring the same tenant again lets the same people sign in.
+DELETE FROM sso_configs
+WHERE org_id = $1 AND provider = $2 AND enabled = false
+RETURNING *;
+
 -- name: GetSSOConfig :one
 SELECT * FROM sso_configs
 WHERE org_id = $1 AND provider = $2;

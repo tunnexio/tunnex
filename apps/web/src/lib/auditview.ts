@@ -170,6 +170,12 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   "auth.password_changed": "Password changed",
   "auth.password_reset": "Password reset with an emailed link",
   "gateway_endpoint.updated": "Gateway control address changed",
+  // SSO-UX-1 D19: "Config updated" did not say whose configuration.
+  "sso.config_updated": "Sign-in settings changed",
+  "sso.config_tested": "Sign-in settings tested",
+  "sso.config_removed": "Sign-in settings removed",
+  "sso.connection_removed": "Sign-in connection removed",
+  "idp_sync.config_removed": "Directory sync removed",
   // OBS-UX-1 D7: "Admin reset" did not say what was reset.
   "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
@@ -229,9 +235,24 @@ const TARGET_KINDS: Record<string, string> = {
   cli_credential: "CLI credential", site: "Site",
 };
 
+// SSO-UX-1 D19: keys whose words, read off the key, are not what a person would call the field.
+const DETAIL_LABELS: Record<string, string> = {
+  linked_people: "People linked",
+  issuer_url: "Issuer",
+};
+
 /** A recorded detail's key as words: "tool_name" reads "Tool name". */
 export function auditDetailLabel(key: string): string {
-  return sentenceCase(keyWords(key));
+  return DETAIL_LABELS[key] ?? sentenceCase(keyWords(key));
+}
+
+/**
+ * A recorded value in words, for the few details where the raw value is not what a person reads.
+ * null means "show the value as recorded".
+ */
+export function auditDetailText(key: string, value: unknown): string | null {
+  if (key === "secret_replaced" && typeof value === "boolean") return value ? "Yes" : "No";
+  return null;
 }
 
 type AuditTarget = { target_type?: string | null; target_id?: string | null; target_name?: string | null };

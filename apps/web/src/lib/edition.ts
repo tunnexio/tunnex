@@ -43,6 +43,7 @@ export const ENTERPRISE_PATHS: readonly string[] = [
   "/api/v1/organizations/{orgId}/resources",
   "/api/v1/organizations/{orgId}/resources/{resourceId}",
   "/api/v1/organizations/{orgId}/sso/{provider}",
+  "/api/v1/organizations/{orgId}/sso/{provider}/test",
   "/api/v1/organizations/{orgId}/zero-trust-mode",
   "/api/v1/auth/sso/{provider}/start",
   "/api/v1/auth/sso/{provider}/callback",
