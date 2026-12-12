@@ -318,6 +318,59 @@ describe("D19: the outcome of a test reads as a phrase, not a code", () => {
   });
 });
 
+describe("D19: the audit log names what happened to directory sync", () => {
+  it("titles", () => {
+    const titles: Record<string, string> = {
+      "idp_sync.config_updated": "Directory sync credential saved",
+      "idp_sync.group_mapped": "Directory group mapped",
+      "idp_sync.group_unmapped": "Directory group un-mapped",
+      "idp_sync.activation_changed": "Directory sync paused or resumed",
+      "idp_sync.config_removed": "Directory sync removed",
+      "group.member_synced_added": "Member added by directory sync",
+      "group.member_synced_removed": "Member removed by directory sync",
+    };
+    for (const [action, title] of Object.entries(titles)) {
+      expect(auditActionLabel(action)).toBe(title);
+      expect(auditChangeLabel({ action, details: {} })).toBe(title);
+    }
+  });
+
+  it("field labels of a mapping, and only of a mapping", () => {
+    const mapped = "idp_sync.group_mapped";
+    expect(auditDetailLabel("idp_group_id", mapped)).toBe("Directory group ID");
+    expect(auditDetailLabel("group_name", mapped)).toBe("Tunnex group");
+    expect(auditDetailLabel("created", mapped)).toBe("New group");
+    expect(auditDetailLabel("members_removed", "idp_sync.group_unmapped")).toBe(
+      "Members removed",
+    );
+    // "created" on any other event is that event's own word.
+    expect(auditDetailLabel("created", "something.else")).toBe("Created");
+    expect(auditDetailLabel("created")).toBe("Created");
+    expect(auditDetailLabel("group_name", "something.else")).toBe("Group name");
+  });
+
+  it("Yes and No, and the directory by its name", () => {
+    expect(auditDetailText("created", true, "idp_sync.group_mapped")).toBe("Yes");
+    expect(auditDetailText("created", false, "idp_sync.group_mapped")).toBe("No");
+    expect(auditDetailText("enabled", true, "idp_sync.activation_changed")).toBe("Yes");
+    expect(auditDetailText("enabled", false, "idp_sync.activation_changed")).toBe("No");
+    for (const action of [
+      "idp_sync.config_updated",
+      "idp_sync.group_mapped",
+      "idp_sync.group_unmapped",
+      "idp_sync.config_removed",
+    ]) {
+      expect(auditDetailText("provider", "microsoft", action)).toBe("Microsoft Entra");
+      expect(auditDetailText("provider", "google", action)).toBe("Google Workspace");
+      expect(auditDetailText("provider", "okta", action)).toBe("Okta");
+      expect(auditDetailText("provider", "something", action)).toBeNull();
+    }
+    // A sign-in provider is not a directory: "microsoft" there is Microsoft sign-in, as recorded.
+    expect(auditDetailText("provider", "microsoft", "sso.config_updated")).toBeNull();
+    expect(auditDetailText("created", true, "something.else")).toBeNull();
+  });
+});
+
 describe("the test endpoint is an enterprise path", () => {
   it("is registered", () => {
     expect(isEnterprisePath("/api/v1/organizations/{orgId}/sso/{provider}/test")).toBe(true);

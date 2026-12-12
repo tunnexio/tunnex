@@ -398,6 +398,7 @@ export function Modal({
   children,
   actions,
   error,
+  footerNote,
   size = "default",
   showClose = false,
   placement = "center",
@@ -409,6 +410,11 @@ export function Modal({
    * it is on screen where the person just pressed (SSO-UX-1 D7).
    */
   error?: ReactNode;
+  /**
+   * One or two short lines about the buttons (why one is disabled, advice before pressing one), above
+   * them and outside the scrolling body, so they are read where the buttons are.
+   */
+  footerNote?: ReactNode;
   /** Explicit opener for dialogs opened after an asynchronous, disabled trigger. */
   returnFocusTo?: HTMLElement | null;
   danger?: boolean;
@@ -443,7 +449,8 @@ export function Modal({
           </div>
           <div className="tnx-modal-body mt-4 min-h-0 overflow-y-auto text-sm text-ink-body">{children}</div>
           {error ? <div className="tnx-modal-error mt-4 shrink-0"><ErrorText>{error}</ErrorText></div> : null}
-          {actions && <div className="tnx-modal-actions mt-6 flex shrink-0 flex-wrap justify-end gap-2">{actions}</div>}
+          {footerNote ? <div className="tnx-modal-footer-note mt-4 shrink-0 text-xs text-ink-secondary">{footerNote}</div> : null}
+          {actions && <div className={cn("tnx-modal-actions flex shrink-0 flex-wrap items-center justify-end gap-2", footerNote ? "mt-2" : "mt-6")}>{actions}</div>}
         </Dialog.Content>
       </Dialog.Overlay>
     </Dialog.Portal>
@@ -766,6 +773,7 @@ export function SettingDialogRow({
   dialogTitle,
   dialogSize = "default",
   disabled = false,
+  footerNote,
   error,
   "data-testid": testId,
   children,
@@ -783,6 +791,8 @@ export function SettingDialogRow({
   /** Defaults to the row's label — the dialog should be named the thing it edits. */
   dialogTitle?: string;
   disabled?: boolean;
+  /** Short lines about the dialog's buttons, shown above them (see `Modal`). */
+  footerNote?: ReactNode;
   /**
    * Why the last change failed. While the dialog is open it is shown INSIDE the dialog, above its
    * buttons; the row behind the dialog is not where the administrator is looking (SSO-UX-1 D7). With the
@@ -819,6 +829,7 @@ export function SettingDialogRow({
           onDismiss={close}
           actions={actions(close)}
           error={error}
+          footerNote={footerNote}
         >
           {children(close)}
         </Modal>

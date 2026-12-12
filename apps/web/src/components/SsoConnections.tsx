@@ -338,7 +338,7 @@ export function SsoConnections({
                 ),
               )}
             </ol>
-            {step === 0 && (
+            {!removing && step === 0 && (
               <>
                 <h4>Choose your provider</h4>
                 <p>
@@ -372,7 +372,7 @@ export function SsoConnections({
                 </footer>
               </>
             )}
-            {step === 1 && (
+            {!removing && step === 1 && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -491,7 +491,7 @@ export function SsoConnections({
                 </footer>
               </form>
             )}
-            {step === 2 && current && (
+            {!removing && step === 2 && current && (
               <>
                 <div className="sso-test-symbol">↗</div>
                 <h4>Make sure sign-in works.</h4>
@@ -545,7 +545,7 @@ export function SsoConnections({
                 </footer>
               </>
             )}
-            {step === 3 && current && (
+            {!removing && step === 3 && current && (
               <>
                 <div className="sso-test-symbol success">✓</div>
                 <h4>
@@ -599,7 +599,8 @@ export function SsoConnections({
               </>
             )}
             {/* SSO-UX-1 D16: a connection that is disabled can be removed, from any step of managing
-                it. The confirmation says who signs in through it before anything is deleted. */}
+                it. The confirmation says who signs in through it before anything is deleted, and
+                is shown instead of the step, as its own step with "Back". */}
             {current && !removing && (
               <div className="sso-remove">
                 <button

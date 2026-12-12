@@ -29,6 +29,7 @@ export function IdpGroupPicker({
   directoryLabel,
   disabled,
   mapping,
+  reloadToken = 0,
   search,
   onMap,
 }: {
@@ -37,6 +38,12 @@ export function IdpGroupPicker({
   directoryLabel: string;
   disabled: boolean;
   mapping: boolean;
+  /**
+   * Changed by the caller whenever what the list shows may no longer be true: a credential was saved,
+   * a group was mapped, a group was un-mapped. The picker then starts again: no query, no chosen
+   * group, no name, and the first page read afresh.
+   */
+  reloadToken?: number;
   search: DirectoryGroupSearch;
   /** Does the request, and answers whether the group was mapped. */
   onMap: (idpGroupId: string, name: string) => Promise<boolean>;
@@ -98,6 +105,21 @@ export function IdpGroupPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, manual]);
 
+  const seenToken = useRef(reloadToken);
+  useEffect(() => {
+    if (seenToken.current === reloadToken) return;
+    seenToken.current = reloadToken;
+    setChosen(null);
+    setName("");
+    if (manual) return; // the list is read when the directory is chosen from again
+    if (query !== "") {
+      // Clearing the query runs the search effect; it reads at once instead of waiting for a pause.
+      first.current = true;
+      setQuery("");
+    } else void run("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadToken]);
+
   function choose(group: DirectoryGroup) {
     setChosen(group);
     setName(group.name);
@@ -106,12 +128,8 @@ export function IdpGroupPicker({
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!chosen) return;
-    if (await onMap(chosen.id, name.trim())) {
-      setChosen(null);
-      setName("");
-      // Read again, so the group that was just mapped is marked.
-      void run(query.trim());
-    }
+    // An accepted mapping changes `reloadToken`, which starts the picker again.
+    await onMap(chosen.id, name.trim());
   }
 
   if (manual)

@@ -177,6 +177,12 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   "sso.config_removed": "Sign-in settings removed",
   "sso.connection_removed": "Sign-in connection removed",
   "idp_sync.config_removed": "Directory sync removed",
+  "idp_sync.config_updated": "Directory sync credential saved",
+  "idp_sync.group_mapped": "Directory group mapped",
+  "idp_sync.group_unmapped": "Directory group un-mapped",
+  "idp_sync.activation_changed": "Directory sync paused or resumed",
+  "group.member_synced_added": "Member added by directory sync",
+  "group.member_synced_removed": "Member removed by directory sync",
   // OBS-UX-1 D7: "Admin reset" did not say what was reset.
   "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
@@ -242,9 +248,28 @@ const DETAIL_LABELS: Record<string, string> = {
   issuer_url: "Issuer",
 };
 
+// Keys that mean something particular on one action and are another event's own word elsewhere.
+const ACTION_DETAIL_LABELS: Record<string, Record<string, string>> = {
+  "idp_sync.group_mapped": {
+    idp_group_id: "Directory group ID",
+    group_name: "Tunnex group",
+    created: "New group",
+  },
+};
+
+const DIRECTORY_NAMES: Record<string, string> = {
+  microsoft: "Microsoft Entra",
+  google: "Google Workspace",
+  okta: "Okta",
+};
+
 /** A recorded detail's key as words: "tool_name" reads "Tool name". */
-export function auditDetailLabel(key: string): string {
-  return DETAIL_LABELS[key] ?? sentenceCase(keyWords(key));
+export function auditDetailLabel(key: string, action?: string): string {
+  return (
+    (action ? ACTION_DETAIL_LABELS[action]?.[key] : undefined) ??
+    DETAIL_LABELS[key] ??
+    sentenceCase(keyWords(key))
+  );
 }
 
 /**
@@ -256,6 +281,14 @@ export function auditDetailText(key: string, value: unknown, action?: string): s
   // The outcome of a test of Google or Microsoft sign-in is recorded as a code.
   if (action === "sso.config_tested" && key === "outcome" && typeof value === "string")
     return ssoTestOutcomeText(value);
+  // Directory sync: the directory by its name, and its two yes-or-no facts in words.
+  if (action?.startsWith("idp_sync.")) {
+    if (key === "provider" && typeof value === "string") return DIRECTORY_NAMES[value] ?? null;
+    if (typeof value === "boolean") {
+      if (action === "idp_sync.group_mapped" && key === "created") return value ? "Yes" : "No";
+      if (action === "idp_sync.activation_changed" && key === "enabled") return value ? "Yes" : "No";
+    }
+  }
   return null;
 }
 

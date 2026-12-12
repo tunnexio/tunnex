@@ -504,7 +504,10 @@ func (s *Service) MapGroup(ctx context.Context, orgID uuid.UUID, provider string
 			if errors.Is(e, pgx.ErrNoRows) { // lost the manual race
 				return apierr.Conflict("group_already_synced", "group is already directory-managed")
 			}
-			return conflictIfDup(e)
+			if e = conflictIfDup(e); e != nil {
+				return e
+			}
+			return s.auditGroupMapped(ctx, q, orgID, provider, out, false)
 		}
 		// CREATE a new idp_sync group.
 		name := strings.TrimSpace(in.Name)
@@ -514,9 +517,25 @@ func (s *Service) MapGroup(ctx context.Context, orgID uuid.UUID, provider string
 		out, e = q.CreateIdpSyncGroup(ctx, sqlc.CreateIdpSyncGroupParams{
 			OrgID: orgID, Name: name, IdpProvider: &provider, IdpGroupID: &in.IdpGroupID,
 		})
-		return conflictIfDup(e)
+		if e = conflictIfDup(e); e != nil {
+			return e
+		}
+		return s.auditGroupMapped(ctx, q, orgID, provider, out, true)
 	})
 	return out, err
+}
+
+// auditGroupMapped records idp_sync.group_mapped in the transaction of the mapping, the counterpart of
+// idp_sync.group_unmapped. Mapping decides whose devices a group's rules reach from the next sync on, and
+// until SSO-UX-1 it was the one step of directory sync that left no record. created says whether a new
+// Tunnex group was made for the directory group or an existing empty one was bound to it.
+func (s *Service) auditGroupMapped(ctx context.Context, q *sqlc.Queries, orgID uuid.UUID, provider string, group sqlc.UserGroup, created bool) error {
+	idpGroupID := ""
+	if group.IdpGroupID != nil {
+		idpGroupID = *group.IdpGroupID
+	}
+	return s.humanAudit(ctx, q, orgID, "idp_sync.group_mapped", "user_group", group.ID.String(),
+		map[string]any{"provider": provider, "idp_group_id": idpGroupID, "group_id": group.ID.String(), "group_name": group.Name, "created": created})
 }
 
 // UnmapGroup reverts an idp_sync group to a plain, empty manual group + pushes (its members leave).

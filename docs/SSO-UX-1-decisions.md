@@ -387,6 +387,45 @@ with "Company sign-in is not available right now. Ask an administrator."
 labelled. The outcome of a test reads as a short phrase ("Worked", "Refused by
 the provider", "Answer could not be verified"), not as its code.
 
+Directory sync has titles too: `idp_sync.config_updated` ("Directory sync
+credential saved"), `idp_sync.group_mapped` ("Directory group mapped"),
+`idp_sync.group_unmapped` ("Directory group un-mapped"),
+`idp_sync.activation_changed` ("Directory sync paused or resumed"),
+`group.member_synced_added` ("Member added by directory sync") and
+`group.member_synced_removed` ("Member removed by directory sync"). Mapping a
+group was not recorded at all; it is now, with "Directory group ID", "Tunnex
+group" and "New group" (Yes or No). The directory reads "Microsoft Entra",
+"Google Workspace" or "Okta" in these rows.
+
+### D20. The dialogs fit, and a confirmation is its own step
+
+Found in the walk at a window 900 pixels high: the actions an administrator
+opens a dialog for were below the fold of a body that scrolls, with nothing to
+say that it scrolls.
+
+- The buttons are in the dialog's button row, outside the scrolling body. Sign-in:
+  "Remove" and "Test sign-in" on the left, "Cancel" and "Save" on the right.
+  Directory sync: "Remove directory sync" on the left, "Close" on the right. What
+  is said about a button (why it is disabled, "Test it before you enable it.")
+  is directly above the row.
+- "What the provider needs" is open for a first configuration and collapsed to
+  its header once one is saved. The header opens it; "Setup guide" stays in the
+  header.
+- A confirmation (removing sign-in, removing directory sync, un-mapping a group,
+  removing a connection) replaces the body of the dialog or the step of the
+  wizard. "Back" returns to the form. Focus moves to the question. The sentences
+  and the name to type are unchanged.
+- A body that still scrolls keeps a strip for the scrollbar, so it is never drawn
+  over the fields. The content of every dialog is as wide as before.
+- While the credential form is open, "Sync now" and "Replace credential" are
+  not shown; the form's own buttons are the actions.
+- The group search starts again (no query, no name, first page) whenever a
+  credential is saved, a group is mapped or a group is un-mapped. It is not
+  shown while the credential is refused: the reason is already the dialog's
+  state.
+- The note that membership is kept while sync is broken is shown while sync is
+  failing, not on a healthy directory.
+
 ## Not weakened
 
 - Nothing that was refused is accepted, except a save without a secret for a
@@ -437,12 +476,12 @@ the provider", "Answer could not be verified"), not as its code.
 ## Verification
 
 Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx`, `ssoux1d15.test.ts`,
-`ssoux1d15.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
+`ssoux1d15.test.tsx`, `ssoux1walk.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
 `internal/sso`, `internal/http`, and `internal/session`.
 
 Local results on 2026-12-12:
 
-- Web: type check, production build, full suite (294 files, 4100 tests) with
+- Web: type check, production build, full suite (295 files, 4118 tests) with
   Node 24 in an `en_US` locale. Three tests of the data-retention settings,
   which this change does not touch, fail in an `en_IN` locale ("500,000" is
   written "5,00,000").
@@ -462,33 +501,37 @@ Not run:
 
 - The end-to-end suite. Three of its files follow the new words and the new
   audit payload.
-- A real directory. The requests to Entra, Google and Okta for the check and
-  for the group list are tested against local servers that answer as the
-  directories do.
-- A password manager, a phone and an IME. D3 was tried in Chrome on the
-  connection wizard of the local preview page on 2026-12-13: typing is accepted;
-  a value set by script after a made-up key event, as an extension fills, is
-  refused and the field is emptied; a value set with no event is emptied when
-  the field loses focus. Pasting, a real password manager, Android, iOS and an
-  IME are on the walk list.
+- A password manager, a phone and an IME (see "Not walked").
 
-### Walk before the tag
+### Walk on 2026-12-13
 
-To do on a deployment of this branch, against the Entra tenant used for the
-tutorial: save a directory credential with a wrong secret and with the right
-one; let the browser offer to fill the secret; choose a group from the list;
-disable Microsoft sign-in without the secret; sign in as a person who is not
-assigned.
+By hand in Chrome, against a real Entra tenant, on a local stack of this branch
+with a licence.
 
-For D15 to D19: test Microsoft sign-in while it is disabled, with the right and
-with a wrong secret, and see the result on the Microsoft row only; start a
-link, cancel it at the provider, and see its result with the links; remove a
-disabled sign-in configuration and configure the same tenant again; remove a
-disabled connection that people have signed in through, and read the count
-first; un-map every group and remove directory sync; read the five new titles
-and the "Secret replaced" line in the audit log.
+| Decision | Check | Result |
+|---|---|---|
+| D4 | The Microsoft dialog shows the redirect URI | shown for the server's public address; the copied address was registered in Entra |
+| D7, D5 | Save with empty fields; save with tenant `common` | "Enter the client ID." in the dialog; the tenant sentence in the dialog, nothing saved |
+| D3 | Secret typed and pasted; a scripted fill after a made-up key event; a silent fill (preview page) | accepted; refused and the field emptied; emptied when the field loses focus |
+| D8 | A saved configuration | the row shows the client ID, the tenant ID, "Disabled" and "Manage" |
+| D15 | Test sign-in on the disabled configuration | Microsoft's consent, back to Settings, "The test sign-in worked. Nobody was signed in and nothing was changed." on the Microsoft row only; the session unchanged |
+| D6 | Enabled, then disabled, each with the secret field empty | saved both times; the sign-in page lists Microsoft only while it is enabled |
+| D9 | A directory credential with a wrong secret, then with the right one | "Microsoft Entra refused the client ID or secret." and "The directory has not been synced yet…", the form kept open, row "Sync failing"; then "Credential accepted. Map a group to start syncing.", row "Ready, no group mapped" |
+| D10 | Typing "E" in the group search; choosing the group; Map group | "Engineering" listed from the real directory with its ID; the name filled in; mapped and synced by itself, row "Synced", the group listed as "Already mapped" |
+| D16 | Directory sync with a group mapped; un-map and removal; sign-in "Remove" | "Remove directory sync" disabled with its reason; un-map and removal with the name typed, then "Not configured"; "Remove" disabled with its reason while enabled, and the confirmation step for a disabled one |
+| D19 | The audit log after the above | the sign-in and directory rows have titles |
+| D20 | The configured Microsoft dialog at a window 900 pixels high | fits with no scrolling; the button row and the confirmation step as described; "Back" returns to the form |
 
-For D3, in real browsers, since the tests can only simulate the browser's
-events: let Chrome autofill the secret field; let a password manager extension
-fill it; type a secret on Android; type one with an IME; tap the field once on
-iOS and type.
+Found in the walk and fixed (D20, D19): actions below the fold of both dialogs;
+"Sync now" and "Replace credential" shown above an open credential form; the
+group search keeping an old refusal after the right credential was saved;
+keeping its text and the mapped group after a mapping; still saying "Already
+mapped" after an un-map; a confirmation appended under the form with its field
+and button out of view; and no audit row for mapping a group.
+
+Not walked:
+
+- A real sign-in of a person who is not an administrator.
+- Google Workspace, Okta and a custom OpenID Connect provider.
+- A password manager extension, Android, iOS and an IME.
+- The end-to-end suite.

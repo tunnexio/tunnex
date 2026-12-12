@@ -364,13 +364,13 @@ describe("D16: removing Google or Microsoft sign-in", () => {
     expect(within(row).getByRole("button", { name: "Configure" })).toBeTruthy();
   });
 
-  it("Cancel leaves everything as it was", async () => {
+  it("Back leaves everything as it was", async () => {
     const client = ssoClient({ data: view });
     mountSso(client);
     const dialog = await openDialog();
     fireEvent.click(dialog.getByRole("button", { name: "Remove" }));
     fireEvent.click(
-      within(dialog.getByTestId("sso-remove-microsoft")).getByRole("button", { name: "Cancel" }),
+      within(dialog.getByTestId("sso-remove-microsoft")).getByRole("button", { name: "Back" }),
     );
     expect(dialog.queryByTestId("sso-remove-microsoft")).toBeNull();
     expect(client.DELETE).not.toHaveBeenCalled();

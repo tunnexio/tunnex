@@ -61,7 +61,6 @@ import {
   syncRowView,
   syncStatus,
   syncStatusCopy,
-  unmapConfirmSatisfied,
   type IdpConfigState,
   type IdpHealth,
 } from "../lib/idpsyncview";
@@ -88,7 +87,7 @@ import {
 import { CopyableValue } from "../components/CopyableValue";
 import { ProviderNeeds } from "../components/SsoSetupHelp";
 import { IdpGroupPicker, type DirectoryGroupSearch } from "../components/IdpGroupPicker";
-import { ConfirmRemoval, REMOVE_TRIGGER_CLASS } from "../components/ConfirmRemoval";
+import { ConfirmRemoval, REMOVE_LINK_CLASS } from "../components/ConfirmRemoval";
 import {
   isProviderTestResult,
   readSsoTestResult,
@@ -1251,7 +1250,6 @@ export function IdpSyncSection({
   const [delegatedAdminEmail, setDelegatedAdminEmail] = useState("");
   const [unmapping, setUnmapping] = useState<UserGroup | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [confirmText, setConfirmText] = useState("");
 
   const [oktaOrgUrl, setOktaOrgUrl] = useState("");
   const [privateJwk, setPrivateJwk] = useState("");
@@ -1263,6 +1261,10 @@ export function IdpSyncSection({
   const ready = gate.kind === "ready";
   const pausedTextId = useId();
   const removeReasonId = useId();
+  // The group picker is read again from the start whenever what it shows may have changed: a
+  // credential was saved, a group was mapped, a group was un-mapped.
+  const [pickerReload, setPickerReload] = useState(0);
+  const reloadPicker = () => setPickerReload((n) => n + 1);
   useEffect(() => {
     if (!ready || provider !== "okta") return;
     let cancelled = false;
@@ -1394,6 +1396,10 @@ export function IdpSyncSection({
     setClientSecret(""); // never keep a secret in page state after the write
     setServiceAccountJSON("");
     setPrivateJwk("");
+    // The list of groups was read with the credential that has just been replaced. Told now, before
+    // the check: a picker that is on screen reads again, and one that only appears once the
+    // credential is accepted is mounted after this and reads once.
+    reloadPicker();
     // SSO-UX-1 D9: saving contacts no directory, so the console runs "Sync now" itself. The sync
     // starts with the credential check, and a wrong secret or a missing permission is then seen in
     // the dialog in which it was typed. A paused Okta directory is not polled, so nothing can be
@@ -1507,6 +1513,7 @@ export function IdpSyncSection({
       }
       await loadGroups(() => false);
     });
+    if (mappedOk) reloadPicker();
     return mappedOk;
   }
 
@@ -1535,9 +1542,9 @@ export function IdpSyncSection({
       { params: { path: { orgId, provider, groupId: g.id } } },
     );
     setUnmapping(null);
-    setConfirmText("");
     if (error) return setErr(idpErrorCopy(apiErrorCode(error)));
     await load(() => false);
+    reloadPicker();
     });
   }
 
@@ -1561,6 +1568,11 @@ export function IdpSyncSection({
     Boolean(syncError) &&
     state.kind === "configured" &&
     (status === "never_synced_failing" || credentialCheckFailed(state.health));
+  // With a refused credential there is nothing to pick from, and the reason is already the dialog's
+  // state: the picker would only repeat it. It is mounted afresh once the credential is accepted.
+  const nothingToPick =
+    state.kind === "configured" && credentialCheckFailed(state.health);
+  const confirming = (state.kind === "configured" && removing) || unmapping !== null;
   const needs =
     provider === "microsoft"
       ? ("microsoft-directory" as const)
@@ -1597,13 +1609,64 @@ export function IdpSyncSection({
       actionLabel={state.kind === "configured" ? "Manage" : "Configure"}
       dialogTitle={`Directory sync, ${directoryLabel(provider)}`}
       error={err}
-      actions={(close) => (
-        <Button variant="ghost" onClick={close}>
-          Close
-        </Button>
+      footerNote={
+        !confirming && state.kind === "configured" && mapped.length > 0 ? (
+          <span id={removeReasonId}>{UNMAP_BEFORE_REMOVING}</span>
+        ) : undefined
+      }
+      // A removal or an un-mapping being confirmed is the dialog's only step, with its own buttons.
+      actions={(close) => confirming ? null : (
+        <>
+          {/* SSO-UX-1 D16: in the button row, not at the bottom of a body that scrolls. */}
+          {state.kind === "configured" && (
+            <button
+              type="button"
+              className={`${REMOVE_LINK_CLASS} mr-auto`}
+              disabled={!canEdit || busy !== null || mapped.length > 0}
+              aria-describedby={mapped.length > 0 ? removeReasonId : undefined}
+              onClick={() => {
+                setErr(null);
+                setRemoving(true);
+              }}
+            >
+              Remove directory sync
+            </button>
+          )}
+          <Button variant="ghost" onClick={close}>
+            Close
+          </Button>
+        </>
       )}
     >
-      {() => (
+      {() => state.kind === "configured" && removing ? (
+        <ConfirmRemoval
+          data-testid={`idp-remove-${provider}`}
+          question={`Remove directory sync for ${directoryLabel(provider)}?`}
+          consequences={directoryRemoveConsequences(provider)}
+          confirmName={directoryLabel(provider)}
+          actionLabel="Remove directory sync"
+          busyLabel="Removing…"
+          busy={busy !== null}
+          onConfirm={() => void removeDirectorySync()}
+          onCancel={() => setRemoving(false)}
+        />
+      ) : unmapping ? (
+        // ⛔ THE UNMAP BLAST RADIUS. Check 7b, one screen over from S14.12's cascade: the verb
+        // deletes every member, KEEPS the group, and pushes org-wide — so rules using it survive
+        // and match nobody. No NUMBER is shown: the 204 has no body and the server serves no
+        // preview, so a client-computed count would be a second source of truth.
+        <ConfirmRemoval
+          data-testid={`idp-unmap-${provider}`}
+          question={`Un-map ${unmapping.name}?`}
+          consequences={UNMAP_CONSEQUENCES}
+          confirmName={unmapping.name}
+          actionLabel="Un-map group"
+          busyLabel="Un-mapping…"
+          busy={busy !== null}
+          onConfirm={() => void unmap(unmapping)}
+          onCancel={() => setUnmapping(null)}
+        />
+      ) : (
         <div className="space-y-3">
 
       {/* ⛔ THE FOURTH ARM, and only the SERVED payload revealed it: the spec enum lists google
@@ -1633,7 +1696,7 @@ export function IdpSyncSection({
 
       {/* SSO-UX-1 D12: what has to exist at the provider, before and above the fields. */}
       {needs && (state.kind === "unconfigured" || showForm) && (
-        <ProviderNeeds kind={needs} />
+        <ProviderNeeds kind={needs} collapsed={state.kind === "configured"} />
       )}
 
       {state.kind === "unconfigured" && !showForm && (
@@ -1701,8 +1764,10 @@ export function IdpSyncSection({
               sync is broken and the "Last successful sync" line are not shown. */}
           {(status === "ok" || status === "degraded" || status === "escalated") && (
             <>
-              {/* Fail-static is the part a health badge cannot carry: a broken sync KEEPS access. */}
-              <p className="mt-1 text-xs text-slate-500">{FAIL_STATIC_NOTE}</p>
+              {/* Fail-static is the part a health badge cannot carry: a broken sync KEEPS access. It
+                  is said while sync is failing, which is when it is true of this directory; on a
+                  healthy one it was three lines between the administrator and the controls. */}
+              {failing && <p className="mt-1 text-xs text-slate-500">{FAIL_STATIC_NOTE}</p>}
               {syncError && !errorIsState && (
                 <p className="mt-1 break-words font-sans text-xs text-slate-500">
                   Last error: {syncError}
@@ -1716,7 +1781,8 @@ export function IdpSyncSection({
               </p>
             </>
           )}
-          <div className="mt-3 flex flex-wrap gap-2">
+          {/* While the credential form is open its own "Save credential" and "Cancel" are the actions. */}
+          {!showForm && <div className="mt-3 flex flex-wrap gap-2">
             <Button
               type="button"
               disabled={!canEdit || busy !== null || paused}
@@ -1732,7 +1798,7 @@ export function IdpSyncSection({
             >
               Replace credential
             </Button>
-          </div>
+          </div>}
         </>
       )}
 
@@ -1861,8 +1927,8 @@ export function IdpSyncSection({
                       type="button"
                       disabled={!canEdit || busy !== null}
                       onClick={() => {
+                        setErr(null);
                         setUnmapping(g);
-                        setConfirmText("");
                       }}
                       className="rounded border border-danger/40 px-2 py-0.5 text-danger disabled:opacity-50"
                     >
@@ -1881,93 +1947,19 @@ export function IdpSyncSection({
           )}
           {/* SSO-UX-1 D10: a group is chosen from the directory; "Enter an ID instead" keeps the typed
               ID for a directory that cannot be listed. */}
-          <IdpGroupPicker
-            provider={provider}
-            directoryLabel={directoryLabel(provider)}
-            disabled={!canEdit || busy !== null}
-            mapping={busy === "map"}
-            search={searchDirectoryGroups}
-            onMap={mapGroup}
-          />
-        </div>
-      )}
-
-      {/* SSO-UX-1 D16: what was configured can be removed, once nothing uses it. */}
-      {state.kind === "configured" && !removing && (
-        <div className="mt-4 border-t border-white/5 pt-3">
-          <button
-            type="button"
-            className={REMOVE_TRIGGER_CLASS}
-            disabled={!canEdit || busy !== null || mapped.length > 0}
-            aria-describedby={mapped.length > 0 ? removeReasonId : undefined}
-            onClick={() => {
-              setErr(null);
-              setRemoving(true);
-            }}
-          >
-            Remove directory sync
-          </button>
-          {mapped.length > 0 && (
-            <p id={removeReasonId} className="mt-1 text-xs text-slate-500">
-              {UNMAP_BEFORE_REMOVING}
-            </p>
+          {!nothingToPick && (
+            <IdpGroupPicker
+              provider={provider}
+              directoryLabel={directoryLabel(provider)}
+              disabled={!canEdit || busy !== null}
+              mapping={busy === "map"}
+              reloadToken={pickerReload}
+              search={searchDirectoryGroups}
+              onMap={mapGroup}
+            />
           )}
         </div>
       )}
-      {state.kind === "configured" && removing && (
-        <ConfirmRemoval
-          data-testid={`idp-remove-${provider}`}
-          question={`Remove directory sync for ${directoryLabel(provider)}?`}
-          consequences={directoryRemoveConsequences(provider)}
-          confirmName={directoryLabel(provider)}
-          actionLabel="Remove directory sync"
-          busyLabel="Removing…"
-          busy={busy !== null}
-          onConfirm={() => void removeDirectorySync()}
-          onCancel={() => setRemoving(false)}
-        />
-      )}
-
-      {/* ⛔ THE UNMAP BLAST RADIUS. Check 7b, one screen over from S14.12's cascade: the verb
-          deletes every member, KEEPS the group, and pushes org-wide — so rules using it survive
-          and match nobody. No NUMBER is shown: the 204 has no body and the server serves no
-          preview, so a client-computed count would be a second source of truth. */}
-      {unmapping && (
-        <div className="mt-3 rounded-lg border border-danger/40 bg-danger/5 p-3">
-          <p className="text-sm text-slate-200">
-            Un-map <span className="font-sans">{unmapping.name}</span>?
-          </p>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-400">
-            {UNMAP_CONSEQUENCES.map((c) => (
-              <li key={c}>{c}</li>
-            ))}
-          </ul>
-          <div className="mt-3 space-y-2">
-            <Field label={`Type ${unmapping.name} to confirm`}>
-              <Input
-                value={confirmText}
-                onChange={(e) => setConfirmText(e.target.value)}
-              />
-            </Field>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                disabled={
-                  busy !== null ||
-                  !unmapConfirmSatisfied(confirmText, unmapping.name)
-                }
-                onClick={() => void unmap(unmapping)}
-              >
-                {busy !== null ? "Un-mapping…" : "Un-map group"}
-              </Button>
-              <Button type="button" onClick={() => setUnmapping(null)}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
         </div>
       )}
     </SettingDialogRow>
@@ -2598,8 +2590,54 @@ export function SsoProvider({
       data-testid={`sso-row-${provider}`}
       disabled={!canEdit}
       error={err}
-      actions={(close) => (
+      // What is said about the buttons is said above them, outside the scrolling body.
+      footerNote={
+        removing || !(configured && view) ? undefined : (
+          <>
+            {!view.enabled && <span className="block">{TEST_BEFORE_ENABLING}</span>}
+            {dirty && (
+              <span id={testReasonId} className="block">
+                {SAVE_BEFORE_TESTING}
+              </span>
+            )}
+            {view.enabled && (
+              <span id={removeReasonId} className="block">
+                {SSO_DISABLE_BEFORE_REMOVING}
+              </span>
+            )}
+          </>
+        )
+      }
+      // A removal being confirmed is the dialog's only step: its own buttons are in the body.
+      actions={(close) => removing ? null : (
         <>
+          {/* SSO-UX-1 D15, D16: the actions an administrator opens a saved configuration for are in
+              the button row, on the left, and not at the bottom of a body that scrolls. */}
+          {configured && view && (
+            <span className="mr-auto flex items-center gap-2">
+              <button
+                type="button"
+                className={REMOVE_LINK_CLASS}
+                disabled={!canEdit || busy || view.enabled}
+                aria-describedby={view.enabled ? removeReasonId : undefined}
+                onClick={() => {
+                  setErr(null);
+                  setRemoving(true);
+                }}
+              >
+                Remove
+              </button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!canEdit || busy || dirty}
+                aria-describedby={dirty ? testReasonId : undefined}
+                onClick={() => void startTest()}
+              >
+                Test sign-in
+              </Button>
+            </span>
+          )}
           <Button variant="ghost" onClick={close}>
             Cancel
           </Button>
@@ -2615,7 +2653,19 @@ export function SsoProvider({
         </>
       )}
     >
-      {(close) => (
+      {(close) => removing && configured && view ? (
+        <ConfirmRemoval
+          data-testid={`sso-remove-${provider}`}
+          question={`Remove ${providerName} sign-in?`}
+          consequences={ssoRemoveConsequences(providerName)}
+          confirmName={providerName}
+          actionLabel="Remove sign-in"
+          busyLabel="Removing…"
+          busy={busy}
+          onConfirm={() => void remove(close)}
+          onCancel={() => setRemoving(false)}
+        />
+      ) : (
         <div className="space-y-3">
           {testText && (
             <p
@@ -2634,7 +2684,10 @@ export function SsoProvider({
               data-testid={`sso-redirect-uri-${provider}`}
             />
           </div>
-          <ProviderNeeds kind={provider === "microsoft" ? "microsoft-sso" : "google-sso"} />
+          <ProviderNeeds
+            kind={provider === "microsoft" ? "microsoft-sso" : "google-sso"}
+            collapsed={configured}
+          />
           {/* Labels are PROVIDER-SCOPED (S11-1 class): SsoProvider renders once per provider, so a bare
               "Client ID" would put two controls with the SAME accessible name on the Settings page — a
               screen reader announces them identically and a label-navigating user cannot tell them apart. */}
@@ -2680,16 +2733,13 @@ export function SsoProvider({
             />
           </Field>
           {configured && (
-            <p
-              className="text-xs text-slate-500"
-              data-testid={`sso-secret-note-${provider}`}
-            >
-              {secretNote(configured)} {SECRET_NOTE}
-            </p>
-          )}
-          {configured && view?.secret_fingerprint && (
-            <p className="font-sans text-xs text-slate-500">
-              stored secret fingerprint: {view.secret_fingerprint}
+            <p className="text-xs text-slate-500">
+              <span data-testid={`sso-secret-note-${provider}`}>
+                {secretNote(configured)} {SECRET_NOTE}
+              </span>
+              {view?.secret_fingerprint && (
+                <span> Stored secret fingerprint: {view.secret_fingerprint}</span>
+              )}
             </p>
           )}
           {provider === "google" && (
@@ -2713,88 +2763,30 @@ export function SsoProvider({
               />
             </Field>
           )}
-          {/* SSO-UX-1 D8: when the configuration was last changed; the row says what is configured. */}
-          {configured && view && (
-            <p className="text-xs text-slate-500">
-              Last changed {relativeAge(view.updated_at)}
-            </p>
-          )}
           {/* ⛔ THE LABEL CHANGES WITH THE ARM, because the control MEANS something different in each.
               Configured: it reflects STORED STATE. Unconfigured: nothing is stored, so it can only be
               an INTENT about the config being created — and calling that "Enabled" asserted a fact
               that did not exist. Google rendered CHECKED + "Enabled" on a provider the server answers
               404 for. */}
-          <label className="flex items-center gap-2 text-sm text-slate-300">
-            <input
-              type="checkbox"
-              data-testid={`sso-enabled-${provider}`}
-              data-reflects-server={toggleReflectsServer(configured)}
-              checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-              disabled={!canEdit}
-            />
-            {enabledLabel(configured)}
-          </label>
-
-          {/* SSO-UX-1 D15: a saved configuration can be tested, enabled or not. The test runs against
-              what is stored, so it waits for unsaved changes to be saved. */}
-          {configured && view && (
-            <div className="border-t border-white/5 pt-3">
-              {!view.enabled && (
-                <p className="mb-2 text-xs text-slate-400">{TEST_BEFORE_ENABLING}</p>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={!canEdit || busy || dirty}
-                aria-describedby={dirty ? testReasonId : undefined}
-                onClick={() => void startTest()}
-              >
-                Test sign-in
-              </Button>
-              {dirty && (
-                <p id={testReasonId} className="mt-1 text-xs text-slate-500">
-                  {SAVE_BEFORE_TESTING}
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* SSO-UX-1 D16: a configuration that is disabled can be removed. */}
-          {configured && view && !removing && (
-            <div className="border-t border-white/5 pt-3">
-              <button
-                type="button"
-                className={REMOVE_TRIGGER_CLASS}
-                disabled={!canEdit || busy || view.enabled}
-                aria-describedby={view.enabled ? removeReasonId : undefined}
-                onClick={() => {
-                  setErr(null);
-                  setRemoving(true);
-                }}
-              >
-                Remove
-              </button>
-              {view.enabled && (
-                <p id={removeReasonId} className="mt-1 text-xs text-slate-500">
-                  {SSO_DISABLE_BEFORE_REMOVING}
-                </p>
-              )}
-            </div>
-          )}
-          {configured && view && removing && (
-            <ConfirmRemoval
-              data-testid={`sso-remove-${provider}`}
-              question={`Remove ${providerName} sign-in?`}
-              consequences={ssoRemoveConsequences(providerName)}
-              confirmName={providerName}
-              actionLabel="Remove sign-in"
-              busyLabel="Removing…"
-              busy={busy}
-              onConfirm={() => void remove(close)}
-              onCancel={() => setRemoving(false)}
-            />
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <label className="flex items-center gap-2 text-sm text-slate-300">
+              <input
+                type="checkbox"
+                data-testid={`sso-enabled-${provider}`}
+                data-reflects-server={toggleReflectsServer(configured)}
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                disabled={!canEdit}
+              />
+              {enabledLabel(configured)}
+            </label>
+            {/* SSO-UX-1 D8: when the configuration was last changed; the row says what is configured. */}
+            {configured && view && (
+              <span className="text-xs text-slate-500">
+                Last changed {relativeAge(view.updated_at)}
+              </span>
+            )}
+          </div>
         </div>
       )}
     </SettingDialogRow>

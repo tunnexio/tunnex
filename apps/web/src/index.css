@@ -287,7 +287,10 @@ body {
 .tnx-modal-overlay { background:rgba(0,0,0,.76); }
 .tnx-modal-panel { padding:28px; border-color:var(--tnx-border); background:var(--tnx-surface); box-shadow:0 16px 48px rgba(0,0,0,.4); }
 .tnx-modal-panel h2 { font-size:22px; line-height:1.3; letter-spacing:-.025em; }
-.tnx-modal-body { margin-top:24px; font-size:14px; line-height:1.65; color:var(--tnx-text-body); }
+/* The body scrolls when a dialog is taller than the window. Its box reaches 16px into the panel's own
+ * padding on the right, and gives the same 16px back as padding: the content is exactly as wide as
+ * before, and a scrollbar is drawn in that strip instead of over the right edge of the fields. */
+.tnx-modal-body { margin-top:24px; margin-right:-16px; padding-right:16px; font-size:14px; line-height:1.65; color:var(--tnx-text-body); }
 .tnx-modal-body .text-cell,.tnx-modal-body .text-sm { font-size:14px; line-height:1.65; }
 .tnx-modal-body .text-micro,.tnx-modal-body .text-xs { font-size:13px; line-height:1.6; }
 .tnx-modal-body .font-mono { font-family:inherit; }

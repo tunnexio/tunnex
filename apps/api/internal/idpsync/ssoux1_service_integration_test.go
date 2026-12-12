@@ -2,6 +2,7 @@ package idpsync_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
+	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
 	"github.com/tunnexio/tunnex/apps/api/internal/idpsync"
 	"github.com/tunnexio/tunnex/apps/api/internal/idpsyncspec"
 )
@@ -633,5 +635,109 @@ func TestSSOUX1MapAfterRemoveIsRefused(t *testing.T) {
 	}
 	if _, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Engineering"}); !hasCode(err, 400, "idp_sync_not_configured") {
 		t.Fatalf("mapping to a removed provider while another is configured: %v", err)
+	}
+}
+
+// Mapping a directory group decides who gets a group's access, so it is in the audit log: one
+// idp_sync.group_mapped row per mapping, written with the mapping, for a new group and for a bound one.
+// A refused mapping writes none.
+func TestSSOUX1MapGroupIsAudited(t *testing.T) {
+	pool := testPool(t)
+	svc, _, org := ssoUX1Service(t, pool)
+	actor := uuid.New()
+	exec(t, pool, `INSERT INTO users (id,email,name) VALUES ($1,$2,'Admin')`, actor, actor.String()[:13]+"@t.io")
+	ctx := authctx.WithPrincipal(context.Background(), &authctx.Principal{UserID: actor})
+	type row struct {
+		Actor      uuid.UUID
+		TargetType string
+		TargetID   string
+		Details    map[string]any
+	}
+	mapped := func() []row {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT actor_user_id, target_type, target_id, metadata FROM audit_logs WHERE org_id=$1 AND action='idp_sync.group_mapped' ORDER BY id`, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []row
+		for rows.Next() {
+			var r row
+			var raw []byte
+			if err = rows.Scan(&r.Actor, &r.TargetType, &r.TargetID, &raw); err != nil {
+				t.Fatal(err)
+			}
+			if err = json.Unmarshal(raw, &r.Details); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	check := func(r row, group sqlc.UserGroup, idpGroup, name string, created bool) {
+		t.Helper()
+		if r.Actor != actor || r.TargetType != "user_group" || r.TargetID != group.ID.String() {
+			t.Fatalf("audit row actor %s target %s/%s, want %s user_group/%s", r.Actor, r.TargetType, r.TargetID, actor, group.ID)
+		}
+		want := map[string]any{"provider": "microsoft", "idp_group_id": idpGroup, "group_id": group.ID.String(), "group_name": name, "created": created}
+		if len(r.Details) != len(want) {
+			t.Fatalf("details %v, want %v", r.Details, want)
+		}
+		for key, value := range want {
+			if r.Details[key] != value {
+				t.Fatalf("details[%s] is %v, want %v (%v)", key, r.Details[key], value, r.Details)
+			}
+		}
+	}
+
+	// A new Tunnex group.
+	created, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: " Engineering "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := mapped()
+	if len(rows) != 1 {
+		t.Fatalf("%d audit rows after creating a mapped group, want 1", len(rows))
+	}
+	check(rows[0], created, "grp-eng", "Engineering", true)
+
+	// An existing empty manual group.
+	manual := uuid.New()
+	exec(t, pool, `INSERT INTO user_groups (id,org_id,name,origin) VALUES ($1,$2,'Finance','manual')`, manual, org)
+	bound, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-fin", GroupID: &manual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows = mapped(); len(rows) != 2 {
+		t.Fatalf("%d audit rows after binding a group, want 2", len(rows))
+	}
+	check(rows[1], bound, "grp-fin", "Finance", false)
+
+	// Refused mappings write nothing: the same directory group again, a group that is already synced,
+	// a group with members, an unknown group, and a provider with no credential.
+	populated, member := uuid.New(), uuid.New()
+	exec(t, pool, `INSERT INTO user_groups (id,org_id,name,origin) VALUES ($1,$2,'Sales','manual')`, populated, org)
+	exec(t, pool, `INSERT INTO users (id,email,name) VALUES ($1,$2,'u')`, member, member.String()[:13]+"@t.io")
+	exec(t, pool, `INSERT INTO memberships (org_id,user_id,role) VALUES ($1,$2,'member')`, org, member)
+	exec(t, pool, `INSERT INTO group_members (org_id,group_id,user_id,origin) VALUES ($1,$2,$3,'manual')`, org, populated, member)
+	unknown := uuid.New()
+	for name, tc := range map[string]struct {
+		provider string
+		in       idpsyncspec.MapInput
+	}{
+		"duplicate directory group": {"microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Again"}},
+		"already synced":            {"microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-x", GroupID: &manual}},
+		"not empty":                 {"microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-y", GroupID: &populated}},
+		"unknown group":             {"microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-z", GroupID: &unknown}},
+		"not configured":            {"google", idpsyncspec.MapInput{IdpGroupID: "grp-g", Name: "G"}},
+		"no directory group ID":     {"microsoft", idpsyncspec.MapInput{IdpGroupID: " ", Name: "Blank"}},
+	} {
+		if _, err = svc.MapGroup(ctx, org, tc.provider, tc.in); err == nil {
+			t.Fatalf("%s: the mapping was accepted", name)
+		}
+	}
+	var all int
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE org_id=$1 AND action='idp_sync.group_mapped'`, org).Scan(&all); err != nil || all != 2 {
+		t.Fatalf("%d audit rows after refused mappings, want still 2 (%v)", all, err)
 	}
 }
