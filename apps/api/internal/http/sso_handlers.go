@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/tunnexio/tunnex/apps/api/internal/sso"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
+	applog "github.com/tunnexio/tunnex/apps/api/internal/log"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 	"github.com/tunnexio/tunnex/apps/api/internal/session"
 )
@@ -180,11 +182,15 @@ func (s apiServer) SsoCallback(ctx context.Context, req api.SsoCallbackRequestOb
 	if p, _ := authctx.PrincipalFrom(ctx); p != nil && (p.AuthMethod == authctx.AuthSSO || p.AuthMethod == authctx.AuthLocalPassword) {
 		actor = p.UserID
 	}
+	// SSO-UX-1 D11: a callback that carries the provider's `error` carries no sign-in. Its code, if the
+	// provider sent one anyway, is not exchanged; the flow is still taken, so it cannot be used again.
+	providerError := providerCallbackError(req.Params.Error)
 	code := ""
-	if req.Params.Code != nil {
+	if req.Params.Code != nil && providerError == "" {
 		code = *req.Params.Code
 	}
 	result, err := s.sso.HandleCallback(accountAuditContext(ctx), string(req.Provider), code, req.Params.State, ssoFlowBinding(ctx), actor)
+	err = providerRefusal(ctx, string(req.Provider), providerError, req.Params.ErrorDescription, err)
 	next, _ := sso.SafeInternalReturn(result.Next)
 	portalURL := s.ssoCallbackPortalURL(ctx, result.PortalURL)
 	done := ssoCallbackResponse{secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: ssoFlowCookieName(ctx)}
@@ -241,6 +247,11 @@ func (s apiServer) ssoCallbackPortalURL(ctx context.Context, pinned string) stri
 // SSO-SEC-1 D9: every code the service refuses a person with is here, and the login page has a sentence
 // for each (apps/web/src/pages/Login.tsx). Before, the service said sso_link_required and this list did
 // not have it, so the person read the generic failure.
+//
+// SSO-UX-1 D11 adds the provider's own refusal and the failures that read "Single sign-on failed." for
+// want of a code on this list. None of them is decided by whether an account exists: the provider
+// refused, the answer could not be verified, or the configuration changed, all before any account is
+// looked up.
 var ssoRejectCodes = map[string]bool{
 	"sso_link_required":       true,
 	"sso_membership_required": true,
@@ -251,6 +262,61 @@ var ssoRejectCodes = map[string]bool{
 	"edition_required":        true,
 	"invalid_state":           true,
 	"sso_consent_denied":      true,
+	"sso_provider_refused":    true,
+	"sso_verification_failed": true,
+	"sso_not_configured":      true,
+	"sso_test_stale":          true,
+	"sso_discovery_failed":    true,
+}
+
+// providerCallbackError is the provider's `error` callback parameter, trimmed; empty when there is none.
+func providerCallbackError(param *string) string {
+	if param == nil {
+		return ""
+	}
+	return strings.TrimSpace(*param)
+}
+
+// providerRefusal is SSO-UX-1 D11 for both callbacks. The service answers a browser-bound flow that came
+// back without a code with sso_consent_denied. When the provider said why and the reason is not the
+// person's own cancellation (`access_denied`), the answer becomes sso_provider_refused: the provider
+// would not sign this person in, typically because they are not assigned to the application there.
+//
+// Only that one answer is replaced. A state that is unknown, used or another browser's stays
+// invalid_state whatever `error` says, so the parameter cannot be used to probe a flow.
+//
+// What the provider said is written to the server log, bounded and without control characters. It is
+// never part of the answer: it can name the person, the tenant and the application.
+func providerRefusal(ctx context.Context, flow, providerError string, description *string, err error) error {
+	if providerError == "" {
+		return err
+	}
+	var refusal *apierr.Error
+	if !errors.As(err, &refusal) || refusal.Code != "sso_consent_denied" {
+		return err
+	}
+	detail := ""
+	if description != nil {
+		detail = *description
+	}
+	slog.WarnContext(ctx, "sso_provider_returned_error",
+		slog.String("flow", flow),
+		slog.String("error", providerLogText(providerError, 200)),
+		slog.String("error_description", providerLogText(detail, 500)))
+	if providerError == "access_denied" {
+		return err
+	}
+	return apierr.New(http.StatusForbidden, "sso_provider_refused", "the identity provider refused this sign-in")
+}
+
+// providerLogText makes a provider-supplied string safe to log: trimmed, at most limit characters, no
+// control characters.
+func providerLogText(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if runes := []rune(value); len(runes) > limit {
+		value = string(runes[:limit])
+	}
+	return strings.TrimSpace(applog.SafeText(value))
 }
 
 func ssoErrorCode(err error) string {
@@ -266,7 +332,8 @@ func ssoLinkErrorCode(err error) string {
 	var ae *apierr.Error
 	if errors.As(err, &ae) {
 		switch ae.Code {
-		case "sso_link_required", "sso_domain_not_allowed", "idp_email_unverified", "sso_test_stale", "sso_verification_failed", "sso_consent_denied", "forbidden":
+		case "sso_link_required", "sso_domain_not_allowed", "idp_email_unverified", "sso_test_stale", "sso_verification_failed", "sso_consent_denied", "forbidden",
+			"sso_provider_refused", "sso_not_configured", "sso_discovery_failed": // SSO-UX-1 D11
 			return ae.Code
 		}
 	}
@@ -347,7 +414,13 @@ func (s apiServer) SetSsoConfig(ctx context.Context, req api.SetSsoConfigRequest
 	if req.Body.AllowedDomains != nil {
 		allowedDomains = *req.Body.AllowedDomains
 	}
-	if err := s.sso.SetConfig(ctx, p.UserID, req.OrgId, req.Provider, req.Body.ClientId, req.Body.ClientSecret, tenantID, req.Body.Enabled, allowedDomains); err != nil {
+	// SSO-UX-1 D6: no secret in the request means "keep the stored one". The service keeps it, or
+	// refuses a first save (sso_secret_required).
+	clientSecret := ""
+	if req.Body.ClientSecret != nil {
+		clientSecret = *req.Body.ClientSecret
+	}
+	if err := s.sso.SetConfig(ctx, p.UserID, req.OrgId, req.Provider, req.Body.ClientId, clientSecret, tenantID, req.Body.Enabled, allowedDomains); err != nil {
 		return nil, err
 	}
 	return api.SetSsoConfig204Response{

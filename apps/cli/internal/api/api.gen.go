@@ -7374,6 +7374,23 @@ type IPsecTunnelStatus struct {
 // IPsecTunnelStatusStatus defines model for IPsecTunnelStatus.Status.
 type IPsecTunnelStatusStatus string
 
+// IdpDirectoryGroup defines model for IdpDirectoryGroup.
+type IdpDirectoryGroup struct {
+	// Id The directory's group ID; the idp_group_id to map.
+	Id string `json:"id"`
+
+	// Mapped This directory group is already mapped in this organization.
+	Mapped bool `json:"mapped"`
+
+	// Name The directory's name of the group (Google: its email when it has no name).
+	Name string `json:"name"`
+}
+
+// IdpDirectoryGroupList defines model for IdpDirectoryGroupList.
+type IdpDirectoryGroupList struct {
+	Groups []IdpDirectoryGroup `json:"groups"`
+}
+
 // IdpGroupMapRequest defines model for IdpGroupMapRequest.
 type IdpGroupMapRequest struct {
 	GroupId *openapi_types.UUID `json:"group_id,omitempty"`
@@ -7440,13 +7457,16 @@ type IdpSyncConfigRequest struct {
 
 // IdpSyncHealth defines model for IdpSyncHealth.
 type IdpSyncHealth struct {
-	ClientId      string                `json:"client_id"`
-	Enabled       bool                  `json:"enabled"`
-	LastSyncAt    *time.Time            `json:"last_sync_at,omitempty"`
-	LastSyncError *string               `json:"last_sync_error,omitempty"`
-	LastSyncOk    bool                  `json:"last_sync_ok"`
-	OktaOrgUrl    *string               `json:"okta_org_url,omitempty"`
-	Provider      IdpSyncHealthProvider `json:"provider"`
+	ClientId string `json:"client_id"`
+
+	// CredentialCheckFailed True when the most recent sync stopped at the credential check (SSO-UX-1 D9): the directory refused the credential or could not be reached, and last_sync_error is the sentence to show. False for a good sync, a sync that failed later, and a configuration that has not synced.
+	CredentialCheckFailed *bool                 `json:"credential_check_failed,omitempty"`
+	Enabled               bool                  `json:"enabled"`
+	LastSyncAt            *time.Time            `json:"last_sync_at,omitempty"`
+	LastSyncError         *string               `json:"last_sync_error,omitempty"`
+	LastSyncOk            bool                  `json:"last_sync_ok"`
+	OktaOrgUrl            *string               `json:"okta_org_url,omitempty"`
+	Provider              IdpSyncHealthProvider `json:"provider"`
 
 	// ProvisioningAllowed New directory accounts and grants require an unexpired entitled licence; revocations continue when false.
 	ProvisioningAllowed bool                `json:"provisioning_allowed"`
@@ -9984,11 +10004,15 @@ type SiteSubnetStatus string
 type SsoConfigRequest struct {
 	// AllowedDomains Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one of these domains. Empty or omitted: only people who are already members sign in, nobody new is added. Refused for Microsoft, whose boundary is the pinned tenant.
 	AllowedDomains *[]string `json:"allowed_domains,omitempty"`
-	ClientId       string    `json:"client_id"`
-	ClientSecret   string    `json:"client_secret"`
-	Enabled        bool      `json:"enabled"`
 
-	// TenantId Required for Microsoft (the org's Entra tenant ID); unused by Google.
+	// ClientId Stored without surrounding spaces.
+	ClientId string `json:"client_id"`
+
+	// ClientSecret SSO-UX-1 D6. Omit it, or send it empty, to keep the stored secret: enabling, disabling and changing the other fields do not need it. Required the first time a provider is configured; a first save without it is refused with 400 sso_secret_required.
+	ClientSecret *string `json:"client_secret,omitempty"`
+	Enabled      bool    `json:"enabled"`
+
+	// TenantId Required for Microsoft (the org's Entra tenant ID); unused by Google. SSO-UX-1 D5: a Microsoft configuration saved as enabled with no tenant is refused with 400 sso_tenant_required. Saved as disabled, the tenant may be left out, so a configuration stored before this rule can be turned off. `common`, `organizations` and `consumers` are refused whenever they are sent, enabled or not.
 	TenantId *string `json:"tenant_id,omitempty"`
 }
 
@@ -10591,10 +10615,15 @@ type ChangePasswordJSONBody struct {
 
 // SsoConnectionCallbackParams defines parameters for SsoConnectionCallback.
 type SsoConnectionCallbackParams struct {
-	Code        *string `form:"code,omitempty" json:"code,omitempty"`
-	State       string  `form:"state" json:"state"`
-	Error       *string `form:"error,omitempty" json:"error,omitempty"`
-	TnxOidcFlow *string `form:"tnx_oidc_flow,omitempty" json:"tnx_oidc_flow,omitempty"`
+	Code  *string `form:"code,omitempty" json:"code,omitempty"`
+	State string  `form:"state" json:"state"`
+
+	// Error The provider's OAuth error (SSO-UX-1 D11): `access_denied` returns as sso_consent_denied, any other value as sso_provider_refused. Logged, never forwarded.
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+
+	// ErrorDescription The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded.
+	ErrorDescription *string `form:"error_description,omitempty" json:"error_description,omitempty"`
+	TnxOidcFlow      *string `form:"tnx_oidc_flow,omitempty" json:"tnx_oidc_flow,omitempty"`
 }
 
 // StartSsoConnectionParams defines parameters for StartSsoConnection.
@@ -10608,7 +10637,12 @@ type SsoCallbackParams struct {
 	// Code Absent when the person cancelled at the provider; the callback then returns to the login page.
 	Code  *string `form:"code,omitempty" json:"code,omitempty"`
 	State string  `form:"state" json:"state"`
+
+	// Error The provider's OAuth error (SSO-UX-1 D11). `access_denied` returns to the login page as sso_consent_denied; any other value as sso_provider_refused. The value is logged, never forwarded.
 	Error *string `form:"error,omitempty" json:"error,omitempty"`
+
+	// ErrorDescription The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded.
+	ErrorDescription *string `form:"error_description,omitempty" json:"error_description,omitempty"`
 }
 
 // SsoCallbackParamsProvider defines parameters for SsoCallback.
@@ -11062,6 +11096,12 @@ type TestDeviceAccessParams struct {
 
 // TestDeviceAccessParamsProtocol defines parameters for TestDeviceAccess.
 type TestDeviceAccessParamsProtocol string
+
+// ListIdpDirectoryGroupsParams defines parameters for ListIdpDirectoryGroups.
+type ListIdpDirectoryGroupsParams struct {
+	// Q The start of the group name.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+}
 
 // ListIPsecConnectionsParams defines parameters for ListIPsecConnections.
 type ListIPsecConnectionsParams struct {
@@ -13354,6 +13394,9 @@ type ClientInterface interface {
 	PutIdpSyncConfigWithBody(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	PutIdpSyncConfig(ctx context.Context, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListIdpDirectoryGroups request
+	ListIdpDirectoryGroups(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// MapIdpGroupWithBody request with any body
 	MapIdpGroupWithBody(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19792,6 +19835,18 @@ func (c *Client) PutIdpSyncConfigWithBody(ctx context.Context, orgId openapi_typ
 
 func (c *Client) PutIdpSyncConfig(ctx context.Context, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPutIdpSyncConfigRequest(c.Server, orgId, provider, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListIdpDirectoryGroups(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListIdpDirectoryGroupsRequest(c.Server, orgId, provider, params)
 	if err != nil {
 		return nil, err
 	}
@@ -26331,6 +26386,22 @@ func NewSsoConnectionCallbackRequest(server string, params *SsoConnectionCallbac
 
 		}
 
+		if params.ErrorDescription != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error_description", runtime.ParamLocationQuery, *params.ErrorDescription); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -26475,6 +26546,22 @@ func NewSsoCallbackRequest(server string, provider SsoCallbackParamsProvider, pa
 		if params.Error != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error", runtime.ParamLocationQuery, *params.Error); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.ErrorDescription != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error_description", runtime.ParamLocationQuery, *params.ErrorDescription); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -39974,6 +40061,69 @@ func NewPutIdpSyncConfigRequestWithBody(server string, orgId openapi_types.UUID,
 	return req, nil
 }
 
+// NewListIdpDirectoryGroupsRequest generates requests for ListIdpDirectoryGroups
+func NewListIdpDirectoryGroupsRequest(server string, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "provider", runtime.ParamLocationPath, provider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/idp-sync/%s/directory-groups", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "q", runtime.ParamLocationQuery, *params.Q); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewMapIdpGroupRequest calls the generic MapIdpGroup builder with application/json body
 func NewMapIdpGroupRequest(server string, orgId openapi_types.UUID, provider string, body MapIdpGroupJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -51372,6 +51522,9 @@ type ClientWithResponsesInterface interface {
 
 	PutIdpSyncConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*PutIdpSyncConfigResponse, error)
 
+	// ListIdpDirectoryGroupsWithResponse request
+	ListIdpDirectoryGroupsWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*ListIdpDirectoryGroupsResponse, error)
+
 	// MapIdpGroupWithBodyWithResponse request with any body
 	MapIdpGroupWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MapIdpGroupResponse, error)
 
@@ -59553,6 +59706,30 @@ func (r PutIdpSyncConfigResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r PutIdpSyncConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListIdpDirectoryGroupsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IdpDirectoryGroupList
+	JSON429      *Error
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r ListIdpDirectoryGroupsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListIdpDirectoryGroupsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -68499,6 +68676,15 @@ func (c *ClientWithResponses) PutIdpSyncConfigWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParsePutIdpSyncConfigResponse(rsp)
+}
+
+// ListIdpDirectoryGroupsWithResponse request returning *ListIdpDirectoryGroupsResponse
+func (c *ClientWithResponses) ListIdpDirectoryGroupsWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*ListIdpDirectoryGroupsResponse, error) {
+	rsp, err := c.ListIdpDirectoryGroups(ctx, orgId, provider, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListIdpDirectoryGroupsResponse(rsp)
 }
 
 // MapIdpGroupWithBodyWithResponse request with arbitrary body returning *MapIdpGroupResponse
@@ -81632,6 +81818,46 @@ func ParsePutIdpSyncConfigResponse(rsp *http.Response) (*PutIdpSyncConfigRespons
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListIdpDirectoryGroupsResponse parses an HTTP response from a ListIdpDirectoryGroupsWithResponse call
+func ParseListIdpDirectoryGroupsResponse(rsp *http.Response) (*ListIdpDirectoryGroupsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListIdpDirectoryGroupsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IdpDirectoryGroupList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error

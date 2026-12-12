@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   enabledLabel,
-  secretPlaceholder,
+  secretNote,
   toggleReflectsServer,
 } from "../src/lib/ssoview";
 
@@ -35,19 +35,20 @@ describe("enabledLabel — the toggle means different things per arm", () => {
   });
 });
 
-describe("secretPlaceholder — dots are a claim that a secret is stored", () => {
-  it("⛔ renders NO dots when nothing is stored", () => {
-    // On the configured arm the dots sit above a real secret_fingerprint — proof of storage. On the
-    // unconfigured arm they sat above nothing and looked identical.
-    expect(secretPlaceholder(false)).toBe("");
+// SSO-UX-1 D6: the dots are gone. They were a placeholder shown only when a secret is stored, and they
+// made an empty field look filled in. The same claim is now a sentence under the field, and the field
+// itself never looks pre-filled in either arm (test/ssoux1.test.tsx asserts the empty placeholder).
+describe("secretNote — a stored secret is stated in words, not as dots in the field", () => {
+  it("⛔ says NOTHING about a stored secret when nothing is stored", () => {
+    expect(secretNote(false)).toBe("");
   });
 
-  it("renders the dots when a secret IS stored", () => {
-    expect(secretPlaceholder(true)).toBe("••••••••");
+  it("says the stored secret is kept when the field is left empty", () => {
+    expect(secretNote(true)).toBe("Leave empty to keep the stored secret.");
   });
 
   it("the two arms are never the same string", () => {
-    expect(secretPlaceholder(true)).not.toBe(secretPlaceholder(false));
+    expect(secretNote(true)).not.toBe(secretNote(false));
   });
 });
 

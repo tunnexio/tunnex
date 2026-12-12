@@ -186,6 +186,10 @@ func (p firstSaveProvider) ListGroupMembers(context.Context, string) ([]idpsync.
 func (p firstSaveProvider) ResolveUserStatus(context.Context, string) (idpsync.UserStatus, error) {
 	return idpsync.StatusActive, nil
 }
+func (p firstSaveProvider) CheckCredential(context.Context) error { return nil }
+func (p firstSaveProvider) ListGroups(context.Context, string) ([]idpsync.DirectoryGroup, error) {
+	return nil, nil
+}
 
 // TestFirstSaveMapAndTrigger exercises the exact operator sequence that differs
 // from credential replacement: initial PUT, map, then immediate Sync now.

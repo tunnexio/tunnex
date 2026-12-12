@@ -230,7 +230,7 @@ func (s *Service) CompleteConnection(ctx context.Context, code, state, browserBi
 	}
 	identity, e := p.Exchange(ctx, code, flow.Verifier, flow.Nonce)
 	if e != nil {
-		return result, apierr.New(401, "sso_verification_failed", "could not verify the SSO identity")
+		return result, connectionExchangeError(e)
 	}
 	var refused uuid.UUID
 	defer func() {
@@ -348,6 +348,17 @@ func (s *Service) CompleteConnection(ctx context.Context, code, state, browserBi
 	})
 	return
 }
+
+// connectionExchangeError is the answer to a failed code exchange. SSO-UX-1 D11: an email the provider
+// has not verified is named, with the code and sentence Google and Microsoft sign-in use; every other
+// failure stays a failed verification. The provider's own error text is never part of the answer.
+func connectionExchangeError(err error) error {
+	if errors.Is(err, ErrEmailUnverified) {
+		return apierr.New(403, "idp_email_unverified", "the identity provider has not verified this email address")
+	}
+	return apierr.New(401, "sso_verification_failed", "could not verify the SSO identity")
+}
+
 func (s *Service) linkConnectionIdentity(ctx context.Context, q *sqlc.Queries, c sqlc.SsoConnection, id Identity, uid uuid.UUID) error {
 	existing, e := q.GetSSOConnectionIdentity(ctx, sqlc.GetSSOConnectionIdentityParams{ConnectionID: c.ID, IssuerUrl: c.IssuerUrl, Subject: id.Subject})
 	if e == nil {

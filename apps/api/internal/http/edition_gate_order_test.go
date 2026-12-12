@@ -71,7 +71,7 @@ var expectedEntitlementHandlers = map[string]string{
 	"ListAvailableSsoConnections": "named feature: sso connections",
 	"LinkSsoConnection":           "named feature: sso connections",
 
-	"PutIdpSyncConfig": "named plan", "GetIdpSyncHealth": "named plan", "TriggerIdpSync": "named plan", "MapIdpGroup": "named plan", "UnmapIdpGroup": "named plan",
+	"PutIdpSyncConfig": "named plan", "GetIdpSyncHealth": "named plan", "TriggerIdpSync": "named plan", "MapIdpGroup": "named plan", "UnmapIdpGroup": "named plan", "ListIdpDirectoryGroups": "named plan",
 	"GetMfaEnforce": "named plan", "SetMfaEnforce": "named plan", "AdminResetMfa": "named plan",
 	"StartSsoLogin": "named plan", "SsoCallback": "named plan", "SetSsoConfig": "named plan", "GetSsoConfig": "named plan",
 	"ListAccessEvents": "named plan", "GetAccessLogHealth": "named plan",
@@ -120,6 +120,8 @@ var postHistoricalEntitlementHandlers = map[string]string{
 	"GetAccessEventRetention":         "named plan",
 	"UpdateAccessEventRetention":      "named plan",
 	"RunAccessEventPrune":             "named plan",
+	// SSO-UX-1 D10: the directory's groups, for the mapping form. Same permission and gate as MapIdpGroup.
+	"ListIdpDirectoryGroups": "named plan",
 }
 
 var (
@@ -246,8 +248,8 @@ func TestHistoricalEntitlementLedgerReconcilesToOneBinaryInventory(t *testing.T)
 			}
 		}
 	}
-	if legacy != 17 || features != 21 {
-		t.Fatalf("entitlement reconciliation is %d named-plan + %d feature; expected 17 named-plan + 21 feature", legacy, features)
+	if legacy != 18 || features != 21 {
+		t.Fatalf("entitlement reconciliation is %d named-plan + %d feature; expected 18 named-plan + 21 feature", legacy, features)
 	}
 	for name, classification := range seen {
 		if classification == "Community-core" {

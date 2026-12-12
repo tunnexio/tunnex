@@ -10,6 +10,17 @@ ON CONFLICT (org_id, provider) DO UPDATE
         allowed_domains = EXCLUDED.allowed_domains
 RETURNING *;
 
+-- name: UpdateSSOConfigKeepSecret :one
+-- SSO-UX-1 D6: a save that carries no secret changes everything else and keeps the stored sealed secret
+-- and its fingerprint. No row means there is no secret to keep; the caller refuses the save.
+UPDATE sso_configs
+SET client_id = $3,
+    tenant_id = $4,
+    enabled = $5,
+    allowed_domains = $6
+WHERE org_id = $1 AND provider = $2
+RETURNING *;
+
 -- name: GetSSOConfig :one
 SELECT * FROM sso_configs
 WHERE org_id = $1 AND provider = $2;

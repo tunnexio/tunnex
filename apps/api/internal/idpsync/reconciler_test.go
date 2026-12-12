@@ -18,9 +18,29 @@ type fakeProvider struct {
 	// makes ResolveUserStatus fail (ambiguous → no sweep).
 	resolve    map[string]UserStatus
 	resolveErr error
+	// SSO-UX-1 D9, D10: checkErr fails the credential check; checks and lists count the calls, so a test
+	// can tell that a failed check stopped the reconcile before any group was read.
+	checkErr   error
+	checkHangs bool
+	checks     int
+	lists      int
+	groups     []DirectoryGroup
+	groupsErr  error
 }
 
+func (f *fakeProvider) CheckCredential(ctx context.Context) error {
+	f.checks++
+	if f.checkHangs {
+		<-ctx.Done() // a directory that never answers; only the caller's bound ends the wait
+		return ctx.Err()
+	}
+	return f.checkErr
+}
+func (f *fakeProvider) ListGroups(ctx context.Context, prefix string) ([]DirectoryGroup, error) {
+	return f.groups, f.groupsErr
+}
 func (f *fakeProvider) ListGroupMembers(ctx context.Context, groupID string) ([]DirectoryMember, error) {
+	f.lists++
 	return f.members, f.listErr
 }
 func (f *fakeProvider) ResolveUserStatus(ctx context.Context, externalID string) (UserStatus, error) {
@@ -462,4 +482,8 @@ func (p *perGroupProvider) ListGroupMembers(ctx context.Context, groupID string)
 }
 func (p *perGroupProvider) ResolveUserStatus(ctx context.Context, externalID string) (UserStatus, error) {
 	return StatusActive, nil
+}
+func (p *perGroupProvider) CheckCredential(context.Context) error { return nil }
+func (p *perGroupProvider) ListGroups(context.Context, string) ([]DirectoryGroup, error) {
+	return nil, nil
 }

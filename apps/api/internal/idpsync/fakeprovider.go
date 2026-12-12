@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
@@ -61,6 +62,32 @@ func statusFromString(s string) UserStatus {
 		return StatusDisabled
 	}
 	return StatusActive
+}
+
+// CheckCredential passes when the file can be read. A file that cannot is a transient failure, as it is
+// for every other call here.
+func (f *fileDirectory) CheckCredential(_ context.Context) error {
+	_, err := f.load()
+	return err
+}
+
+// ListGroups lists the group keys of the file, by name, as both ID and name.
+func (f *fileDirectory) ListGroups(_ context.Context, prefix string) ([]DirectoryGroup, error) {
+	doc, err := f.load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DirectoryGroup, 0, len(doc.Groups))
+	for id := range doc.Groups {
+		if strings.HasPrefix(strings.ToLower(id), strings.ToLower(prefix)) {
+			out = append(out, DirectoryGroup{ID: id, Name: id})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > MaxDirectoryGroups {
+		out = out[:MaxDirectoryGroups]
+	}
+	return out, nil
 }
 
 func (f *fileDirectory) ListGroupMembers(_ context.Context, groupID string) ([]DirectoryMember, error) {

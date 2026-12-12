@@ -1,40 +1,16 @@
 import { loginDestination } from "../lib/authroute";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, apiErrorMessage, type Meta } from "../lib/api";
+import { api, apiErrorCode, apiErrorMessage, type Meta } from "../lib/api";
+import { ACCOUNT_DEACTIVATED, ssoLoginErrorText, ssoStartErrorText } from "../lib/ssoerrors";
 import { useAuth } from "../lib/auth";
 import { AuthLayout } from "../components/AuthLayout";
 import { recoveryCountLabel, recoveryWarning } from "../lib/authhero";
 import { ErrorText, Field, Input } from "../components/ui";
 
-// Human-readable text for SSO callback reject codes (watch-item d) — the server
-// redirects failures to /login?sso_error=<code> instead of a raw error body.
-// SSO-SEC-1 D9: one sentence per code the callbacks refuse with, and each says what to do next.
-const SSO_ERRORS: Record<string, string> = {
-  invalid_state: "This sign-in expired or belongs to another browser. Start company sign-in again here.",
-  directory_membership_required: "Your account must have active access through a mapped Okta group. Ask your administrator to check directory sync.",
-  directory_identity_conflict: "Your verified Okta email does not match the imported account. Ask your administrator to check the directory identity.",
-  sso_link_required:
-    "An account with this email already exists. Sign in with your password or your existing method, then open Settings → Authentication → Link company sign-in. No password yet? Use Forgot password to set one.",
-  sso_membership_required:
-    "This sign-in is for members of the organization. Ask an administrator to invite you. If you already have an account, accept the invitation with it, then link company sign-in in Settings.",
-  sso_domain_not_allowed:
-    "Your email address is not in a domain this organization allows for Google sign-in. Use your work account, or ask an administrator.",
-  // The sentence password sign-in gives for the same account.
-  account_deactivated: "this account has been deactivated",
-  sso_consent_denied: "Company sign-in was cancelled. You can try again.",
-  unverified_local_exists:
-    "An account with this email already exists and its email is not verified yet. Sign in with your password, verify the email, then link company sign-in in Settings.",
-  idp_email_unverified:
-    "Your identity provider hasn't verified this email address. Verify it there and try again.",
-  edition_required: "SSO is not enabled on this deployment.",
-};
-function ssoErrorText(code: string): string {
-  return (
-    SSO_ERRORS[code] ??
-    "Single sign-on failed. Please try again or sign in with your password."
-  );
-}
+// The server redirects a refused company sign-in to /login?sso_error=<code> instead of a raw error body.
+// The sentence for each code, and for a sign-in that could not start, is in lib/ssoerrors (SSO-SEC-1 D9,
+// SSO-UX-1 D11).
 
 export default function Login() {
   // Browser authentication also handles the standalone client's browser-based sign-in.
@@ -47,8 +23,12 @@ function BrowserLogin() {
   const [params] = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(
-    params.get("sso_error") ? ssoErrorText(params.get("sso_error")!) : null,
+  // The password form's own failure, shown under it.
+  const [error, setError] = useState<string | null>(null);
+  // SSO-UX-1 D11: why company sign-in failed, shown ABOVE the sign-in buttons. Under the password form
+  // it read as if the password had been refused, below the buttons the person had just used.
+  const [ssoError, setSsoError] = useState<string | null>(
+    params.get("sso_error") ? ssoLoginErrorText(params.get("sso_error")!) : null,
   );
   const [busy, setBusy] = useState(false);
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -81,12 +61,18 @@ function BrowserLogin() {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setSsoError(null);
     const { data, error } = await api.POST("/api/v1/auth/login", {
       body: { email, password },
     });
     setBusy(false);
     if (error || !data) {
-      setError(apiErrorMessage(error, "Invalid email or password."));
+      // One sentence for a deactivated account, shared with company sign-in (lib/ssoerrors).
+      setError(
+        apiErrorCode(error) === "account_deactivated"
+          ? ACCOUNT_DEACTIVATED
+          : apiErrorMessage(error, "Invalid email or password."),
+      );
       return;
     }
     if (data.mfa_required) {
@@ -212,15 +198,18 @@ function BrowserLogin() {
         Sign in to {window.location.host}
       </p>
 
+      {ssoError && <div className="mt-5"><ErrorText>{ssoError}</ErrorText></div>}
+
       {connections.map(connection => <button key={connection.id} className="mt-5 flex w-full items-center justify-center gap-3 rounded-xl border border-white/10 bg-[#1C1C20] px-4 py-3 text-sm font-medium text-slate-200 transition-all duration-200 hover:border-white/20 hover:bg-[#25252B] active:scale-[0.99]" onClick={async () => {
         const next = params.get("next");
         const { data, error } = await api.GET("/api/v1/auth/sso-connections/{connectionId}/start", { params: { path: { connectionId: connection.id }, ...(next ? { query: { next: loginDestination(next) } } : {}) } });
-        if (error || !data) setError(apiErrorMessage(error, "Company sign-in is unavailable."));
+        // The server's message is written for an administrator and is not shown here (D11).
+        if (error || !data) setSsoError(ssoStartErrorText(apiErrorCode(error)));
         else window.location.assign(data.redirect_url);
       }}>
         {connection.provider === "okta" ? <img src="/providers/okta.svg" alt="" aria-hidden="true" className="h-6 w-6 shrink-0 invert" /> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Z" /><path d="m8.5 12 2.5 2.5 4.5-5" /></svg>}
         <span>Continue with {connection.provider === "okta" ? "Okta" : connection.name}{connections.length > 1 && connection.provider === "okta" ? ` · ${connection.name}` : ""}</span></button>)}
-      <SsoSection providers={ssoProviders} onError={setError} next={params.get("next") ? loginDestination(params.get("next")) : undefined} />
+      <SsoSection providers={ssoProviders} onError={setSsoError} next={params.get("next") ? loginDestination(params.get("next")) : undefined} />
 
       {hasSSO && <div className="my-5 flex items-center gap-3">
         <span className="h-px flex-1 bg-white/10" />
@@ -323,13 +312,13 @@ function SsoSection({
       params: { path: { provider }, query: slug || next ? { ...(slug ? { org: slug } : {}), ...(next ? { next } : {}) } : undefined },
     });
     if (error || !data) {
-      const code = (error as { error?: { code?: string } } | undefined)?.error
-        ?.code;
+      const code = apiErrorCode(error);
       if (code === "sso_org_ambiguous") {
         setShowOrgInput(true);
         setPending(provider);
       }
-      onError(apiErrorMessage(error, "Could not start single sign-on."));
+      // A sentence chosen by the code; the server's message is not shown (SSO-UX-1 D11).
+      onError(ssoStartErrorText(code));
       return;
     }
     window.location.href = data.redirect_url;

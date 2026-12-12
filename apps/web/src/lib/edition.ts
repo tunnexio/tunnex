@@ -31,6 +31,7 @@ export const ENTERPRISE_PATHS: readonly string[] = [
   "/api/v1/organizations/{orgId}/groups/{groupId}/members",
   "/api/v1/organizations/{orgId}/groups/{groupId}/members/{userId}",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}",
+  "/api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups/{groupId}",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}/health",

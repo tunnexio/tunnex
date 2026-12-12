@@ -17,15 +17,27 @@ import (
 // correct posture for a B2B product (multi-tenant `common`/`organizations`
 // endpoints are intentionally refused: they'd defeat issuer validation).
 func NewMicrosoft(ctx context.Context, tenantID, clientID, clientSecret, redirectURL string) (Provider, error) {
-	tenantID = strings.TrimSpace(tenantID)
-	switch strings.ToLower(tenantID) {
-	case "", "common", "organizations", "consumers":
-		return nil, apierr.BadRequest("sso_tenant_required",
-			"Microsoft SSO requires your organization's Entra tenant ID; shared endpoints are not supported")
+	tenantID, err := RequireMicrosoftTenant(tenantID)
+	if err != nil {
+		return nil, err
 	}
 	issuer := "https://login.microsoftonline.com/" + tenantID + "/v2.0"
 	return NewOIDCProvider(ctx, "microsoft", issuer, clientID, clientSecret, redirectURL,
 		[]string{oidc.ScopeOpenID, "email", "profile"}, microsoftNormalizer)
+}
+
+// RequireMicrosoftTenant returns the trimmed tenant ID, or refuses an empty one and the shared endpoints
+// (`common`, `organizations`, `consumers`) with sso_tenant_required. It is the one statement of the rule:
+// sign-in applies it (NewMicrosoft) and so does saving the configuration (SSO-UX-1 D5), so a configuration
+// that can never sign anybody in is refused where the administrator typed it.
+func RequireMicrosoftTenant(tenantID string) (string, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	switch strings.ToLower(tenantID) {
+	case "", "common", "organizations", "consumers":
+		return "", apierr.BadRequest("sso_tenant_required",
+			"Microsoft SSO requires your organization's Entra tenant ID; shared endpoints are not supported")
+	}
+	return tenantID, nil
 }
 
 // microsoftNormalizer maps Entra's claims (SSO-SEC-1 D1, D6).

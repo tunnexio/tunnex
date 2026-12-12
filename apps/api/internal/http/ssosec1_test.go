@@ -86,7 +86,8 @@ func TestSSOSEC1CallbackRefusalsReachTheLoginPage(t *testing.T) {
 		"edition_required":        "edition_required",
 		"invalid_state":           "invalid_state",
 		"sso_consent_denied":      "sso_consent_denied",
-		"sso_verification_failed": "sso_failed",
+		// SSO-UX-1 D11: a failed verification has its own sentence now; see ssoux1_test.go.
+		"sso_verification_failed": "sso_verification_failed",
 		"internal_detail":         "sso_failed",
 	} {
 		stub := &ssoSEC1Stub{err: apierr.New(403, code, "private detail"), result: sso.LoginResult{Next: "/devices"}}
@@ -407,7 +408,8 @@ func (f *ssoSEC1Fixture) signIn(t *testing.T, provider string, claims map[string
 func (f *ssoSEC1Fixture) configure(t *testing.T, provider string, domains *[]string) {
 	t.Helper()
 	tenant := "tenant-a"
-	body := api.SsoConfigRequest{ClientId: "test-client", ClientSecret: "secret", Enabled: true, AllowedDomains: domains}
+	secret := "secret"
+	body := api.SsoConfigRequest{ClientId: "test-client", ClientSecret: &secret, Enabled: true, AllowedDomains: domains}
 	if provider == "microsoft" {
 		body.TenantId = &tenant
 	}
@@ -505,8 +507,8 @@ func TestSSOSEC1MemberLinksGoogleThenSignsIn(t *testing.T) {
 	if got := view.(api.GetSsoConfig200JSONResponse).Body.AllowedDomains; got == nil || len(*got) != 1 || (*got)[0] != domain {
 		t.Fatalf("stored domain list: %v", got)
 	}
-	tenant := "t"
-	if _, err = f.server.SetSsoConfig(f.as(t, f.adminA), api.SetSsoConfigRequestObject{OrgId: f.orgA, Provider: "microsoft", Body: &api.SsoConfigRequest{ClientId: "c", ClientSecret: "s", Enabled: true, TenantId: &tenant, AllowedDomains: &listed}}); apiCode(err) != "invalid_allowed_domains" {
+	tenant, secret := "t", "s"
+	if _, err = f.server.SetSsoConfig(f.as(t, f.adminA), api.SetSsoConfigRequestObject{OrgId: f.orgA, Provider: "microsoft", Body: &api.SsoConfigRequest{ClientId: "c", ClientSecret: &secret, Enabled: true, TenantId: &tenant, AllowedDomains: &listed}}); apiCode(err) != "invalid_allowed_domains" {
 		t.Fatalf("Microsoft accepted a domain list: %v", err)
 	}
 

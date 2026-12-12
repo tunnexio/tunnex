@@ -12,7 +12,6 @@ import { endSentence, relativeAge } from "../lib/format";
 import {
   Button,
   DataTable,
-  ErrorText,
   Field,
   Input,
   Loading,
@@ -219,7 +218,6 @@ export function MachineCredentials({
     >
       {() => (
         <div className="space-y-3">
-      <ErrorText>{err}</ErrorText>
 
       {canManage && (
         <form onSubmit={mint} className="mt-3 flex items-end gap-2">

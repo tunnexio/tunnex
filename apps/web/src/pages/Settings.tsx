@@ -15,7 +15,7 @@ import { NetworkFeatureControl } from "../components/NetworkFeatureControl";
 import { WorkspaceFeatureControl } from "../components/WorkspaceFeatureControl";
 import "../network-workspaces.css";
 import "../settings-workspace.css";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import {
   api,
@@ -39,26 +39,46 @@ import { OrgSwitcher } from "../components/OrgSwitcher";
 import { relativeAge } from "../lib/format";
 import { can, HUMAN_ROLES } from "../lib/rbac";
 import {
+  CHECKING_CREDENTIAL,
+  CHECK_NOT_RUN,
+  DIRECTORY_MEMBERSHIP_NOTE,
   FAIL_STATIC_NOTE,
+  GROUP_MAPPED_NOT_SYNCED,
+  GROUP_NAME_REQUIRED,
+  GROUP_SEARCH_FAILED,
+  GROUP_SEARCH_RATE_LIMITED,
+  PAUSED_TEXT,
+  SYNCING_GROUP,
+  credentialCheckFailed,
   UNMAP_CONSEQUENCES,
   UNSUPPORTED_NOTE,
   idpConfigState,
   idpErrorCopy,
   idpGate,
-  idpGroupIdHelp,
   mappedGroups,
-  syncTier,
-  tierCopy,
+  syncRowView,
+  syncStatus,
+  syncStatusCopy,
   unmapConfirmSatisfied,
   type IdpConfigState,
   type IdpHealth,
 } from "../lib/idpsyncview";
 import {
+  SECRET_NOTE,
+  SSO_CLIENT_ID_REQUIRED,
+  SSO_SECRET_REQUIRED,
+  SSO_TENANT_REQUIRED,
   enabledLabel,
+  microsoftTenantMissing,
   parseAllowedDomains,
-  secretPlaceholder,
+  secretNote,
+  ssoRedirectUri,
+  ssoSaveErrorCopy,
   toggleReflectsServer,
 } from "../lib/ssoview";
+import { CopyableValue } from "../components/CopyableValue";
+import { ProviderNeeds } from "../components/SsoSetupHelp";
+import { IdpGroupPicker, type DirectoryGroupSearch } from "../components/IdpGroupPicker";
 import {
   RESIZE_ATOMIC_NOTE,
   orphanReasonCopy,
@@ -73,6 +93,7 @@ import {
   Input,
   Loading,
   PageHeader,
+  SecretInput,
   SettingDialogRow,
   SettingGroup,
   SettingRow,
@@ -415,8 +436,8 @@ function SettingsWorkspace() {
           {org && <SsoSelfLink key={`link-${org.id}`} orgId={org.id} />}
 
             {org && isAdmin && meta?.edition === "enterprise" && (
-              <><SsoSettings orgId={org.id} canEdit={emailVerified} />
-              <SsoConnections key={org.id} orgId={org.id} canEdit={emailVerified} /></>
+              <><SsoSettings orgId={org.id} canEdit={emailVerified} publicBaseUrl={meta?.public_base_url} />
+              <SsoConnections key={org.id} orgId={org.id} canEdit={emailVerified} publicBaseUrl={meta?.public_base_url} /></>
             )}
             {/* RBAC-1: the auditor reads company sign-in and MFA enforcement (mfa:view); only owners and admins
                 change them. The legacy SSO config card is not shown: it is an editing form. */}
@@ -426,12 +447,12 @@ function SettingsWorkspace() {
               </SettingRow>
             )}
             {org && !isAdmin && can(myRoles, "mfa:view") && meta?.edition === "enterprise" && (
-              <SsoConnections key={`view-${org.id}`} orgId={org.id} canEdit={false} />
+              <SsoConnections key={`view-${org.id}`} orgId={org.id} canEdit={false} publicBaseUrl={meta?.public_base_url} />
             )}
             {org && isAdmin && meta?.edition !== "enterprise" && (
               <SettingRow
                 label="Single sign-on"
-                description="Google and Microsoft sign-in require an Enterprise plan."
+                description="Google, Microsoft, Okta and OpenID Connect sign-in require an Enterprise plan."
               >
                 <SettingValue>Not in current plan</SettingValue>
               </SettingRow>
@@ -921,7 +942,7 @@ function OrgMfaEnforce({
   return (
     <SettingRow
       label="Require two-factor authentication"
-      description="Password sign-ins must have 2FA. Applies at sign-in, open sessions stay valid until they expire."
+      description="Password sign-ins must have 2FA. Applies at sign-in, open sessions stay valid until they expire. People who sign in through your identity provider are not asked for a Tunnex code. Require the second factor there."
       error={error}
     >
       {/* ⚠ `null` is NOT "off" — it is "not read yet". Rendering an off switch for an unknown value would
@@ -1171,7 +1192,6 @@ function PoolSection({
             )}
           </div>
         )}
-          <ErrorText>{err}</ErrorText>
         </div>
       )}
     </SettingDialogRow>
@@ -1202,6 +1222,8 @@ export function IdpSyncSection({
   const gate = idpGate({ role: role ?? null, isEnterprise });
   const [state, setState] = useState<IdpConfigState>({ kind: "unknown" });
   const [groups, setGroups] = useState<UserGroup[]>([]);
+  // Whether the groups have been read at all: "no group mapped" is only said about a list that was read.
+  const [groupsRead, setGroupsRead] = useState(false);
   const mutationPending = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -1211,8 +1233,6 @@ export function IdpSyncSection({
   const [tenantId, setTenantId] = useState("");
   const [serviceAccountJSON, setServiceAccountJSON] = useState("");
   const [delegatedAdminEmail, setDelegatedAdminEmail] = useState("");
-  const [idpGroupId, setIdpGroupId] = useState("");
-  const [newName, setNewName] = useState("");
   const [unmapping, setUnmapping] = useState<UserGroup | null>(null);
   const [confirmText, setConfirmText] = useState("");
 
@@ -1224,6 +1244,7 @@ export function IdpSyncSection({
   const [connectionLoad, setConnectionLoad] = useState<"loading" | "ready" | "error">("loading");
   const [connectionRetry, setConnectionRetry] = useState(0);
   const ready = gate.kind === "ready";
+  const pausedTextId = useId();
   useEffect(() => {
     if (!ready || provider !== "okta") return;
     let cancelled = false;
@@ -1249,6 +1270,9 @@ export function IdpSyncSection({
       setOktaOrgUrl(data.okta_org_url ?? "");
       setConnectionId(data.sso_connection_id ?? "");
     }
+    // The Entra client ID is not a secret and the health read carries it, so the credential form
+    // starts with it. The secret and the tenant are never read back.
+    if (provider === "microsoft" && data?.client_id) setClientId(data.client_id);
     // ⛔ NOT CONFIGURED IS A STATE; A FAILED READ IS NOT. The server answers 404 with a stable
     // `idp_sync_not_configured` (service.go:141), so existence is knowable and only a NON-404
     // failure is `unknown`. Third instance of this shape, first one built right up front.
@@ -1259,10 +1283,33 @@ export function IdpSyncSection({
         health: (data as IdpHealth | undefined) ?? null,
       }),
     );
+    await loadGroups(isCancelled);
+  };
+
+  const loadGroups = async (isCancelled: () => boolean) => {
     const { data: gs } = await directoryAPI.GET("/api/v1/organizations/{orgId}/groups", {
       params: { path: { orgId } },
     });
-    if (!isCancelled() && gs) setGroups(gs as UserGroup[]);
+    if (!isCancelled() && gs) {
+      setGroups(gs as UserGroup[]);
+      setGroupsRead(true);
+    }
+  };
+
+  /**
+   * "Sync now", run by the console itself after a credential is saved or a group is mapped. The
+   * trigger answers with the health the sync left behind, which becomes the dialog's state; null when
+   * the request did not get through.
+   */
+  const runSync = async (): Promise<IdpHealth | null> => {
+    const synced = await directoryAPI.POST(
+      "/api/v1/organizations/{orgId}/idp-sync/{provider}/trigger",
+      { params: { path: { orgId, provider } } },
+    );
+    if (synced.error || !synced.data) return null;
+    const health = synced.data as IdpHealth;
+    setState({ kind: "configured", health });
+    return health;
   };
 
   useEffect(() => {
@@ -1290,7 +1337,8 @@ export function IdpSyncSection({
     );
 
   const mapped = mappedGroups(groups, provider);
-  const emptyManual = groups.filter((g) => (g.origin ?? "manual") === "manual");
+  // Only an Okta directory can be paused; the others are always enabled.
+  const paused = state.kind === "configured" && state.health.enabled === false;
 
   async function mutate(kind: string, action: () => Promise<void>) {
     if (mutationPending.current) return;
@@ -1325,10 +1373,57 @@ export function IdpSyncSection({
     setClientSecret(""); // never keep a secret in page state after the write
     setServiceAccountJSON("");
     setPrivateJwk("");
-    setShowForm(false);
-    await load(() => false);
+    // SSO-UX-1 D9: saving contacts no directory, so the console runs "Sync now" itself. The sync
+    // starts with the credential check, and a wrong secret or a missing permission is then seen in
+    // the dialog in which it was typed. A paused Okta directory is not polled, so nothing can be
+    // checked there.
+    if (provider === "okta" && !enableImport) {
+      setShowForm(false);
+      await load(() => false);
+      return;
+    }
+    setBusy("check");
+    const health = await runSync();
+    if (!health) {
+      setShowForm(false);
+      setErr(CHECK_NOT_RUN);
+      await load(() => false);
+      return;
+    }
+    // Only a failed CREDENTIAL CHECK keeps the administrator on the credential form, with what is
+    // not secret still filled in, under the reason the dialog now states. Any other failed sync (a
+    // mapped group that no longer exists, a members read that failed) is not about what was just
+    // typed: the form closes, the new credential stays, and the error is shown the ordinary way.
+    setShowForm(credentialCheckFailed(health));
+    await loadGroups(() => false);
     });
   }
+
+  /** SSO-UX-1 D10: the directory's groups, by the start of the name. */
+  const searchDirectoryGroups: DirectoryGroupSearch = async (q) => {
+    const { data, error, response } = await directoryAPI.GET(
+      "/api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups",
+      { params: { path: { orgId, provider }, query: q ? { q } : {} } },
+    );
+    if (error || !data) {
+      // `directory_unavailable` carries one of the server's fixed sentences about the directory, to
+      // be shown as it is. Nothing else the server says is shown.
+      const code = apiErrorCode(error);
+      // Listings are limited per organization.
+      if (response?.status === 429 || code === "rate_limited")
+        return { ok: false, message: GROUP_SEARCH_RATE_LIMITED };
+      return {
+        ok: false,
+        message:
+          code === "directory_unavailable"
+            ? apiErrorMessage(error, GROUP_SEARCH_FAILED)
+            : code === "idp_sync_not_configured" || code === "edition_required"
+              ? idpErrorCopy(code)
+              : GROUP_SEARCH_FAILED,
+      };
+    }
+    return { ok: true, groups: data.groups ?? [] };
+  };
 
   async function toggleOkta() {
     if (state.kind !== "configured") return;
@@ -1356,21 +1451,41 @@ export function IdpSyncSection({
     });
   }
 
-  async function mapGroup(e: FormEvent) {
-    e.preventDefault();
-    return mutate("map", async () => {
-    const { error } = await directoryAPI.POST(
-      "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups",
-      {
-        params: { path: { orgId, provider } },
-        body: { idp_group_id: idpGroupId, name: newName || undefined },
-      },
-    );
-    if (error) return setErr(idpErrorCopy(apiErrorCode(error)));
-    setIdpGroupId("");
-    setNewName("");
-    await load(() => false);
+  /** Answers whether the group was mapped, so the form keeps what was typed after a refusal. */
+  async function mapGroup(idpGroupId: string, name: string): Promise<boolean> {
+    // SSO-UX-1 D10: with an ID typed in, the name is required. The server would name the group after
+    // the ID; its default is unchanged, the console just no longer relies on it.
+    if (!name) {
+      setErr(GROUP_NAME_REQUIRED);
+      return false;
+    }
+    let mappedOk = false;
+    await mutate("map", async () => {
+      const { error } = await directoryAPI.POST(
+        "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups",
+        {
+          params: { path: { orgId, provider } },
+          body: { idp_group_id: idpGroupId, name },
+        },
+      );
+      if (error) return setErr(idpErrorCopy(apiErrorCode(error)));
+      mappedOk = true;
+      // A paused directory is not polled, and a sync would do nothing there.
+      if (paused) {
+        await load(() => false);
+        return;
+      }
+      // The new group is synced straight away, so the row does not read "Synced" over a group no
+      // sync has touched. If that request does not get through, the mapping stays.
+      setBusy("sync");
+      if (!(await runSync())) {
+        setErr(GROUP_MAPPED_NOT_SYNCED);
+        await load(() => false);
+        return;
+      }
+      await loadGroups(() => false);
     });
+    return mappedOk;
   }
 
   async function unmap(g: UserGroup) {
@@ -1386,8 +1501,32 @@ export function IdpSyncSection({
     });
   }
 
-  const tier = state.kind === "configured" ? syncTier(state.health) : null;
-  const copy = tier ? tierCopy(tier) : null;
+  // SSO-UX-1 D1/D2: "not synced yet" is a state of its own, ahead of the server's three tiers.
+  // D9: an accepted credential with no group mapped is "ready", which needs the groups to have been read.
+  const mappedCount = groupsRead ? mapped.length : undefined;
+  const status =
+    state.kind === "configured" ? syncStatus(state.health, mappedCount) : null;
+  const copy = status ? syncStatusCopy(status) : null;
+  const row =
+    state.kind === "configured" ? syncRowView(state.health, mappedCount) : null;
+  const failing =
+    status === "degraded" ||
+    status === "escalated" ||
+    status === "never_synced_failing";
+  const syncError =
+    state.kind === "configured" && failing ? state.health.last_sync_error : null;
+  // The reason is the dialog's STATE when it is about the credential, or when nothing has ever
+  // synced. Any other failure is shown the ordinary way, as "Last error".
+  const errorIsState =
+    Boolean(syncError) &&
+    state.kind === "configured" &&
+    (status === "never_synced_failing" || credentialCheckFailed(state.health));
+  const needs =
+    provider === "microsoft"
+      ? ("microsoft-directory" as const)
+      : provider === "google"
+        ? ("google-directory" as const)
+        : null;
 
   return (
     // ⛔ A ROW THAT OPENS A CONSOLE, NOT ONE THAT OPENS A FORM. Directory sync is health + sync-now +
@@ -1397,18 +1536,19 @@ export function IdpSyncSection({
     <SettingDialogRow
       label={directoryLabel(provider)}
       description={`Sync groups for access using ${directoryLabel(provider)}.`}
+      detail={
+        // SSO-UX-1 D8: which application is configured. Google signs with a service account and may
+        // have no client ID to show.
+        state.kind === "configured" && state.health.client_id
+          ? `Client ID: ${state.health.client_id}`
+          : undefined
+      }
       value={
-        copy ? (
-          // ⚠ THE TESTID STAYS PUT. `idp-tier-<provider>` is the seam S14.14's tests read to prove the three
-          // health tiers are distinguishable; a pill became plain text, and the seam is unchanged.
+        row ? (
+          // ⚠ THE TESTID STAYS PUT. `idp-tier-<provider>` is the seam S14.14's tests read to prove the
+          // health states are distinguishable; a pill became plain text, and the seam is unchanged.
           <span data-testid={`idp-tier-${provider}`}>
-            <SettingValue
-              tone={
-                tier === "ok" ? "live" : tier === "degraded" ? "warn" : "danger"
-              }
-            >
-              {copy.label}
-            </SettingValue>
+            <SettingValue tone={row.tone}>{row.label}</SettingValue>
           </span>
         ) : (
           <SettingValue>Not configured</SettingValue>
@@ -1438,7 +1578,7 @@ export function IdpSyncSection({
       {state.kind === "unknown" && (
         <>
           <p className="mt-2 text-sm text-slate-400">
-            Directory-sync status unknown, the health read failed, so we cannot
+            Directory sync status unknown. The health read failed, so we cannot
             tell whether this provider is configured.
           </p>
           <Button
@@ -1449,6 +1589,11 @@ export function IdpSyncSection({
             Retry
           </Button>
         </>
+      )}
+
+      {/* SSO-UX-1 D12: what has to exist at the provider, before and above the fields. */}
+      {needs && (state.kind === "unconfigured" || showForm) && (
+        <ProviderNeeds kind={needs} />
       )}
 
       {state.kind === "unconfigured" && !showForm && (
@@ -1484,30 +1629,58 @@ export function IdpSyncSection({
       )}
       {state.kind === "configured" && copy && (
         <>
-          <p
-            className={
-              "mt-1 text-xs " + (copy.loud ? "text-danger" : "text-slate-500")
-            }
-          >
-            {copy.text}
-          </p>
-          {/* Fail-static is the part a health badge cannot carry: a broken sync KEEPS access. */}
-          <p className="mt-1 text-xs text-slate-500">{FAIL_STATIC_NOTE}</p>
-          {state.health.last_sync_error && (
-            <p className="mt-1 break-all font-sans text-xs text-slate-500">
-              last error: {state.health.last_sync_error}
+          {/* SSO-UX-1 D9: a failed credential check, or a failure before any sync succeeded, is the
+              first thing the dialog says, as its state. */}
+          {errorIsState && (
+            <p
+              role="status"
+              className="break-words text-sm text-danger"
+              data-testid={`idp-sync-error-${provider}`}
+            >
+              {syncError}
             </p>
           )}
-          <p className="mt-1 text-xs text-slate-600">
-            last successful sync:{" "}
-            {state.health.last_sync_at
-              ? relativeAge(state.health.last_sync_at)
-              : "never"}
-          </p>
+          {/* A paused directory that is not failing has one thing to say: it is paused. "Map a group,
+              then choose Sync now" would point at a button that does nothing there. */}
+          {(!paused || failing) && (
+            <p
+              className={
+                "mt-1 text-xs " + (copy.loud ? "text-danger" : "text-slate-500")
+              }
+            >
+              {copy.text}
+            </p>
+          )}
+          {paused && (
+            <p id={pausedTextId} className="mt-1 text-xs text-slate-500">
+              {PAUSED_TEXT}
+            </p>
+          )}
+          {/* The tiers speak of the last successful sync. Before any sync succeeded (not synced,
+              ready, failing from the start) there is none, so the note about membership kept while
+              sync is broken and the "Last successful sync" line are not shown. */}
+          {(status === "ok" || status === "degraded" || status === "escalated") && (
+            <>
+              {/* Fail-static is the part a health badge cannot carry: a broken sync KEEPS access. */}
+              <p className="mt-1 text-xs text-slate-500">{FAIL_STATIC_NOTE}</p>
+              {syncError && !errorIsState && (
+                <p className="mt-1 break-words font-sans text-xs text-slate-500">
+                  Last error: {syncError}
+                </p>
+              )}
+              <p className="mt-1 text-xs text-slate-600">
+                Last successful sync:{" "}
+                {state.health.last_sync_at
+                  ? relativeAge(state.health.last_sync_at)
+                  : "never"}
+              </p>
+            </>
+          )}
           <div className="mt-3 flex flex-wrap gap-2">
             <Button
               type="button"
-              disabled={!canEdit || busy !== null}
+              disabled={!canEdit || busy !== null || paused}
+              aria-describedby={paused ? pausedTextId : undefined}
               onClick={() => void trigger()}
             >
               {busy === "trigger" ? "Syncing…" : "Sync now"}
@@ -1525,11 +1698,10 @@ export function IdpSyncSection({
 
       {showForm && (
         <form onSubmit={saveConfig} className="mt-3 space-y-3">
-          {/* ⛔ WRITE-ONLY STATE, NAMED. There is no GET for this config — client_id, tenant and
-              the secret fingerprint come back only from the PUT that wrote them. So the form is
-              never pre-filled from the server and does not pretend to show what is stored. */}
+          {/* The secret, the tenant and the service-account JSON are never read back, so those fields
+              start empty. The client ID is carried by the health read and is filled in. */}
           <p className="text-xs text-slate-600">
-            {provider === "okta" ? "The private signing key is never returned. Replacing it preserves the current sync state and directory binding." : "Credentials are set, not readable back, this server serves no read for the directory-sync credential, so the fields below always start empty even when a credential is stored."}
+            {provider === "okta" ? "The private signing key is never returned. Replacing it preserves the current sync state and directory binding." : SECRET_NOTE}
           </p>
           {(provider === "microsoft" || provider === "okta") && <Field label={`${directoryLabel(provider)} directory client ID`}>
             <Input
@@ -1541,16 +1713,14 @@ export function IdpSyncSection({
               disabled={!canEdit || busy !== null}
             />
           </Field>}
+          {/* A SecretInput (SSO-UX-1 D3), and no dots that would claim a secret is in the field. */}
           {provider === "microsoft" && <Field label={`${directoryLabel(provider)} directory client secret`}>
-            <Input
-              type="password"
+            <SecretInput
               name={`${provider}-idp-client-secret`}
-              autoComplete="new-password"
               value={clientSecret}
               onChange={(e) => setClientSecret(e.target.value)}
               required
               disabled={!canEdit || busy !== null}
-              placeholder="••••••••"
             />
           </Field>}
           {provider === "microsoft" && (
@@ -1604,6 +1774,11 @@ export function IdpSyncSection({
               </Field>
             </>
           )}
+          {busy === "check" && (
+            <p role="status" className="text-xs text-slate-400">
+              {CHECKING_CREDENTIAL}
+            </p>
+          )}
           <div className="flex gap-2">
             <Button type="submit" disabled={busy !== null || !canEdit}>
               {busy === "config" ? "Saving…" : "Save credential"}
@@ -1620,6 +1795,12 @@ export function IdpSyncSection({
           <h3 className="text-xs font-semibold text-slate-400">
             Synced groups
           </h3>
+          {/* SSO-UX-1 D13. Okta imports people and keeps its own text in the credential form. */}
+          {provider !== "okta" && (
+            <p className="mt-1 text-xs text-slate-500">
+              {DIRECTORY_MEMBERSHIP_NOTE}
+            </p>
+          )}
           {mapped.length === 0 ? (
             <p className="mt-1 text-xs text-slate-600">
               No directory groups are mapped yet.
@@ -1653,35 +1834,21 @@ export function IdpSyncSection({
             </ul>
           )}
 
-          <form onSubmit={mapGroup} className="mt-3 space-y-2">
-            <Field label="Directory group ID">
-              <Input
-                value={idpGroupId}
-                onChange={(e) => setIdpGroupId(e.target.value)}
-                required
-                disabled={!canEdit || busy !== null}
-              />
-            </Field>
-            {/* No picker is possible: nothing in the spec lists the directory's groups, so a
-                select box would be a control the product cannot populate. Say where to find it. */}
-            <p className="text-xs text-slate-600">{idpGroupIdHelp(provider)}</p>
-            <Field label="New Tunnex group name (optional)">
-              <Input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                disabled={!canEdit || busy !== null}
-                placeholder="defaults to the directory group ID"
-              />
-            </Field>
-            <p className="text-xs text-slate-600">
-              Mapping onto an existing group is only allowed if that group is
-              empty, {emptyManual.length} manual group
-              {emptyManual.length === 1 ? "" : "s"} exist.
+          {busy === "sync" && (
+            <p role="status" className="mt-2 text-xs text-slate-400">
+              {SYNCING_GROUP}
             </p>
-            <Button type="submit" disabled={busy === "map" || !canEdit}>
-              {busy === "map" ? "Mapping…" : "Map group"}
-            </Button>
-          </form>
+          )}
+          {/* SSO-UX-1 D10: a group is chosen from the directory; "Enter an ID instead" keeps the typed
+              ID for a directory that cannot be listed. */}
+          <IdpGroupPicker
+            provider={provider}
+            directoryLabel={directoryLabel(provider)}
+            disabled={!canEdit || busy !== null}
+            mapping={busy === "map"}
+            search={searchDirectoryGroups}
+            onMap={mapGroup}
+          />
         </div>
       )}
 
@@ -1725,7 +1892,6 @@ export function IdpSyncSection({
         </div>
       )}
 
-      <ErrorText>{err}</ErrorText>
         </div>
       )}
     </SettingDialogRow>
@@ -2012,14 +2178,13 @@ function OrgSection({
           </Field>
           {/* Slug is immutable (identity); shown read-only. */}
           <p className="font-sans text-xs text-slate-500">slug: {org.slug}</p>
-          <ErrorText>{err}</ErrorText>
         </div>
       )}
     </SettingDialogRow>
   );
 }
 
-function SsoSettings({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
+function SsoSettings({ orgId, canEdit, publicBaseUrl }: { orgId: string; canEdit: boolean; publicBaseUrl?: string }) {
   // ⚠ THE "SINGLE SIGN-ON" SUB-LABEL IS GONE, AND ITS REASON WENT WITH IT. It existed because this block
   // rendered two CARDS floating on the page background with nothing naming the pair. They are rows inside a
   // named Authentication section now, so the label was a third heading level naming nothing — and each row
@@ -2027,20 +2192,25 @@ function SsoSettings({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   return (
     <>
       {PROVIDERS.map((p) => (
-        <SsoProvider key={p} orgId={orgId} provider={p} canEdit={canEdit} />
+        <SsoProvider key={p} orgId={orgId} provider={p} canEdit={canEdit} publicBaseUrl={publicBaseUrl} />
       ))}
     </>
   );
 }
 
-function SsoProvider({
+export function SsoProvider({
   orgId,
   provider,
   canEdit,
+  publicBaseUrl,
+  ssoAPI = api,
 }: {
   orgId: string;
   provider: Provider;
   canEdit: boolean;
+  /** `public_base_url` of `GET /api/v1/meta`: the address the server builds its redirect URI from. */
+  publicBaseUrl?: string;
+  ssoAPI?: typeof api;
 }) {
   const [view, setView] = useState<SsoView | null>(null);
   const [configured, setConfigured] = useState(false);
@@ -2061,7 +2231,7 @@ function SsoProvider({
   // normal "no config yet" state, not an error. Guarded against setState after
   // unmount via the cancelled flag the caller passes.
   async function load(isCancelled: () => boolean) {
-    const { data, error } = await api.GET(
+    const { data, error } = await ssoAPI.GET(
       "/api/v1/organizations/{orgId}/sso/{provider}",
       {
         params: { path: { orgId, provider } },
@@ -2132,16 +2302,27 @@ function SsoProvider({
 
   async function submit(e?: FormEvent, onDone?: () => void) {
     e?.preventDefault();
-    setBusy(true);
     setErr(null);
-    const { error } = await api.PUT(
+    // SSO-UX-1 D5: client ID and tenant are sent trimmed, and Microsoft needs its tenant when it is
+    // saved. The server refuses the same with `sso_tenant_required`; this says it before the request.
+    // The tenant rule belongs to a configuration saved as enabled: one stored before the rule, with no
+    // tenant, can still be turned off.
+    const tenant = tenantId.trim();
+    if (!clientId.trim()) return setErr(SSO_CLIENT_ID_REQUIRED);
+    if (provider === "microsoft" && microsoftTenantMissing(tenant, enabled))
+      return setErr(SSO_TENANT_REQUIRED);
+    // SSO-UX-1 D6: the secret is typed only to set or replace it. For a configured provider an empty
+    // field leaves `client_secret` out of the request and the server keeps the stored one.
+    if (!configured && !clientSecret) return setErr(SSO_SECRET_REQUIRED);
+    setBusy(true);
+    const { error } = await ssoAPI.PUT(
       "/api/v1/organizations/{orgId}/sso/{provider}",
       {
         params: { path: { orgId, provider } },
         body: {
-          client_id: clientId,
-          client_secret: clientSecret,
-          tenant_id: tenantId || undefined,
+          client_id: clientId.trim(),
+          ...(clientSecret ? { client_secret: clientSecret } : {}),
+          tenant_id: tenant || undefined,
           enabled,
           // Google only; the server refuses a list for Microsoft, whose boundary is the tenant.
           ...(provider === "google"
@@ -2151,8 +2332,11 @@ function SsoProvider({
       },
     );
     setBusy(false);
+    // SSO-UX-1 D7: a sentence by code. The server's own message is kept for a refused domain list only.
     if (error)
-      return setErr(apiErrorMessage(error, "Could not save the SSO config."));
+      return setErr(
+        ssoSaveErrorCopy(apiErrorCode(error), apiErrorMessage(error, "")),
+      );
     setClientSecret(""); // never keep the secret in page state after save
     await load(() => false); // refresh to pick up the new fingerprint
     onDone?.();
@@ -2177,8 +2361,9 @@ function SsoProvider({
           {providerName} SSO is a paid Tunnex capability and this deployment's
           licence does not include it. Existing sign-ins are unaffected.
         </p>
+        {/* SSO-UX-1 D14: the page selects a section by `?section=`, as the rail does; `#licence` did nothing. */}
         <a
-          href="#licence"
+          href="/settings?section=licence"
           className="mt-3 inline-block text-xs font-medium text-accent hover:underline"
         >
           Install a licence key
@@ -2200,8 +2385,8 @@ function SsoProvider({
         </div>
         <p className="mt-2 text-xs text-slate-400">
           The current {providerName} SSO settings could not be read, so this
-          shows neither “configured” nor “not configured”. Refresh to try again
-, reconfiguring from here could overwrite a live setup.
+          shows neither “configured” nor “not configured”. Try again.
+          Reconfiguring from here could overwrite a live setup.
         </p>
         <div className="mt-3">
           <Button variant="ghost" onClick={() => void load(() => false)}>
@@ -2219,6 +2404,17 @@ function SsoProvider({
           ? "Client ID, secret and Entra tenant for Microsoft sign-in."
           : "Google Workspace sign-in for this organization."
       }
+      detail={
+        // SSO-UX-1 D8: which application, and for Microsoft which tenant, is configured.
+        configured && view ? (
+          <>
+            <span className="block">Client ID: {view.client_id}</span>
+            {provider === "microsoft" && view.tenant_id && (
+              <span className="block">Tenant ID: {view.tenant_id}</span>
+            )}
+          </>
+        ) : undefined
+      }
       value={
         configured && view ? (
           <SettingValue tone={view.enabled ? "live" : "muted"}>
@@ -2228,14 +2424,13 @@ function SsoProvider({
             view.enabled &&
             (view.allowed_domains ?? []).length === 0
               ? " · members only"
-              : ""}{" "}
-            · {relativeAge(view.updated_at)}
+              : ""}
           </SettingValue>
         ) : (
           <SettingValue>Not configured</SettingValue>
         )
       }
-      actionLabel={configured ? "Replace config" : "Configure"}
+      actionLabel={configured ? "Manage" : "Configure"}
       dialogTitle={`${providerName} single sign-on`}
       /* ⚠ A STABLE SEAM, BECAUSE THIS ROW EXISTS TWICE BY CONSTRUCTION. The e2e spec used to reach Google's
          config by "the first Client ID field", relying on PROVIDERS order — which silently becomes the wrong
@@ -2255,13 +2450,23 @@ function SsoProvider({
             disabled={busy || !canEdit}
             onClick={() => void submit(undefined, close)}
           >
-            {busy ? "Saving…" : configured ? "Replace config" : "Configure"}
+            {busy ? "Saving…" : "Save"}
           </Button>
         </>
       )}
     >
       {() => (
         <div className="space-y-3">
+          {/* SSO-UX-1 D4: the address to register at the provider, built from the server's public
+              address and not from the browser's. */}
+          <div>
+            <p className="mb-1 text-sm text-slate-300">Redirect URI</p>
+            <CopyableValue
+              value={ssoRedirectUri(provider, publicBaseUrl, window.location.origin)}
+              data-testid={`sso-redirect-uri-${provider}`}
+            />
+          </div>
+          <ProviderNeeds kind={provider === "microsoft" ? "microsoft-sso" : "google-sso"} />
           {/* Labels are PROVIDER-SCOPED (S11-1 class): SsoProvider renders once per provider, so a bare
               "Client ID" would put two controls with the SAME accessible name on the Settings page — a
               screen reader announces them identically and a label-navigating user cannot tell them apart. */}
@@ -2274,8 +2479,9 @@ function SsoProvider({
               one pair per page; the markup was byte-identical, so this is ORDER, not markup, and
               fixing only the visibly-affected provider would have moved the bug rather than
               removed it. Both are annotated for that reason.
-              `new-password` (not `off`) is what actually suppresses saved-password fill in
-              Chrome — `off` is widely ignored on password inputs. */}
+              SSO-UX-1 D3: `new-password` stopped the saved-password fill but Chrome still offered and
+              filled a generated one. The secret is a SecretInput: still a password field, which
+              refuses any value the person did not type, paste or drop. */}
           <Field label={`${providerName} client ID`}>
             <Input
               name={`${provider}-oauth-client-id`}
@@ -2286,10 +2492,10 @@ function SsoProvider({
               disabled={!canEdit}
             />
           </Field>
-          {/* WRITE-ONLY secret: the current secret is NEVER fetched or shown. We
-              display only its keyed fingerprint as proof-of-storage, and the
-              input is a "replace" affordance (blank = leave unchanged is not
-              supported by the API, so a save requires re-entering it). */}
+          {/* WRITE-ONLY secret: the current secret is NEVER fetched or shown; only its keyed fingerprint
+              is, as proof of storage. SSO-UX-1 D6: the field is typed only to set or replace the secret.
+              It has no placeholder, so it never looks filled in; the note under it says a stored secret
+              is kept when it is left empty. */}
           <Field
             label={
               configured
@@ -2297,17 +2503,22 @@ function SsoProvider({
                 : `${providerName} client secret`
             }
           >
-            <Input
-              type="password"
+            <SecretInput
               name={`${provider}-oauth-client-secret`}
-              autoComplete="new-password"
               value={clientSecret}
               onChange={(e) => setClientSecret(e.target.value)}
-              required
+              required={!configured}
               disabled={!canEdit}
-              placeholder={secretPlaceholder(configured)}
             />
           </Field>
+          {configured && (
+            <p
+              className="text-xs text-slate-500"
+              data-testid={`sso-secret-note-${provider}`}
+            >
+              {secretNote(configured)} {SECRET_NOTE}
+            </p>
+          )}
           {configured && view?.secret_fingerprint && (
             <p className="font-sans text-xs text-slate-500">
               stored secret fingerprint: {view.secret_fingerprint}
@@ -2320,14 +2531,25 @@ function SsoProvider({
               disabled={!canEdit}
             />
           )}
+          {/* SSO-UX-1 D5: required while the configuration is enabled. Without its tenant every Microsoft
+              sign-in fails; a configuration that is being turned off may have none. */}
           {provider === "microsoft" && (
             <Field label="Tenant ID (Entra)">
               <Input
+                name="microsoft-oauth-tenant-id"
+                autoComplete="off"
                 value={tenantId}
                 onChange={(e) => setTenantId(e.target.value)}
+                required={enabled}
                 disabled={!canEdit}
               />
             </Field>
+          )}
+          {/* SSO-UX-1 D8: when the configuration was last changed; the row says what is configured. */}
+          {configured && view && (
+            <p className="text-xs text-slate-500">
+              Last changed {relativeAge(view.updated_at)}
+            </p>
           )}
           {/* ⛔ THE LABEL CHANGES WITH THE ARM, because the control MEANS something different in each.
               Configured: it reflects STORED STATE. Unconfigured: nothing is stored, so it can only be

@@ -2,6 +2,8 @@ package http
 
 import (
 	"context"
+	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
@@ -23,6 +25,7 @@ type idpSyncPort interface {
 	Trigger(ctx context.Context, orgID uuid.UUID, provider string) (idpsyncspec.HealthView, error)
 	MapGroup(ctx context.Context, orgID uuid.UUID, provider string, in idpsyncspec.MapInput) (sqlc.UserGroup, error)
 	UnmapGroup(ctx context.Context, orgID uuid.UUID, provider string, groupID uuid.UUID) error
+	DirectoryGroups(ctx context.Context, orgID uuid.UUID, provider, q string) ([]idpsyncspec.DirectoryGroup, error)
 	PollAll(ctx context.Context)
 }
 
@@ -137,6 +140,51 @@ func (s apiServer) MapIdpGroup(ctx context.Context, req api.MapIdpGroupRequestOb
 	}, nil
 }
 
+// ListIdpDirectoryGroups implements GET /idp-sync/{provider}/directory-groups (SSO-UX-1 D10): the
+// directory's groups, for choosing one to map. Manage-level, the permission of mapping itself: whoever
+// may map any group ID may read the names. Authorize first (401-walk), then the edition gate, exactly
+// as MapIdpGroup.
+func (s apiServer) ListIdpDirectoryGroups(ctx context.Context, req api.ListIdpDirectoryGroupsRequestObject) (api.ListIdpDirectoryGroupsResponseObject, error) {
+	if _, err := authorize(ctx, req.OrgId, rbac.PermPolicyManage); err != nil {
+		return nil, err
+	}
+	if s.idpSync == nil {
+		return nil, editionRequired()
+	}
+	// Each listing is a request to the organization's identity provider, started from a search field.
+	// It has a budget per organization and provider, counted where every API replica sees it, and is
+	// charged only for a caller who may list. A budget that cannot be checked refuses: an unlimited
+	// listing is not the fallback.
+	if s.sessions == nil {
+		return nil, directorySearchUnavailable()
+	}
+	allowed, wait, err := s.sessions.DirectoryListingAllowed(ctx, req.OrgId, req.Provider)
+	if err != nil {
+		return nil, directorySearchUnavailable()
+	}
+	if !allowed {
+		limited := apierr.New(http.StatusTooManyRequests, "rate_limited", "Too many searches. Wait a moment and try again.")
+		limited.RetryAfter = int((wait + time.Second - 1) / time.Second)
+		return nil, limited
+	}
+	groups, err := s.idpSync.DirectoryGroups(ctx, req.OrgId, req.Provider, valueOrEmpty(req.Params.Q))
+	if err != nil {
+		return nil, err
+	}
+	body := api.IdpDirectoryGroupList{Groups: make([]api.IdpDirectoryGroup, 0, len(groups))}
+	for _, g := range groups {
+		body.Groups = append(body.Groups, api.IdpDirectoryGroup{Id: g.ID, Name: g.Name, Mapped: g.Mapped})
+	}
+	return api.ListIdpDirectoryGroups200JSONResponse{
+		Body:    body,
+		Headers: api.ListIdpDirectoryGroups200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
+	}, nil
+}
+
+func directorySearchUnavailable() error {
+	return apierr.New(http.StatusServiceUnavailable, "directory_search_unavailable", "Search is unavailable right now. Try again.")
+}
+
 // UnmapIdpGroup implements DELETE /idp-sync/{provider}/groups/{groupId} (manage-level).
 func (s apiServer) UnmapIdpGroup(ctx context.Context, req api.UnmapIdpGroupRequestObject) (api.UnmapIdpGroupResponseObject, error) {
 	if _, err := authorize(ctx, req.OrgId, rbac.PermPolicyManage); err != nil {
@@ -197,5 +245,7 @@ func toAPIIdpSyncHealth(v idpsyncspec.HealthView) api.IdpSyncHealth {
 		out.OktaOrgUrl = &v.OktaOrgURL
 	}
 	out.LastSyncAt = v.LastSyncAt
+	failed := v.CredentialCheckFailed
+	out.CredentialCheckFailed = &failed
 	return out
 }

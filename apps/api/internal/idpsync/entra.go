@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -84,11 +85,11 @@ func (e *EntraProvider) accessToken(ctx context.Context) (string, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := e.http.Do(req)
 	if err != nil {
-		return "", err
+		return "", &upstreamError{msg: err.Error(), token: true, cause: err}
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("entra token: status %d", resp.StatusCode)
+		return "", &upstreamError{msg: fmt.Sprintf("entra token: status %d", resp.StatusCode), token: true, status: resp.StatusCode, body: upstreamBody(resp.Body)}
 	}
 	var tok struct {
 		AccessToken string `json:"access_token"`
@@ -128,6 +129,81 @@ func (e *EntraProvider) graphGet(ctx context.Context, rawURL string) (*http.Resp
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	return e.http.Do(req)
+}
+
+// --- credential check and group listing (SSO-UX-1 D9, D10) ---
+
+// odataString writes s as an OData string literal: in single quotes, with every single quote doubled.
+// That is the whole of OData's escaping inside a literal, so a group name cannot end it.
+func odataString(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// groupsPage reads one page of the tenant's groups: at most top of them, and only those whose
+// displayName starts with prefix when one is given. The filter is percent-encoded as one query value
+// (with %20, not +, for a space), so the prefix can add no parameter of its own.
+func (e *EntraProvider) groupsPage(ctx context.Context, top int, prefix string) ([]DirectoryGroup, error) {
+	path := fmt.Sprintf("/v1.0/groups?$select=id,displayName&$top=%d", top)
+	if prefix != "" {
+		filter := "startswith(displayName," + odataString(prefix) + ")"
+		path += "&$filter=" + strings.ReplaceAll(url.QueryEscape(filter), "+", "%20")
+	}
+	resp, err := e.graphGet(ctx, path)
+	if err != nil {
+		var up *upstreamError
+		if errors.As(err, &up) {
+			return nil, err
+		}
+		return nil, &upstreamError{msg: "entra list groups: request failed", cause: err}
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return nil, &upstreamError{msg: fmt.Sprintf("entra list groups: status %d", resp.StatusCode), status: resp.StatusCode, body: upstreamBody(resp.Body)}
+	}
+	var page struct {
+		Value []struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"displayName"`
+		} `json:"value"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&page); err != nil {
+		return nil, &upstreamError{msg: "entra list groups: unreadable answer", cause: err}
+	}
+	out := make([]DirectoryGroup, 0, len(page.Value))
+	for _, g := range page.Value {
+		if g.ID == "" {
+			continue // cannot be mapped
+		}
+		name := strings.TrimSpace(g.DisplayName)
+		if name == "" {
+			name = g.ID
+		}
+		out = append(out, DirectoryGroup{ID: g.ID, Name: name})
+	}
+	return out, nil
+}
+
+func (e *EntraProvider) directoryError(err error) error {
+	return classifyDirectoryError(err, ReasonEntraRefused, ReasonEntraNoPermission)
+}
+
+// CheckCredential obtains a token and reads one group. A refused token request is the client ID or the
+// secret (or a tenant that does not know the application); a refused read is the missing application
+// permission or admin consent.
+func (e *EntraProvider) CheckCredential(ctx context.Context) error {
+	if _, err := e.groupsPage(ctx, 1, ""); err != nil {
+		return e.directoryError(err)
+	}
+	return nil
+}
+
+// ListGroups returns up to MaxDirectoryGroups groups of the tenant whose name starts with prefix.
+func (e *EntraProvider) ListGroups(ctx context.Context, prefix string) ([]DirectoryGroup, error) {
+	groups, err := e.groupsPage(ctx, MaxDirectoryGroups, prefix)
+	if err != nil {
+		return nil, e.directoryError(err)
+	}
+	return groups, nil
 }
 
 // --- DirectoryProvider ---

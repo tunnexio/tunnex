@@ -247,6 +247,53 @@ func (q *Queries) ListSSOProviderLinks(ctx context.Context, arg ListSSOProviderL
 	return items, nil
 }
 
+const updateSSOConfigKeepSecret = `-- name: UpdateSSOConfigKeepSecret :one
+UPDATE sso_configs
+SET client_id = $3,
+    tenant_id = $4,
+    enabled = $5,
+    allowed_domains = $6
+WHERE org_id = $1 AND provider = $2
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
+`
+
+type UpdateSSOConfigKeepSecretParams struct {
+	OrgID          uuid.UUID `json:"org_id"`
+	Provider       string    `json:"provider"`
+	ClientID       string    `json:"client_id"`
+	TenantID       *string   `json:"tenant_id"`
+	Enabled        bool      `json:"enabled"`
+	AllowedDomains []string  `json:"allowed_domains"`
+}
+
+// SSO-UX-1 D6: a save that carries no secret changes everything else and keeps the stored sealed secret
+// and its fingerprint. No row means there is no secret to keep; the caller refuses the save.
+func (q *Queries) UpdateSSOConfigKeepSecret(ctx context.Context, arg UpdateSSOConfigKeepSecretParams) (SsoConfig, error) {
+	row := q.db.QueryRow(ctx, updateSSOConfigKeepSecret,
+		arg.OrgID,
+		arg.Provider,
+		arg.ClientID,
+		arg.TenantID,
+		arg.Enabled,
+		arg.AllowedDomains,
+	)
+	var i SsoConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.ClientSecretSealed,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantID,
+		&i.SecretFingerprint,
+		&i.AllowedDomains,
+	)
+	return i, err
+}
+
 const upsertSSOConfig = `-- name: UpsertSSOConfig :one
 INSERT INTO sso_configs (org_id, provider, client_id, client_secret_sealed, secret_fingerprint, tenant_id, enabled, allowed_domains)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

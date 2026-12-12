@@ -100,25 +100,73 @@ func (c *ConfigService) withTx(ctx context.Context, fn func(*sqlc.Queries) error
 	return tx.Commit(ctx)
 }
 
+// microsoftTenantForSave is the D5 tenant rule as it applies to a save.
+//
+// The rule belongs to a configuration that is saved as enabled. Configurations stored before the rule
+// may have no tenant; they are refused at sign-in, and an administrator must be able to turn one off.
+// So a save with enabled=false and NO tenant is accepted. A tenant that is typed in is always held to
+// the rule, enabled or not: a shared endpoint (common, organizations, consumers) is never stored by a
+// save. Sign-in applies RequireMicrosoftTenant itself, so nothing that this lets through can sign in.
+func microsoftTenantForSave(tenantID string, enabled bool) (string, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if !enabled && tenantID == "" {
+		return "", nil
+	}
+	return RequireMicrosoftTenant(tenantID)
+}
+
 // Set upserts a provider config, sealing the client secret before storage, and
 // records an sso.config_updated audit event in the SAME transaction (so a
 // high-privilege config change is never invisible to the audit log). The audit
-// metadata carries only NON-SECRET fields (provider, client_id, enabled, and the
-// keyed 12-hex fingerprint) — never the secret or the sealed bytes.
+// metadata carries only NON-SECRET fields (provider, client_id, tenant_id, enabled, the
+// keyed 12-hex fingerprint and whether the secret was replaced) — never the secret or the sealed bytes.
+//
+// SSO-UX-1 D5: the client ID and the tenant are trimmed, and a Microsoft configuration saved as enabled
+// must name its own tenant (the rule sign-in applies, RequireMicrosoftTenant). See microsoftTenantForSave
+// for the one case that is let through.
+//
+// SSO-UX-1 D6: an empty clientSecret keeps the stored sealed secret and its fingerprint and saves
+// everything else. With no stored row there is nothing to keep, and the save is refused.
 func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool, allowedDomains []string) error {
 	domains, err := NormalizeAllowedDomains(provider, allowedDomains)
 	if err != nil {
 		return err
+	}
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		return apierr.BadRequest("invalid_request", "client ID is required")
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if provider == "microsoft" {
+		if tenantID, err = microsoftTenantForSave(tenantID, enabled); err != nil {
+			return err
+		}
+	}
+	var tid *string
+	if tenantID != "" {
+		tid = &tenantID
+	}
+	if clientSecret == "" {
+		return c.withTx(ctx, func(q *sqlc.Queries) error {
+			// One statement, so a secret replaced by a concurrent save is never written back.
+			row, e := q.UpdateSSOConfigKeepSecret(ctx, sqlc.UpdateSSOConfigKeepSecretParams{
+				OrgID: orgID, Provider: provider, ClientID: clientID, TenantID: tid, Enabled: enabled, AllowedDomains: domains,
+			})
+			if errors.Is(e, pgx.ErrNoRows) {
+				return apierr.BadRequest("sso_secret_required", "a client secret is required the first time a provider is configured")
+			}
+			if e != nil {
+				return e
+			}
+			return audit(ctx, q, orgID, &actor, "sso.config_updated", "sso_config", provider,
+				configAudit(provider, clientID, tenantID, enabled, row.SecretFingerprint, false, domains))
+		})
 	}
 	sealed, err := c.sealer.Seal([]byte(clientSecret))
 	if err != nil {
 		return err
 	}
 	fingerprint := c.sealer.Fingerprint([]byte(clientSecret))
-	var tid *string
-	if tenantID != "" {
-		tid = &tenantID
-	}
 	return c.withTx(ctx, func(q *sqlc.Queries) error {
 		if _, e := q.UpsertSSOConfig(ctx, sqlc.UpsertSSOConfigParams{
 			OrgID:              orgID,
@@ -135,8 +183,19 @@ func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provide
 			return e
 		}
 		return audit(ctx, q, orgID, &actor, "sso.config_updated", "sso_config", provider,
-			map[string]any{"provider": provider, "client_id": clientID, "enabled": enabled, "secret_fingerprint": fingerprint, "allowed_domains": domains})
+			configAudit(provider, clientID, tenantID, enabled, fingerprint, true, domains))
 	})
+}
+
+// configAudit is the metadata of sso.config_updated: what was saved, and never the secret or its sealed
+// bytes. tenant_id is the tenant as stored (empty for Google). secret_replaced says whether this save
+// carried a new secret; when false the fingerprint is the kept secret's, so a save that changes only the
+// tenant or the client ID is told apart from one that changes nothing.
+func configAudit(provider, clientID, tenantID string, enabled bool, fingerprint string, secretReplaced bool, domains []string) map[string]any {
+	return map[string]any{
+		"provider": provider, "client_id": clientID, "tenant_id": tenantID, "enabled": enabled,
+		"secret_fingerprint": fingerprint, "secret_replaced": secretReplaced, "allowed_domains": domains,
+	}
 }
 
 // ConfigView is the non-secret projection of a provider config for display.

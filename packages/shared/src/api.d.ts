@@ -4531,6 +4531,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "microsoft" | "google" | "okta";
+            };
+            cookie?: never;
+        };
+        /**
+         * List the directory's groups, to choose one to map (enterprise)
+         * @description SSO-UX-1 D10. Reads up to 100 groups from the directory with the stored directory credential, sorted by name, filtered by the start of the name when `q` is given. `mapped` marks a group that is already mapped in this organization. Manage-level, as mapping. 404 idp_sync_not_configured when the provider has no credential; 502 directory_unavailable, with a sentence for the administrator, when the directory refuses, cannot be reached, or does not answer within 15 seconds. At most 30 listings a minute per organization and provider; past that, 429 rate_limited with Retry-After.
+         */
+        get: operations["listIdpDirectoryGroups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups/{groupId}": {
         parameters: {
             query?: never;
@@ -11683,6 +11706,8 @@ export interface components {
             /** Format: date-time */
             last_sync_at?: string;
             last_sync_error?: string;
+            /** @description True when the most recent sync stopped at the credential check (SSO-UX-1 D9): the directory refused the credential or could not be reached, and last_sync_error is the sentence to show. False for a good sync, a sync that failed later, and a configuration that has not synced. */
+            credential_check_failed?: boolean;
         };
         IdpGroupMapRequest: {
             /** @description The external directory group id. */
@@ -11690,6 +11715,17 @@ export interface components {
             name?: string;
             /** Format: uuid */
             group_id?: string;
+        };
+        IdpDirectoryGroup: {
+            /** @description The directory's group ID; the idp_group_id to map. */
+            id: string;
+            /** @description The directory's name of the group (Google: its email when it has no name). */
+            name: string;
+            /** @description This directory group is already mapped in this organization. */
+            mapped: boolean;
+        };
+        IdpDirectoryGroupList: {
+            groups: components["schemas"]["IdpDirectoryGroup"][];
         };
         GroupRequest: {
             name: string;
@@ -14741,9 +14777,11 @@ export interface components {
             items: components["schemas"]["SsoConnection"][];
         };
         SsoConfigRequest: {
+            /** @description Stored without surrounding spaces. */
             client_id: string;
-            client_secret: string;
-            /** @description Required for Microsoft (the org's Entra tenant ID); unused by Google. */
+            /** @description SSO-UX-1 D6. Omit it, or send it empty, to keep the stored secret: enabling, disabling and changing the other fields do not need it. Required the first time a provider is configured; a first save without it is refused with 400 sso_secret_required. */
+            client_secret?: string;
+            /** @description Required for Microsoft (the org's Entra tenant ID); unused by Google. SSO-UX-1 D5: a Microsoft configuration saved as enabled with no tenant is refused with 400 sso_tenant_required. Saved as disabled, the tenant may be left out, so a configuration stored before this rule can be turned off. `common`, `organizations` and `consumers` are refused whenever they are sent, enabled or not. */
             tenant_id?: string;
             enabled: boolean;
             /** @description Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one of these domains. Empty or omitted: only people who are already members sign in, nobody new is added. Refused for Microsoft, whose boundary is the pinned tenant. */
@@ -19788,7 +19826,10 @@ export interface operations {
                 /** @description Absent when the person cancelled at the provider; the callback then returns to the login page. */
                 code?: string;
                 state: string;
+                /** @description The provider's OAuth error (SSO-UX-1 D11). `access_denied` returns to the login page as sso_consent_denied; any other value as sso_provider_refused. The value is logged, never forwarded. */
                 error?: string;
+                /** @description The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded. */
+                error_description?: string;
             };
             header?: never;
             path: {
@@ -20094,7 +20135,10 @@ export interface operations {
             query: {
                 code?: string;
                 state: string;
+                /** @description The provider's OAuth error (SSO-UX-1 D11): `access_denied` returns as sso_consent_denied, any other value as sso_provider_refused. Logged, never forwarded. */
                 error?: string;
+                /** @description The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded. */
+                error_description?: string;
             };
             header?: never;
             path?: never;
@@ -22785,6 +22829,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserGroup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listIdpDirectoryGroups: {
+        parameters: {
+            query?: {
+                /** @description The start of the group name. */
+                q?: string;
+            };
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "microsoft" | "google" | "okta";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The directory's groups. Open build → 403 edition_required. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdpDirectoryGroupList"];
+                };
+            };
+            /** @description rate_limited: more than 30 listings in a minute for this organization and provider. The directory was not asked. */
+            429: {
+                headers: {
+                    /** @description Seconds until the next listing is accepted. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             default: components["responses"]["Error"];

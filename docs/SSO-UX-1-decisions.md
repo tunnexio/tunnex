@@ -1,0 +1,374 @@
+# SSO-UX-1: setting up and using company sign-in and directory sync without the documentation open
+
+Status: on `story/sso-ux-1`.
+
+## Why
+
+On 2026-12-12 Microsoft sign-in and Entra directory sync were set up on the demo
+deployment (v0.1.60) against a real Entra tenant, for the tutorial. Both worked.
+Getting there was harder than it should be, and the console said things that
+were not true. The whole feature was then read for all four providers:
+Microsoft Entra, Google Workspace, Okta and a custom OpenID Connect provider.
+
+| # | What an administrator or a user meets | What is wrong |
+|---|---|---|
+| 1 | Directly after a directory credential is saved the row says DEGRADED and the dialog says "A poll is failing … last successful sync: never". | Nothing failed. No sync has run. After 30 minutes without one it says ESCALATED. |
+| 2 | Chrome filled the directory client secret with 40 characters by itself. | The secret fields are password fields, so the browser's password manager offers and fills them. A wrong secret can be saved without the administrator typing it. |
+| 3 | The redirect address for Google and Microsoft sign-in is not shown anywhere in the console. | It has to be found in the documentation. Okta and OpenID Connect show theirs with a copy button, but before the first save that one is built from the browser's address, which is not always the address the server uses. |
+| 4 | Microsoft sign-in saves without a tenant ID. | Sign-in then fails for every user, and the sign-in page shows them a sentence written for administrators. |
+| 5 | A group is mapped by pasting an object ID from Entra. A wrong ID is accepted. Without a name the Tunnex group is named after the ID. | The mistake shows at the next sync as "no longer exist upstream". Nothing lists the directory's groups. |
+| 6 | A wrong directory credential is accepted and reads as healthy until a group is mapped and a sync runs. | A sync with no mapped group does not contact the directory. |
+| 7 | To disable Google or Microsoft sign-in, or to change the Google domain list, the client secret must be typed again. | Stated in SSO-SEC-1 as found and not changed. |
+| 8 | When saving fails, the message appears on the page behind the dialog. | The dialog stays open and shows nothing. |
+| 9 | The row of a configured provider says "Enabled · 0s ago" and "Replace config". | It does not say which application or tenant is configured, although the server returns both. |
+| 10 | Dialog texts: "this server serves no read for the directory-sync credential", "Mapping onto an existing group is only allowed if that group is empty, 5 manual groups exist", "Directory sync currently supports Microsoft Entra only". | The first is about the server, not about what to do. The second describes an action the form does not have, and counts all manual groups. The third is no longer true. |
+| 11 | Entra and Google directory sync add a directory member to a group only when that person is already a member of the organization (matched by email). | The console does not say so. A new administrator sees "1 member" for a directory group of fifty. |
+| 12 | Missing or wrong Entra or Google directory fields answer "Could not complete the request." | The server's codes `invalid_microsoft_credentials` and `invalid_google_credentials` have no sentence. Okta has one. |
+| 13 | On the sign-in page every refusal by the identity provider ("user is not assigned to this application") reads "Company sign-in was cancelled." Six other failures read "Single sign-on failed." A lapsed licence reads "SSO is not enabled on this deployment." | The provider's `error` is not read. Codes the server sends have no sentence, or are not passed on. |
+| 14 | A failure before the provider is reached shows the server's own message to the user. | "Microsoft SSO requires your organization's Entra tenant ID; shared endpoints are not supported". |
+| 15 | Status words differ: Enabled, Disabled, OK, DEGRADED, ESCALATED, Test required. Buttons: Configure, Replace config, Manage, Add connection. | Upper-case operations words in a settings page. |
+| 16 | "Install a licence key" on a provider that is not in the plan does nothing. | The link is `#licence`; the page uses `?section=licence`. |
+| 17 | An administrator of the open edition reads "Google and Microsoft sign-in require an Enterprise plan." | Okta and OpenID Connect are not mentioned. |
+| 18 | Nothing says that a person who signs in through the company's provider is not asked for a Tunnex code. | "Password sign-ins must have 2FA" is the only hint. |
+| 19 | No dialog names what has to be set at the provider (application permissions and admin consent for Entra, domain-wide delegation scopes for Google) or links to the guide. | The fields are bare. |
+
+## Decisions
+
+### D1. A directory that has not been synced yet says so
+
+A configuration with no successful sync, no sync time and no error has not been
+synced. The row reads "Not synced yet" (neutral, not a warning). The dialog reads
+"No sync has run yet. Map a group, then choose Sync now." The sentence about
+membership being kept while sync is broken, and "last successful sync: never",
+are not shown in this state.
+
+The server's three tiers and their alerting are not changed. The console derives
+the state from fields it already receives.
+
+### D2. Status words are sentences an administrator reads
+
+| Server | Row | Was |
+|---|---|---|
+| not synced yet (D1) | Not synced yet | DEGRADED |
+| ok, no group mapped (D9) | Ready, no group mapped | OK |
+| ok | Synced | OK |
+| degraded | Sync failing | DEGRADED |
+| escalated | Sync failing for over 30 minutes | ESCALATED |
+| degraded or escalated, never synced | Sync failing | DEGRADED / ESCALATED |
+| Okta, paused | Paused | OK |
+
+The explanatory texts keep their meaning.
+
+A sync runs the credential check first, also when no group is mapped (D9). A
+check that passed with nothing mapped has proved the credential and synced
+nothing, so the row reads "Ready, no group mapped" (neutral) and the dialog
+reads "Credential accepted. Map a group to start syncing." The console derives
+it from a successful last sync and no mapped group for the provider. When the
+groups could not be read it says "Synced", as the server does.
+
+A directory that is failing and has never synced has no "last successful sync"
+to speak of. Its dialog reads "The directory has not been synced yet. Correct
+the credential and save it again.", with the reason above it; the note about
+kept membership and the "Last successful sync" line are not shown, and the row
+reads "Sync failing" whatever the server's clock says.
+
+A paused Okta directory reads "Directory sync is paused. Resume it to sync." in
+the dialog, and "Sync now" is disabled there.
+
+### D3. A secret field accepts only what the person put there
+
+One component, `SecretInput`, is used for every secret in Settings ›
+Authentication, Settings › Directory sync and the connection wizard.
+
+It stays a password field (`type="password"`), because nothing a password field
+protects is given up: the value cannot be copied, cut or dragged out, a screen
+reader does not read it, the operating system's secure input and the keyboard's
+no-learning rule apply, and the masking does not depend on a stylesheet.
+
+What it refuses is a value nobody typed:
+
+- A change is accepted only directly after the person acted on the field: a key
+  that types, a paste, a drop, composition input, or the browser's own trusted
+  `beforeinput` event. One action allows one change, within a second.
+- A change that arrives without one was made by a browser or an extension. The
+  field is cleared, also of anything typed before, and the form is never given
+  the filled value. Removing characters is always accepted.
+- The field is read-only until it is first focused, which stops a fill when the
+  page loads. It is reachable with the keyboard and is not announced as
+  read-only.
+- Its name ends in a value made when the field is mounted, so the browser's form
+  history has no name to remember it by.
+- `autocomplete="new-password"`, no spell check, no capitalisation or
+  correction, and the attributes the common password managers read as "not a
+  login field".
+
+A value the form sets itself, such as emptying the field after a save, is not
+judged. The value is never shown; there is no reveal button.
+
+Private keys and service-account JSON stay text areas with `autocomplete="off"`.
+
+Other secret fields of the console (AI providers, email delivery, recording
+storage, IPsec) are not changed here.
+
+### D4. The redirect address is in the dialog
+
+The Google and Microsoft dialogs show "Redirect URI" with the address and a Copy
+button, above the fields: `<public address>/api/v1/auth/sso/<provider>/callback`.
+The public address is the one the server uses (`public_base_url` of
+`GET /api/v1/meta`), not the browser's.
+
+The connection wizard uses the same public address before the first save, where
+it used the browser's address.
+
+### D5. Microsoft sign-in needs its tenant when it is saved
+
+The tenant field is required in the dialog. The server refuses a Microsoft
+configuration with no tenant, or with `common`, `organizations` or `consumers`,
+with `sso_tenant_required` (400) when it is saved. It refused those at sign-in
+only. Client ID and tenant are trimmed.
+
+The rule belongs to a configuration that is saved as enabled. A Microsoft
+configuration saved with `enabled: false` and no tenant is accepted, so that a
+configuration stored before this change can still be turned off. In the dialog
+the tenant field is required only while "Enabled" is ticked. A shared endpoint
+that is typed in (`common`, `organizations`, `consumers`) is refused whether
+the configuration is enabled or not; it is never stored by a save.
+
+Configurations saved earlier without a tenant are not changed; they are refused
+at sign-in as before, now with a sentence for the user (D11).
+
+### D6. The secret is typed only to set or replace it
+
+For a provider that is already configured, `client_secret` may be left out of
+the save. The stored secret is kept. The dialog's field is then optional and
+reads "Leave empty to keep the stored secret", as the connection wizard does.
+Disabling, enabling and changing the Google domain list no longer need the
+secret.
+
+A first save without a secret is refused with `sso_secret_required` (400).
+
+The permission is unchanged (`org:update`): whoever may save may already replace
+the secret.
+
+### D7. Errors are shown where the administrator is looking
+
+A dialog that fails to save shows the message inside the dialog, above its
+buttons. This is in the shared dialog row, so every settings dialog gets it.
+
+Sentences are added for `invalid_microsoft_credentials`,
+`invalid_google_credentials`, `sso_tenant_required`, `sso_secret_required`,
+`conflict` (directory group already mapped) and the directory check of D9.
+
+### D8. A configured provider says what is configured
+
+The row of a configured sign-in provider shows the client ID, and for Microsoft
+the tenant, under its description. The directory row shows its client ID. The
+time of the last change stays in the dialog, as "Last changed 2 hours ago".
+
+Buttons: "Configure" when nothing is configured, "Manage" when something is, for
+all rows. The dialog's own button is "Save" (was "Configure" / "Replace config").
+
+### D9. A directory credential is checked when it is saved, and on every sync
+
+Each directory provider gets a check that asks the directory for an access token
+and reads one page of groups. A sync runs it first, also when no group is mapped.
+A failed check is recorded as a failed sync with its reason.
+
+After a credential is saved the console runs "Sync now" itself and shows the
+result. A wrong secret or a missing permission is therefore seen in the dialog
+in which it was typed.
+
+Reasons are sentences: "Microsoft Entra refused the client ID or secret.", "The
+application has no permission to read groups. Grant GroupMember.Read.All and
+User.Read.All (Application) and admin consent.", "The service-account JSON could
+not be read.", "Google refused the delegation. Authorise the service account's
+client ID for the two read-only scopes.", "Okta refused the client ID or key."
+"The directory could not be reached. It is tried again at the next sync."
+What the provider answered is kept in the server log, not shown.
+
+While the check runs the dialog reads "Checking the credential…". Only a failed
+credential check keeps the administrator on the credential form, with the client
+ID still filled in and the reason as the dialog's state. The server marks it
+with `credential_check_failed` in the health answer. Any other failed sync after
+a save (a mapped group that no longer exists, a members read that failed) closes
+the form, keeps the new credential, and is shown as "Last error: …". If the
+check itself could not be started: "The credential was saved, but it could not
+be checked. Choose Sync now to check it."
+
+### D10. A group is chosen from the directory
+
+`GET /api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups?q=`
+returns up to 100 groups of the directory as `id` and `name`, filtered by the
+start of the name when `q` is given. Permission: `policy:manage`, as mapping.
+It uses the permissions the sync already needs (Entra `GroupMember.Read.All`,
+Google `admin.directory.group.readonly`, Okta `okta.groups.read`).
+
+The mapping form becomes a search field over that list. Choosing a group fills
+the ID and proposes the directory's name as the Tunnex group name. Groups that
+are already mapped are marked and cannot be chosen.
+
+"Enter an ID instead" keeps the manual field, for a directory that cannot be
+listed. With a manual ID the name is required: a group is no longer named after
+an ID by the console. The server's default is unchanged.
+
+The sentence about mapping onto an existing group is removed; the form has no
+such action.
+
+Each listing is bounded to 15 seconds, and listings are limited per
+organization; beyond the limit the console reads "Too many searches. Wait a
+moment and try again."
+
+After a group is mapped the console runs "Sync now" itself ("Syncing the
+group…"), so the row does not read "Synced" over a group no sync has touched.
+If that request fails the mapping stays: "The group was mapped. Choose Sync now
+to sync it." A paused Okta directory is not synced after a mapping.
+
+### D11. The sign-in page says why
+
+The callbacks read the provider's `error`. `access_denied` is what most
+providers send when the person chooses Cancel, and what Okta sends for a person
+who is not assigned to the application. Its sentence covers both: "Company
+sign-in was cancelled or refused by your identity provider. Try again, or ask
+your administrator whether you are assigned to Tunnex there." The result of a
+test or a link in Settings reads the same. Anything else is
+`sso_provider_refused`: "Your identity provider refused this sign-in. Ask your
+administrator whether you are assigned to Tunnex there."
+
+Sentences are added, and the codes are passed through by both callbacks:
+
+| Code | Sentence |
+|---|---|
+| `sso_verification_failed` | The answer from your identity provider could not be verified. Try again. If it keeps happening, an administrator has to check the sign-in settings. |
+| `idp_email_unverified` (connections too) | Your identity provider has not verified this email address. Verify it there and try again. |
+| `sso_not_configured`, `sso_test_stale` | This sign-in was changed or turned off while you were signing in. Start again. |
+| `sso_discovery_failed` | The identity provider could not be reached. Try again in a few minutes. |
+| `edition_required` at the callback | New people cannot be added to this organization right now. Ask an administrator. |
+| `account_deactivated` | This account has been deactivated. Ask an administrator. |
+
+Password sign-in reads "This account has been deactivated." for the same
+account. Both are built from one sentence, so company sign-in says nothing
+about an account that password sign-in does not.
+
+A failure to start sign-in shows a sentence for the user, chosen by the code;
+the server's message is not shown. Codes with no sentence read "Company sign-in
+is not available right now. Ask an administrator."
+
+The message is shown above the sign-in buttons, not under the password form.
+
+No answer says whether an account exists where it did not before.
+
+### D12. Each dialog names what the provider needs, and links to the guide
+
+A short list above the fields, and "Setup guide" (opens
+`https://tunnex.io/docs/sso-setup/`):
+
+- Microsoft sign-in: a web application for this tenant only; the redirect URI
+  above; the secret's Value, not its ID.
+- Google sign-in: an OAuth web client; the redirect URI above; list your domain
+  below, or only existing members can sign in.
+- Entra directory: a separate application; Application permissions
+  GroupMember.Read.All and User.Read.All; admin consent.
+- Google directory: Admin SDK enabled; a service account with domain-wide
+  delegation for `admin.directory.group.readonly` and
+  `admin.directory.user.readonly`; an administrator to act as.
+- Okta directory: unchanged text.
+
+The note about the credential reads: "The secret is stored encrypted and is not
+shown again. Enter a new one to replace it."
+
+### D13. Entra and Google directory sync say who is added
+
+Under "Synced groups", for Entra and Google: "A directory member is added to the
+group when they are a member of this organization, matched by email. Someone who
+has not signed in yet is added at the sync after they join." Okta keeps its own
+text, which imports people.
+
+### D14. Small things that were wrong
+
+- "Install a licence key" opens Settings › Licence & plan.
+- The open edition's row reads "Google, Microsoft, Okta and OpenID Connect
+  sign-in require an Enterprise plan."
+- The two-factor row adds: "People who sign in through your identity provider
+  are not asked for a Tunnex code. Require the second factor there."
+- "Directory sync currently supports Microsoft Entra only" is removed from both
+  places. An unknown provider reads "This directory is not supported."
+- Okta gets its own hint for the group ID.
+- The broken line in the "status unknown" text is repaired.
+- The comment that un-mapping is not audited is removed; it is.
+
+## Not weakened
+
+- Nothing that was refused is accepted, except a save without a secret for a
+  provider that has one (D6), under the same permission.
+- No secret, token or provider answer is returned to the browser. D9's reasons
+  are fixed sentences.
+- D10 reads group names with the stored directory credential, for an
+  administrator who may already map any group ID.
+- SSO-SEC-1's rules for linking, domains and tenants are untouched.
+
+## Found and not changed here
+
+- Google and Microsoft sign-in have no test before they are enabled, and cannot
+  be removed, only disabled. Okta and OpenID Connect have a test and cannot be
+  removed either. Moving Google and Microsoft onto connections (SSO-SEC-1,
+  founder question 1) would give them the test.
+- An unmanaged Okta or OpenID Connect connection adds any verified email as a
+  member (SSO-SEC-1 row 6).
+- Every organization's enabled connections are on the public sign-in page; the
+  Google and Microsoft buttons disappear when two organizations enable the same
+  one (SSO-SEC-1 row 7).
+- A first sign-in makes a member. Administrators are not told; the audit log has
+  `member.jit_joined`.
+- Google directory sync reads one page of a group's members (200).
+- After a successful exchange, a failure to create the session answers JSON at
+  the callback address instead of returning to the sign-in page.
+- The website's guide: Google's steps do not mention the domain list; "Generic
+  OIDC does not provision users" and the Microsoft linking sentence do not match
+  the product. A change in `tunnex-web`.
+- The other secret fields of the console (D3).
+- A transient failure of the credential check skips that poll for all groups of
+  the directory, so removals wait for the next poll (10 minutes). Nothing is
+  removed and nothing becomes "group gone".
+- The Google group search matches the start of the name only, sends only the
+  leading letters and digits to Google, and lists at most 100. In a large
+  directory a group can be missed; "Enter an ID instead" maps it.
+
+## Verification
+
+Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx` and the existing SSO,
+directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
+`internal/sso`, `internal/http`, and `internal/session`.
+
+Local results on 2026-12-12:
+
+- Web: type check, production build, full suite (292 files, 4046 tests) with
+  Node 24 in an `en_US` locale. Three tests of the data-retention settings,
+  which this change does not touch, fail in an `en_IN` locale ("500,000" is
+  written "5,00,000").
+- API, with a database, open and enterprise builds: `internal/idpsync`,
+  `internal/sso`, `internal/session`, `internal/http`; `go vet` and the build
+  for Linux. `db` and `db/sqlc` before the review fixes, which changed nothing
+  there.
+- Generated code: the generators' own commands give no difference (`make
+  generate-check` itself needs images that are not on this machine).
+- An independent review of the whole change found nothing that blocks and no
+  fault in permissions, organization scope, query building or kept membership.
+  What it found is in this paper: D3 as it now is, the `access_denied` sentence
+  of D11, the check flag of D9, the bound and limit of D10, and the two
+  entries on the check and on the Google search under "Found and not changed".
+
+Not run:
+
+- The end-to-end suite. Two of its files follow the new words.
+- A real directory. The requests to Entra, Google and Okta for the check and
+  for the group list are tested against local servers that answer as the
+  directories do.
+- A browser with a password manager. D3 is tested with simulated events.
+
+### Walk before the tag
+
+To do on a deployment of this branch, against the Entra tenant used for the
+tutorial: save a directory credential with a wrong secret and with the right
+one; let the browser offer to fill the secret; choose a group from the list;
+disable Microsoft sign-in without the secret; sign in as a person who is not
+assigned.

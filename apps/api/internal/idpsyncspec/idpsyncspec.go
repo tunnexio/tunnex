@@ -50,6 +50,9 @@ type HealthView struct {
 	LastSyncOk          bool
 	LastSyncAt          *time.Time
 	LastSyncError       string
+	// CredentialCheckFailed is true when the most recent sync stopped at the credential check
+	// (SSO-UX-1 D9): the directory refused the credential or could not be reached.
+	CredentialCheckFailed bool
 }
 
 // MapInput maps a directory group to a Tunnex group. Exactly one of Name (create a new idp_sync
@@ -59,4 +62,12 @@ type MapInput struct {
 	IdpGroupID string
 	Name       string
 	GroupID    *uuid.UUID
+}
+
+// DirectoryGroup is one group of the organization's directory as the mapping form lists it (SSO-UX-1
+// D10). Mapped is true when this organization has already mapped that directory group.
+type DirectoryGroup struct {
+	ID     string
+	Name   string
+	Mapped bool
 }

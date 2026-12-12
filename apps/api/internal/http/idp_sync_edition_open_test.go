@@ -14,7 +14,8 @@ import (
 // The idp-sync endpoints are edition-enforced SERVER-side: an authenticated, authorized owner
 // still gets 403 edition_required because the idpSync port is nil in the open build. authorize()
 // runs first (a sessionless request 401s — the auth-walk stays honest); the edition gate fires
-// for authenticated callers. Covers all five endpoints (config/health/trigger/map/unmap).
+// for authenticated callers. Covers all six endpoints (config/health/trigger/map/unmap, and the
+// directory's groups of SSO-UX-1 D10).
 func TestIdpSyncEditionGatedInOpenBuild(t *testing.T) {
 	s := apiServer{} // open build: idpSync port is nil
 	org := uuid.New()
@@ -34,5 +35,8 @@ func TestIdpSyncEditionGatedInOpenBuild(t *testing.T) {
 	}
 	if _, err := s.UnmapIdpGroup(ctx, api.UnmapIdpGroupRequestObject{OrgId: org, Provider: "microsoft", GroupId: uuid.New()}); !hasCode(err, 403, "edition_required") {
 		t.Fatalf("open-build UnmapIdpGroup: want 403 edition_required, got %v", err)
+	}
+	if _, err := s.ListIdpDirectoryGroups(ctx, api.ListIdpDirectoryGroupsRequestObject{OrgId: org, Provider: "microsoft"}); !hasCode(err, 403, "edition_required") {
+		t.Fatalf("open-build ListIdpDirectoryGroups: want 403 edition_required, got %v", err)
 	}
 }

@@ -6,8 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,6 +24,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/crypto"
 	"github.com/tunnexio/tunnex/apps/api/internal/idpsyncspec"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
+	applog "github.com/tunnexio/tunnex/apps/api/internal/log"
 )
 
 // Pusher fires the org-wide gateway recompile (<5s). Wired to the device pusher (same one the
@@ -70,7 +74,9 @@ type Service struct {
 	deprov  Deprovisioner
 	factory ProviderFactory
 	now     func() time.Time
-	logger  *slog.Logger
+	// listTimeout bounds one listing of a directory's groups (SSO-UX-1 D10).
+	listTimeout time.Duration
+	logger      *slog.Logger
 	// licence gates only additions. Missing or expired entitlement refuses provisioning;
 	// the subtractive half continues independently.
 	licence *licence.Manager
@@ -79,7 +85,7 @@ type Service struct {
 func NewService(pool *pgxpool.Pool, sealer *crypto.Sealer, push Pusher, deprov Deprovisioner, logger *slog.Logger) *Service {
 	return &Service{
 		pool: pool, q: sqlc.New(pool), sealer: sealer, push: push, deprov: deprov,
-		factory: DefaultProviderFactory, now: time.Now, logger: logger,
+		factory: DefaultProviderFactory, now: time.Now, logger: logger, listTimeout: DirectoryRequestTimeout,
 	}
 }
 
@@ -102,6 +108,9 @@ func (s *Service) SetProviderFactory(f ProviderFactory) { s.factory = f }
 
 // SetClock overrides the clock (tests).
 func (s *Service) SetClock(now func() time.Time) { s.now = now }
+
+// SetDirectoryListTimeout overrides the bound on one listing of a directory's groups (tests).
+func (s *Service) SetDirectoryListTimeout(d time.Duration) { s.listTimeout = d }
 
 // perConfigPollTimeout bounds one org's reconcile so a large or hung tenant cannot stall the whole
 // poll tick for every other tenant (#5).
@@ -214,6 +223,9 @@ func (s *Service) Health(ctx context.Context, orgID uuid.UUID, provider string) 
 		ProvisioningAllowed: s.mayProvision(),
 		Provider:            v.Provider, SyncHealth: v.SyncHealth, LastSyncOk: v.LastSyncOk,
 		LastSyncAt: v.LastSyncAt, LastSyncError: v.LastSyncError,
+		// Derived, not stored: a failed credential check records one of CredentialCheckReasons and
+		// nothing else does, so the recorded sentence says where the last sync stopped.
+		CredentialCheckFailed: !v.LastSyncOk && IsCredentialCheckReason(v.LastSyncError),
 	}, nil
 }
 
@@ -271,6 +283,13 @@ func (s *Service) reconcileConfig(ctx context.Context, cfg sqlc.IdpSyncConfig) e
 	prov, err := s.factory(cfg, string(secret))
 	if err != nil {
 		msg := "provider unavailable: " + err.Error()
+		// SSO-UX-1 D9: a credential the client cannot even be built from (service-account JSON that is
+		// not one) is recorded under its sentence.
+		var failure *DirectoryError
+		if errors.As(err, &failure) {
+			msg = failure.Reason
+			s.logDirectoryFailure("idp_sync_credential_unusable", cfg.OrgID, cfg.Provider, failure)
+		}
 		_ = s.RecordResult(ctx, cfg.OrgID, cfg.Provider, false, false, msg, s.now())
 		return err
 	}
@@ -286,7 +305,110 @@ func (s *Service) reconcileConfig(ctx context.Context, cfg sqlc.IdpSyncConfig) e
 	// reconcile takes — the scheduled poll and the operator's manual Trigger both land here. A gate on
 	// Trigger alone would leave the poller ungated, which is the shape the story paper names.
 	r := NewReconciler(prov, s, s.deprov, s.now).WithProvisioningGate(s.mayProvision)
-	return r.ReconcileConfig(ctx, cfg.OrgID, cfg.Provider)
+	err = r.ReconcileConfig(ctx, cfg.OrgID, cfg.Provider)
+	// SSO-UX-1 D9: the reconciler recorded the reason sentence. What the directory answered is logged
+	// here and nowhere else; "Sync now" discards this error and answers with the health.
+	var failure *DirectoryError
+	if errors.As(err, &failure) {
+		s.logDirectoryFailure("idp_sync_credential_check_failed", cfg.OrgID, cfg.Provider, failure)
+	}
+	return err
+}
+
+// logDirectoryFailure writes what the directory answered to the server log. The answer can name the
+// tenant and the application and carries the provider's trace IDs, which is what support needs and what
+// the console must not show.
+func (s *Service) logDirectoryFailure(event string, orgID uuid.UUID, provider string, failure *DirectoryError) {
+	if s.logger == nil {
+		return
+	}
+	s.logger.Warn(event,
+		slog.String("org_id", orgID.String()), slog.String("provider", provider),
+		slog.String("reason", failure.Reason), slog.String("detail", applog.SafeText(failure.Detail)))
+}
+
+// ── the directory's groups (SSO-UX-1 D10) ────────────────────────────────────────
+
+// DirectoryGroups lists up to MaxDirectoryGroups groups of the organization's directory whose name
+// starts with q, sorted by name, each marked when it is already mapped in this organization. It reads
+// with the stored directory credential and needs only what a sync already needs.
+//
+// It is a read for the mapping form, not a sync: nothing is recorded on the configuration's health. A
+// directory that refuses or cannot be reached is 502 directory_unavailable, whose message is the reason
+// sentence; what the directory answered goes to the server log.
+func (s *Service) DirectoryGroups(ctx context.Context, orgID uuid.UUID, provider, q string) ([]idpsyncspec.DirectoryGroup, error) {
+	if err := supportedProvider(provider); err != nil {
+		return nil, err
+	}
+	q = strings.TrimSpace(q)
+	if utf8.RuneCountInString(q) > MaxDirectoryGroups {
+		return nil, apierr.BadRequest("invalid_request", "q is at most 100 characters")
+	}
+	if strings.ContainsFunc(q, unicode.IsControl) {
+		return nil, apierr.BadRequest("invalid_request", "q must not contain control characters")
+	}
+	cfg, err := s.q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: orgID, Provider: provider})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierr.NotFound("idp_sync_not_configured", "directory sync is not configured for this provider")
+	}
+	if err != nil {
+		return nil, err
+	}
+	secret, err := s.sealer.Open(string(cfg.SecretSealed))
+	if err != nil {
+		return nil, errors.New("credential decrypt failed")
+	}
+	unavailable := func(event string, cause error) error {
+		failure := asDirectoryError(cause)
+		s.logDirectoryFailure(event, orgID, provider, failure)
+		return apierr.New(http.StatusBadGateway, "directory_unavailable", failure.Reason)
+	}
+	prov, err := s.factory(cfg, string(secret))
+	if err != nil {
+		// Only an unreadable credential has a sentence of its own here; any other reason the client
+		// could not be built is the server's and stays an internal error.
+		var failure *DirectoryError
+		if errors.As(err, &failure) {
+			return nil, unavailable("idp_sync_credential_unusable", err)
+		}
+		return nil, err
+	}
+	// One listing is one token request and one page of groups, and a person is waiting on it. It is
+	// bounded here, whatever the directory does; the clients pass this context to every request.
+	listCtx, cancel := context.WithTimeout(ctx, s.listTimeout)
+	found, err := prov.ListGroups(listCtx, q)
+	timedOut := errors.Is(listCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	cancel()
+	if err != nil {
+		if timedOut {
+			failure := asDirectoryError(err)
+			err = &DirectoryError{Reason: ReasonDirectoryListTimeout, Detail: "no answer within " + s.listTimeout.String() + ": " + failure.Detail}
+		}
+		return nil, unavailable("idp_sync_directory_groups_failed", err)
+	}
+	mapped, err := s.ListIdpSyncGroups(ctx, orgID, provider)
+	if err != nil {
+		return nil, err
+	}
+	isMapped := make(map[string]bool, len(mapped))
+	for _, g := range mapped {
+		isMapped[g.IdpGroupID] = true
+	}
+	out := make([]idpsyncspec.DirectoryGroup, 0, len(found))
+	for _, g := range found {
+		out = append(out, idpsyncspec.DirectoryGroup{ID: g.ID, Name: g.Name, Mapped: isMapped[g.ID]})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if a != b {
+			return a < b
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > MaxDirectoryGroups {
+		out = out[:MaxDirectoryGroups]
+	}
+	return out, nil
 }
 
 // ── group mapping (the port) ─────────────────────────────────────────────────────

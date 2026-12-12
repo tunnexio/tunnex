@@ -177,12 +177,16 @@ func (s apiServer) SsoConnectionCallback(ctx context.Context, req api.SsoConnect
 	if p != nil && (p.AuthMethod == authctx.AuthSSO || p.AuthMethod == authctx.AuthLocalPassword) {
 		actor = p.UserID
 	}
+	// SSO-UX-1 D11: as the Google and Microsoft callback. The provider's `error` means no sign-in; a
+	// code sent with it is not exchanged, and the flow is still used up.
+	providerError := providerCallbackError(req.Params.Error)
 	code := ""
-	if req.Params.Code != nil {
+	if req.Params.Code != nil && providerError == "" {
 		code = *req.Params.Code
 	}
 	binding := connectionFlowBinding(ctx, req.Params.TnxOidcFlow)
 	result, e := svc.CompleteConnection(accountAuditContext(ctx), code, req.Params.State, binding, actor)
+	e = providerRefusal(ctx, "connection", providerError, req.Params.ErrorDescription, e)
 	return s.completeSSOConnectionResponse(ctx, result, e)
 }
 
@@ -256,7 +260,12 @@ func connectionErrorCode(err error) string {
 	var e *apierr.Error
 	if errors.As(err, &e) {
 		switch e.Code {
-		case "directory_membership_required", "directory_identity_conflict", "invalid_state", "sso_test_stale", "sso_discovery_failed", "sso_verification_failed", "sso_link_required", "sso_consent_denied", "forbidden", "account_deactivated":
+		case "directory_membership_required", "directory_identity_conflict", "invalid_state", "sso_test_stale", "sso_discovery_failed", "sso_verification_failed", "sso_link_required", "sso_consent_denied", "forbidden", "account_deactivated",
+			// SSO-UX-1 D11. The provider's refusal and an unverified email are decided before any
+			// account is looked up. sso_not_configured is a connection that is gone or disabled.
+			// edition_required is the answer to a person with no account when the licence has lapsed;
+			// sso_link_required already told an existing account apart from that, so nothing new is said.
+			"sso_provider_refused", "idp_email_unverified", "sso_not_configured", "edition_required":
 			return e.Code
 		}
 	}

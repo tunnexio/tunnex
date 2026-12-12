@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,11 +85,11 @@ func (p *OktaProvider) bearer(ctx context.Context) (string, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := p.http.Do(req)
 	if err != nil {
-		return "", errors.New("Okta token request failed")
+		return "", &upstreamError{msg: "Okta token request failed", token: true, cause: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Okta token request: HTTP %d", resp.StatusCode)
+		return "", &upstreamError{msg: fmt.Sprintf("Okta token request: HTTP %d", resp.StatusCode), token: true, status: resp.StatusCode, body: upstreamBody(resp.Body)}
 	}
 	var token struct {
 		AccessToken string `json:"access_token"`
@@ -125,9 +126,72 @@ func (p *OktaProvider) get(ctx context.Context, endpoint string) (*http.Response
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.http.Do(req)
 	if err != nil {
-		return nil, errors.New("Okta directory request failed")
+		return nil, &upstreamError{msg: "Okta directory request failed", cause: err}
 	}
 	return resp, nil
+}
+
+// --- credential check and group listing (SSO-UX-1 D9, D10) ---
+
+// groupsPage reads one page of the organization's groups: at most limit of them, and only those whose
+// name starts with prefix when one is given (Okta's `q`). The prefix is one percent-encoded parameter.
+func (p *OktaProvider) groupsPage(ctx context.Context, limit int, prefix string) ([]DirectoryGroup, error) {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if prefix != "" {
+		query.Set("q", prefix)
+	}
+	resp, err := p.get(ctx, p.origin+"/api/v1/groups?"+query.Encode())
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &upstreamError{msg: fmt.Sprintf("Okta group list: HTTP %d", resp.StatusCode), status: resp.StatusCode, body: upstreamBody(resp.Body)}
+	}
+	var batch []struct {
+		ID      string `json:"id"`
+		Profile struct {
+			Name string `json:"name"`
+		} `json:"profile"`
+	}
+	if err = decodeOkta(resp.Body, &batch); err != nil {
+		return nil, err
+	}
+	out := make([]DirectoryGroup, 0, len(batch))
+	for _, g := range batch {
+		if !oktaID(g.ID) {
+			continue // the sync would refuse this ID, so it cannot be mapped
+		}
+		name := strings.TrimSpace(g.Profile.Name)
+		if name == "" {
+			name = g.ID
+		}
+		out = append(out, DirectoryGroup{ID: g.ID, Name: name})
+	}
+	return out, nil
+}
+
+// directoryError: Okta refuses an unknown client or key at the token request, and a service app without
+// the okta.groups.read grant at the read. Both are the credential as it is set up in Okta.
+func (p *OktaProvider) directoryError(err error) error {
+	return classifyDirectoryError(err, ReasonOktaRefused, ReasonOktaRefused)
+}
+
+// CheckCredential obtains a token with the signed assertion and reads one group.
+func (p *OktaProvider) CheckCredential(ctx context.Context) error {
+	if _, err := p.groupsPage(ctx, 1, ""); err != nil {
+		return p.directoryError(err)
+	}
+	return nil
+}
+
+// ListGroups returns up to MaxDirectoryGroups groups of the organization whose name starts with prefix.
+func (p *OktaProvider) ListGroups(ctx context.Context, prefix string) ([]DirectoryGroup, error) {
+	groups, err := p.groupsPage(ctx, MaxDirectoryGroups, prefix)
+	if err != nil {
+		return nil, p.directoryError(err)
+	}
+	return groups, nil
 }
 
 type oktaUser struct {

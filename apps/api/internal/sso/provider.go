@@ -112,19 +112,22 @@ func (p *oidcProvider) Exchange(ctx context.Context, code, verifier, expectedNon
 			return Identity{}, errors.New("invalid identity claims")
 		}
 		verified, present := fields["email_verified"]
-		if present && string(verified) != "true" {
-			return Identity{}, errors.New("ID token email is not verified")
-		}
 		if raw.Sub == "" {
 			return Identity{}, errors.New("missing signed subject")
+		}
+		if present && string(verified) != "true" {
+			return Identity{}, fmt.Errorf("ID token email is not verified: %w", ErrEmailUnverified)
 		}
 		if !present || raw.Email == "" {
 			info, err := p.discovered.UserInfo(ctx, oauth2.StaticTokenSource(tok))
 			if err != nil {
 				return Identity{}, errors.New("could not verify UserInfo")
 			}
-			if info.Subject != raw.Sub || !info.EmailVerified || info.Email == "" || (raw.Email != "" && raw.Email != info.Email) {
-				return Identity{}, errors.New("UserInfo identity mismatch or unverified email")
+			if info.Subject != raw.Sub || info.Email == "" || (raw.Email != "" && raw.Email != info.Email) {
+				return Identity{}, errors.New("UserInfo identity mismatch")
+			}
+			if !info.EmailVerified {
+				return Identity{}, fmt.Errorf("UserInfo email is not verified: %w", ErrEmailUnverified)
 			}
 			raw.Email, raw.EmailVerified = info.Email, true
 		}

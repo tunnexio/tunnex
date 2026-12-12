@@ -2517,7 +2517,16 @@ paths:
         - name: error
           in: query
           required: false
+          description: >-
+            The provider's OAuth error (SSO-UX-1 D11). `access_denied` returns to the login page as
+            sso_consent_denied; any other value as sso_provider_refused. The value is logged, never
+            forwarded.
           schema: { type: string, maxLength: 200 }
+        - name: error_description
+          in: query
+          required: false
+          description: The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded.
+          schema: { type: string, maxLength: 4096 }
       responses:
         "302":
           description: >-
@@ -2718,7 +2727,8 @@ paths:
         - { name: tnx_oidc_flow, in: cookie, schema: { type: string, maxLength: 200 } }
         - { name: code, in: query, schema: { type: string, maxLength: 4096 } }
         - { name: state, in: query, required: true, schema: { type: string, maxLength: 200 } }
-        - { name: error, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: error, in: query, description: "The provider's OAuth error (SSO-UX-1 D11): `access_denied` returns as sso_consent_denied, any other value as sso_provider_refused. Logged, never forwarded.", schema: { type: string, maxLength: 200 } }
+        - { name: error_description, in: query, description: "The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded.", schema: { type: string, maxLength: 4096 } }
       responses:
         "302":
           description: Return to settings after a test or to the application after login.
@@ -5270,6 +5280,52 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UserGroup" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups:
+    parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [microsoft, google, okta] }
+    get:
+      operationId: listIdpDirectoryGroups
+      summary: List the directory's groups, to choose one to map (enterprise)
+      description: >-
+        SSO-UX-1 D10. Reads up to 100 groups from the directory with the stored directory credential,
+        sorted by name, filtered by the start of the name when `q` is given. `mapped` marks a group
+        that is already mapped in this organization. Manage-level, as mapping. 404
+        idp_sync_not_configured when the provider has no credential; 502 directory_unavailable, with
+        a sentence for the administrator, when the directory refuses, cannot be reached, or does not
+        answer within 15 seconds. At most 30 listings a minute per organization and provider; past
+        that, 429 rate_limited with Retry-After.
+      tags: [policy]
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: The start of the group name.
+          schema: { type: string, maxLength: 100 }
+      responses:
+        "200":
+          description: The directory's groups. Open build → 403 edition_required.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdpDirectoryGroupList" }
+        "429":
+          description: >-
+            rate_limited: more than 30 listings in a minute for this organization and provider. The
+            directory was not asked.
+          headers:
+            Retry-After: { description: Seconds until the next listing is accepted., schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         default: { $ref: "#/components/responses/Error" }
 
   /api/v1/organizations/{orgId}/idp-sync/{provider}/groups/{groupId}:
@@ -13477,6 +13533,12 @@ components:
         last_sync_ok: { type: boolean }
         last_sync_at: { type: string, format: date-time }
         last_sync_error: { type: string }
+        credential_check_failed:
+          type: boolean
+          description: >-
+            True when the most recent sync stopped at the credential check (SSO-UX-1 D9): the directory
+            refused the credential or could not be reached, and last_sync_error is the sentence to show.
+            False for a good sync, a sync that failed later, and a configuration that has not synced.
 
     IdpGroupMapRequest:
       type: object
@@ -13489,6 +13551,24 @@ components:
         # idp_group_id; providing both is a 400.
         name: { type: string, minLength: 1, maxLength: 100 }
         group_id: { type: string, format: uuid }
+
+    # SSO-UX-1 D10: one group of the organization's directory, as the mapping form lists it.
+    IdpDirectoryGroup:
+      type: object
+      required: [id, name, mapped]
+      properties:
+        id: { type: string, description: The directory's group ID; the idp_group_id to map. }
+        name: { type: string, description: "The directory's name of the group (Google: its email when it has no name)." }
+        mapped: { type: boolean, description: This directory group is already mapped in this organization. }
+
+    IdpDirectoryGroupList:
+      type: object
+      required: [groups]
+      properties:
+        groups:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/IdpDirectoryGroup" }
 
     GroupRequest:
       type: object
@@ -17451,15 +17531,26 @@ components:
 
     SsoConfigRequest:
       type: object
-      required: [client_id, client_secret, enabled]
+      required: [client_id, enabled]
       additionalProperties: false
       properties:
-        client_id: { type: string, minLength: 1, maxLength: 500 }
-        client_secret: { type: string, minLength: 1, maxLength: 500 }
+        client_id: { type: string, minLength: 1, maxLength: 500, description: Stored without surrounding spaces. }
+        client_secret:
+          type: string
+          maxLength: 500
+          description: >-
+            SSO-UX-1 D6. Omit it, or send it empty, to keep the stored secret: enabling, disabling and
+            changing the other fields do not need it. Required the first time a provider is configured;
+            a first save without it is refused with 400 sso_secret_required.
         tenant_id:
           type: string
           maxLength: 200
-          description: Required for Microsoft (the org's Entra tenant ID); unused by Google.
+          description: >-
+            Required for Microsoft (the org's Entra tenant ID); unused by Google. SSO-UX-1 D5: a
+            Microsoft configuration saved as enabled with no tenant is refused with 400
+            sso_tenant_required. Saved as disabled, the tenant may be left out, so a configuration
+            stored before this rule can be turned off. `common`, `organizations` and `consumers` are
+            refused whenever they are sent, enabled or not.
         enabled: { type: boolean }
         allowed_domains:
           type: array

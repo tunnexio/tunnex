@@ -1,4 +1,7 @@
-import { RefreshButton } from "./ui";
+import { RefreshButton, SecretInput } from "./ui";
+import { CopyableValue } from "./CopyableValue";
+import { connectionCallbackUrl } from "../lib/ssoview";
+import { ssoResultMessages } from "../lib/ssoerrors";
 import { SiOkta, SiOpenid } from "react-icons/si";
 import { useEffect, useState } from "react";
 import { api, apiErrorMessage } from "../lib/api";
@@ -55,31 +58,8 @@ const liveTransport: SsoConnectionTransport = {
     return data;
   },
 };
-export const ssoResultMessages: Record<string, string> = {
-  verified: "Sign-in verified. Review the connection below before enabling it.",
-  linked:
-    "Your company identity is linked. You can use company SSO on your next sign-in.",
-  sso_consent_denied:
-    "Sign-in was cancelled at the provider. You can retry the test.",
-  sso_test_stale:
-    "The connection or your session changed during the test. Reload and test again.",
-  sso_discovery_failed:
-    "The issuer could not be reached. Check its public HTTPS discovery endpoints.",
-  sso_verification_failed:
-    "The provider response could not be verified. Check the client credentials and required email claims.",
-  sso_link_required:
-    "The identity could not be linked. Use an identity matching your verified account email.",
-  sso_domain_not_allowed:
-    "The identity could not be linked. Its email address is not in a domain this organization allows for Google sign-in.",
-  idp_email_unverified:
-    "The identity could not be linked. The provider has not verified its email address.",
-  forbidden:
-    "Your current account no longer has permission to complete this operation.",
-  invalid_state:
-    "This sign-in expired, was already used, or belongs to another browser. Start again here.",
-  sso_failed:
-    "Sign-in could not be completed. Retry, or ask your administrator to check the provider configuration.",
-};
+// The sentences are in lib/ssoerrors, beside the sign-in page's, so the two stay in step.
+export { ssoResultMessages };
 const empty: Draft = {
   name: "",
   provider: "okta",
@@ -91,11 +71,14 @@ export function SsoConnections({
   canEdit,
   transport = liveTransport,
   preview = false,
+  publicBaseUrl,
 }: {
   orgId: string;
   canEdit: boolean;
   transport?: SsoConnectionTransport;
   preview?: boolean;
+  /** `public_base_url` of `GET /api/v1/meta`, for the redirect URI shown before the first save. */
+  publicBaseUrl?: string;
 }) {
   const [items, setItems] = useState<Connection[]>([]);
   const [loading, setLoading] = useState(true);
@@ -181,17 +164,11 @@ export function SsoConnections({
     setError("");
     setNotice("");
   }
+  // SSO-UX-1 D4: a saved connection carries the server's own callback address. Before the first save
+  // it is built from the server's public address, not from the address the console was opened with.
   const callback =
     current?.callback_url ??
-    `${window.location.origin}/api/v1/auth/sso-connections/callback`;
-  async function copy(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setNotice("Copied to clipboard.");
-    } catch {
-      setNotice("Select the address and copy it manually.");
-    }
-  }
+    connectionCallbackUrl(publicBaseUrl, window.location.origin);
   return (
     <section className="sso-workspace" aria-label="Company single sign-on">
       <fieldset disabled={busy} className="sso-request-boundary">
@@ -372,12 +349,11 @@ export function SsoConnections({
                   Create an OIDC web application in your provider and add this
                   exact sign-in redirect URI.
                 </p>
-                <div className="sso-copy">
-                  <code>{callback}</code>
-                  <button type="button" onClick={() => copy(callback)}>
-                    Copy
-                  </button>
-                </div>
+                <CopyableValue
+                  variant="sso"
+                  value={callback}
+                  onNotice={setNotice}
+                />
                 <div className="sso-fields">
                   <label>
                     Connection name
@@ -427,9 +403,9 @@ export function SsoConnections({
                   </label>
                   <label>
                     Client secret
-                    <input
-                      type="password"
-                      autoComplete="new-password"
+                    {/* SSO-UX-1 D3: a password field that refuses what the person did not put there. */}
+                    <SecretInput
+                      unstyled
                       required={!current}
                       placeholder={
                         current
@@ -532,12 +508,12 @@ export function SsoConnections({
                     : "The saved configuration passed an OIDC sign-in test."}{" "}
                   Enable it when you’re ready to share company sign-in.
                 </p>
-                <div className="sso-copy">
-                  <code>{current.login_url}</code>
-                  <button onClick={() => copy(current.login_url)}>
-                    Copy sign-in link
-                  </button>
-                </div>
+                <CopyableValue
+                  variant="sso"
+                  value={current.login_url}
+                  label="Copy sign-in link"
+                  onNotice={setNotice}
+                />
                 <p className="sso-hint">
                   Password sign-in stays available. Enabling this connection
                   does not enforce SSO.

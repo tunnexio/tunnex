@@ -57,7 +57,7 @@ export function CeilingUpgrade({
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5">
             <Link
-              to="/settings#licence"
+              to="/settings?section=licence"
               className="text-micro font-medium text-accent hover:underline"
             >
               Install key
@@ -89,7 +89,7 @@ export function CeilingUpgrade({
             or sitting in an inbox from a trial request — is one paste away from being unblocked, and
             sending them to a request form they do not need is the more annoying of the two wrong orders. */}
         <Link
-          to="/settings#licence"
+          to="/settings?section=licence"
           className="text-cell font-medium text-accent hover:underline"
         >
           Install a licence key

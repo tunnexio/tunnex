@@ -54,6 +54,8 @@ export type IdpHealth = {
   last_sync_ok: boolean;
   last_sync_error?: string | null;
   last_sync_at?: string | null;
+  /** True only when the last recorded failure was the credential check (SSO-UX-1 D9). */
+  credential_check_failed?: boolean;
 };
 
 /**
@@ -64,11 +66,9 @@ export type IdpHealth = {
  * `idp_sync_not_configured` (`enterprise/idpsync/service.go:141`) when no credential exists. So
  * existence is knowable and gets its own arm, and only a NON-404 failure lands in `unknown`.
  *
- * ⚠ WHAT IS STILL NOT READABLE IS THE CREDENTIAL ITSELF. There is no GET for the config, so
- * `client_id`, `tenant_id`, `enabled` and the secret fingerprint are returned ONLY by the PUT
- * that wrote them — the third member of the write-only-state trio, registered at S14.13. The
- * panel therefore renders health from the server and shows credential detail only for a config
- * written in this session; it must never present an empty credential form as "not configured".
+ * The health read carries what may be shown of the credential (`client_id`, `enabled`, the Okta
+ * organization and connection). The secret, the tenant and the service-account JSON are never read
+ * back, so the credential form starts with those fields empty.
  */
 export type IdpConfigState =
   | { kind: "unknown" }
@@ -77,20 +77,9 @@ export type IdpConfigState =
   | { kind: "configured"; health: IdpHealth };
 
 /**
- * ⛔ THE FOURTH ARM, FOUND BY READING THE SERVED PAYLOAD RATHER THAN THE SPEC.
- *
- * The OpenAPI enum lists `[microsoft, google]` for every idp-sync path, so the panel was built
- * for two providers. The SERVER answers Google with **`400 provider_not_supported`** — *"directory
- * sync currently supports microsoft only"* — and it is deliberate: `supportedProvider`
- * (`enterprise/idpsync/service.go:83`) rejects at CONFIG time on purpose, with a comment saying
- * the enum keeps Google for forward-compat and the capability gate lives in the service.
- *
- *   THE SPEC DESCRIBES THE SHAPE OF THE REQUEST. IT DOES NOT PROMISE THE CAPABILITY EXISTS.
- *
- * Without this arm a non-404 falls into `unknown` and Google renders "status unknown — Retry", a
- * button that can never succeed, over a Configure form for a provider the server refuses to
- * store. That is the "never imply an action it did not perform" rule, and only the live payload
- * exposed it — the spec, the handler and the schema all read as though Google works.
+ * Four arms. A provider the server does not serve answers `provider_not_supported`; that is knowable
+ * and final, so it is its own arm and not `unknown`, which would offer a Retry that can never succeed
+ * over a Configure form for a credential the server refuses to store.
  */
 export function idpConfigState(i: {
   errorCode?: string | null;
@@ -104,9 +93,8 @@ export function idpConfigState(i: {
   return { kind: "configured", health: i.health };
 }
 
-/** Stated as a roadmap fact, not an error — the server calls Google a planned fast-follow. */
-export const UNSUPPORTED_NOTE =
-  "Directory sync currently supports Microsoft Entra only. Google Workspace is not available yet.";
+/** SSO-UX-1 D14: Entra, Google and Okta are all served now; only an unknown provider reads this. */
+export const UNSUPPORTED_NOTE = "This directory is not supported.";
 
 export function syncTier(h: IdpHealth): SyncTier {
   return h.sync_health === "ok" ||
@@ -135,23 +123,155 @@ export function tierCopy(t: SyncTier): {
   switch (t) {
     case "ok":
       return {
-        label: "OK",
+        label: "Synced",
         text: "The last directory poll succeeded.",
         loud: false,
       };
     case "degraded":
       return {
-        label: "DEGRADED",
+        label: "Sync failing",
         text: "A poll is failing, but the last successful sync is recent (under 30 minutes). Group membership is still being enforced from the last good sync.",
         loud: false,
       };
     case "escalated":
       return {
-        label: "ESCALATED",
+        label: "Sync failing for over 30 minutes",
         text: "Polls have been failing for more than 30 minutes, three whole cycles. Group membership is frozen at the last successful sync and is drifting from the directory.",
         loud: true,
       };
   }
+}
+
+/**
+ * SSO-UX-1 D1: a configuration with no successful sync, no sync time and no recorded error has not been
+ * synced. The server's tiers are anchored on the configuration's creation time, so directly after a
+ * credential is saved it answers `degraded`, and `escalated` half an hour later, although nothing
+ * failed. The console derives the state from fields it already receives; the tiers and their alerting
+ * are not changed.
+ */
+export type SyncStatus =
+  | "not_synced"
+  | "never_synced_failing"
+  | "ready"
+  | SyncTier;
+
+export const NOT_SYNCED_TEXT =
+  "No sync has run yet. Map a group, then choose Sync now.";
+
+/**
+ * SSO-UX-1 D9: a sync runs the credential check first, also when no group is mapped. A check that
+ * passed with nothing mapped has proved the credential and synced nothing, so it does not read "Synced".
+ */
+export const READY_TEXT = "Credential accepted. Map a group to start syncing.";
+
+/**
+ * A sync has failed and none has ever succeeded. The tier texts speak of "the last successful sync",
+ * which does not exist here, so this state has its own sentence; the reason is shown above it.
+ */
+export const NEVER_SYNCED_FAILING_TEXT =
+  "The directory has not been synced yet. Correct the credential and save it again.";
+
+/** An Okta directory an administrator paused is not polled, and "Sync now" does nothing there. */
+export const PAUSED_TEXT = "Directory sync is paused. Resume it to sync.";
+
+/** Shown while the console runs the sync after a group is mapped. */
+export const SYNCING_GROUP = "Syncing the group…";
+
+/** The group was mapped, and the request that syncs it did not get through. */
+export const GROUP_MAPPED_NOT_SYNCED =
+  "The group was mapped. Choose Sync now to sync it.";
+
+/**
+ * SSO-UX-1 D9: what the server records as `last_sync_error` when the credential check fails. They are
+ * fixed sentences. The server also says so with `credential_check_failed`; these are read only when
+ * that field is absent.
+ */
+export const CREDENTIAL_CHECK_SENTENCES: ReadonlySet<string> = new Set([
+  "Microsoft Entra refused the client ID or secret.",
+  "The application has no permission to read groups. Grant GroupMember.Read.All and User.Read.All (Application) and admin consent.",
+  "The service-account JSON could not be read.",
+  "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes.",
+  "Okta refused the client ID or key.",
+  "The directory could not be reached. It is tried again at the next sync.",
+]);
+
+/**
+ * Whether the last failure was the credential check, as opposed to any other failed sync (a mapped
+ * group that no longer exists, a members read that failed). Only the first is a reason to keep an
+ * administrator on the credential form.
+ */
+export function credentialCheckFailed(h: IdpHealth): boolean {
+  if (h.last_sync_ok) return false;
+  if (typeof h.credential_check_failed === "boolean")
+    return h.credential_check_failed;
+  return Boolean(h.last_sync_error) && CREDENTIAL_CHECK_SENTENCES.has(h.last_sync_error!);
+}
+
+/** Shown while the console runs the sync after a credential is saved (D9). */
+export const CHECKING_CREDENTIAL = "Checking the credential…";
+
+/** The credential was stored, and the request that checks it did not get through. */
+export const CHECK_NOT_RUN =
+  "The credential was saved, but it could not be checked. Choose Sync now to check it.";
+
+/**
+ * `mappedGroups` is the number of groups mapped for this provider, or undefined when the groups have
+ * not been read. Unknown is not zero: "ready" is only said when nothing is known to be mapped.
+ */
+export function syncStatus(h: IdpHealth, mappedGroups?: number): SyncStatus {
+  // Ahead of the tier switch: `syncTier` keeps sending a tier it does not know to `escalated`.
+  if (!h.last_sync_ok && !h.last_sync_at && !h.last_sync_error)
+    return "not_synced";
+  // A failure with no successful sync behind it, whatever tier the server's clock has reached.
+  if (!h.last_sync_ok && !h.last_sync_at) return "never_synced_failing";
+  const tier = syncTier(h);
+  if (tier === "ok" && h.last_sync_ok && mappedGroups === 0) return "ready";
+  return tier;
+}
+
+/** The words for a state (D2). The membership note and "last successful sync" belong to the tiers only. */
+export function syncStatusCopy(s: SyncStatus): {
+  label: string;
+  text: string;
+  loud: boolean;
+} {
+  if (s === "not_synced")
+    return { label: "Not synced yet", text: NOT_SYNCED_TEXT, loud: false };
+  if (s === "never_synced_failing")
+    return { label: "Sync failing", text: NEVER_SYNCED_FAILING_TEXT, loud: false };
+  if (s === "ready")
+    return { label: "Ready, no group mapped", text: READY_TEXT, loud: false };
+  return tierCopy(s);
+}
+
+/**
+ * What the row shows. Not synced and ready are neutral, not a warning. An Okta directory an
+ * administrator paused reads "Paused"; one that is failing keeps saying so, paused or not.
+ */
+export function syncRowView(
+  h: IdpHealth,
+  mappedGroups?: number,
+): {
+  label: string;
+  tone: "muted" | "live" | "warn" | "danger";
+} {
+  const status = syncStatus(h, mappedGroups);
+  if (
+    h.enabled === false &&
+    (status === "ok" || status === "not_synced" || status === "ready")
+  )
+    return { label: "Paused", tone: "muted" };
+  return {
+    label: syncStatusCopy(status).label,
+    tone:
+      status === "ok"
+        ? "live"
+        : status === "degraded" || status === "never_synced_failing"
+          ? "warn"
+          : status === "escalated"
+            ? "danger"
+            : "muted",
+  };
 }
 
 /**
@@ -221,30 +341,44 @@ export function unmapConfirmSatisfied(typed: string, name: string): boolean {
 }
 
 /**
- * ⛔ AND UN-MAPPING WRITES NO AUDIT ROW. Measured: `Service.UpsertConfig` audits
- * (`idp_sync.config_updated`, service.go:123) and the reconciler audits its own membership
- * writes, but `UnmapGroup`'s transaction contains **zero** `humanAudit` calls — it unbinds and
- * deletes every member with no record that a human did it.
- *
- * Same shape as S14.13's `SuspendDomainClaim`: an access-affecting state change with no trail.
- * Registered, not fixed here — it is a server change and this slice is the consuming layer.
- */
-export const UNMAP_UNAUDITED = true;
-
-/**
- * ⛔ MAPPING TAKES A DIRECTORY GROUP **ID**, AND THERE IS NO ENDPOINT TO BROWSE ONE.
- *
- * `mapIdpGroup` accepts an `idp_group_id` string; nothing in the spec lists the directory's
- * groups, so a picker CANNOT be built and the field is necessarily free text. The panel says
- * where to find the value instead of pretending to offer a choice — a select box the product
- * cannot populate would be the "imply an action it did not perform" failure in its purest form.
+ * Where an administrator finds a directory group's ID, for the field that takes one typed in.
+ * SSO-UX-1 D10 adds a search over the directory's groups; the typed ID stays for a directory that
+ * cannot be listed.
  */
 export const IDP_GROUP_ID_HELP: Record<string, string> = {
   microsoft:
     "The Entra group's Object ID (a GUID), Entra admin centre › Groups › the group › Object ID.",
   google:
     "The Google Workspace group's email address or immutable ID, Admin console › Directory › Groups.",
+  okta: "The Okta group's ID, Okta Admin Console › Directory › Groups › the group. It is the last part of the page address and starts with 00g.",
 };
+
+/** The server answers at most this many directory groups for one search (D10). */
+export const GROUP_SEARCH_LIMIT = 100;
+
+/** The server limits listings per organization and answers 429 beyond that. */
+export const GROUP_SEARCH_RATE_LIMITED =
+  "Too many searches. Wait a moment and try again.";
+
+/** A search that failed for a reason other than the directory itself, which has its own sentences. */
+export const GROUP_SEARCH_FAILED = "The directory's groups could not be listed.";
+
+/** What the group search says under its results: nothing found, or only the first page shown. */
+export function groupSearchNote(query: string, count: number): string {
+  const q = query.trim();
+  if (count === 0)
+    return q ? `No group starts with "${q}".` : "The directory has no groups.";
+  if (count >= GROUP_SEARCH_LIMIT)
+    return "Showing the first 100. Type more of the name to narrow it.";
+  return "";
+}
+
+/** SSO-UX-1 D10: with an ID typed in, the console no longer lets a group be named after the ID. */
+export const GROUP_NAME_REQUIRED = "Enter a name for the Tunnex group.";
+
+/** SSO-UX-1 D13: Entra and Google add a directory member only when that person is already a member. */
+export const DIRECTORY_MEMBERSHIP_NOTE =
+  "A directory member is added to the group when they are a member of this organization, matched by email. Someone who has not signed in yet is added at the sync after they join.";
 
 export function idpGroupIdHelp(provider: string): string {
   return (
@@ -256,6 +390,13 @@ export function idpGroupIdHelp(provider: string): string {
 /** Server error codes, each read off the service rather than guessed. */
 export function idpErrorCopy(code: string | null | undefined): string {
   switch (code) {
+    // SSO-UX-1 D7: Entra and Google had no sentence and read "Could not complete the request."
+    case "invalid_microsoft_credentials":
+      return "Check the Entra application's client ID, client secret and tenant ID.";
+    case "invalid_google_credentials":
+      return "Check the service-account JSON and the delegated administrator's email address.";
+    case "conflict":
+      return "That directory group is already mapped to a Tunnex group.";
     case "invalid_okta_credentials": return "Check the Okta API Services client ID and RSA private JWK, including its key ID.";
     case "invalid_okta_connection": return "Select a tested and enabled Okta SSO connection from the same directory.";
     case "directory_namespace_locked": return "This directory is already bound to its SSO connection. Reload the configuration; its directory and connection cannot be replaced.";
@@ -269,9 +410,9 @@ export function idpErrorCopy(code: string | null | undefined): string {
     case "group_not_found":
       return "That group no longer exists.";
     case "invalid_request":
-      return "Provide either a name (to create a group) or an existing group, not both.";
+      return "Check what was entered and try again.";
     case "provider_not_supported":
-      return "Directory sync currently supports Microsoft Entra only.";
+      return UNSUPPORTED_NOTE;
     case "edition_required":
       return "Directory sync is an enterprise capability.";
     default:

@@ -2401,6 +2401,9 @@ type Querier interface {
 	// Slug is immutable after creation (S1.2); only name is updatable here.
 	UpdateOrganizationName(ctx context.Context, arg UpdateOrganizationNameParams) (Organization, error)
 	UpdateResource(ctx context.Context, arg UpdateResourceParams) (Resource, error)
+	// SSO-UX-1 D6: a save that carries no secret changes everything else and keeps the stored sealed secret
+	// and its fingerprint. No row means there is no secret to keep; the caller refuses the save.
+	UpdateSSOConfigKeepSecret(ctx context.Context, arg UpdateSSOConfigKeepSecretParams) (SsoConfig, error)
 	UpdateUserGroup(ctx context.Context, arg UpdateUserGroupParams) (UserGroup, error)
 	// AI-SEC-2: once the gateway has observed this device, a list reported by the
 	// agent host never replaces it. No row is returned in that case.

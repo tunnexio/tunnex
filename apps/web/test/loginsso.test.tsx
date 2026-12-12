@@ -124,6 +124,7 @@ describe("SSO sign-in without an organization field", () => {
 
   // A failure that is NOT the person's to fix must not sprout a field that implies they typed
   // something wrong — sso_not_configured is an operator's problem, not theirs.
+  // SSO-UX-1 D11: and it reads as a sentence for the person, never as the server's own message.
   it("does not reveal the org field when SSO is simply not configured", async () => {
     metaThen({
       error: {
@@ -136,7 +137,10 @@ describe("SSO sign-in without an organization field", () => {
     renderLogin();
     fireEvent.click(await screen.findByRole("button", { name: /continue with google/i }));
 
-    await screen.findByText(/not configured for this provider/i);
+    await screen.findByText(
+      "This sign-in was changed or turned off while you were signing in. Start again.",
+    );
+    expect(screen.queryByText(/not configured for this provider/i)).toBeNull();
     expect(screen.queryByLabelText("Organization slug")).toBeNull();
   });
 
@@ -161,6 +165,13 @@ describe("SSO sign-in without an organization field", () => {
     fireEvent.click(await screen.findByRole("button", { name: /continue with google/i }));
     const field = await screen.findByLabelText("Organization slug");
     expect(screen.getByText(/press enter to continue/i)).toBeTruthy();
+    // SSO-UX-1 D11: a sentence for the person; the server's message is not shown.
+    expect(
+      screen.getByText(
+        "More than one organization uses this sign-in. Enter your organization to continue.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/more than one organization uses this provider/i)).toBeNull();
 
     fireEvent.change(field, { target: { value: " demo-sandbox " } });
     fireEvent.keyDown(field, { key: "Enter" });

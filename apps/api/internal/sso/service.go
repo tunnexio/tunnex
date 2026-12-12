@@ -17,6 +17,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/accountaudit"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
+	applog "github.com/tunnexio/tunnex/apps/api/internal/log"
 	"github.com/tunnexio/tunnex/apps/api/internal/publicurl"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 )
@@ -129,7 +130,7 @@ func (s *Service) start(ctx context.Context, orgID uuid.UUID, provider, next, br
 	}
 	prov, err := s.factory(ctx, cfg, s.redirectURL(provider, ctx))
 	if err != nil {
-		return "", err
+		return "", s.providerUnavailable(provider, err)
 	}
 	state, err := RandomToken()
 	if err != nil {
@@ -191,7 +192,7 @@ func (s *Service) HandleCallback(ctx context.Context, provider, code, state, bro
 	}
 	prov, err := s.factory(ctx, cfg, s.redirectURL(provider, ctx))
 	if err != nil {
-		return out, err
+		return out, s.providerUnavailable(provider, err)
 	}
 	identity, err := prov.Exchange(ctx, code, fs.Verifier, fs.Nonce)
 	if err != nil {
@@ -204,6 +205,22 @@ func (s *Service) HandleCallback(ctx context.Context, provider, code, state, bro
 	resolved, e := s.resolveUser(ctx, cfg, identity)
 	out.UserID, out.AppAuthEpoch, out.MFAVerifiedAt = resolved.UserID, resolved.AppAuthEpoch, resolved.MFAVerifiedAt
 	return out, e
+}
+
+// providerUnavailable is the answer when the provider could not be built for a sign-in (SSO-UX-1 D11).
+// A typed refusal (a Microsoft configuration without its tenant) is returned as it is. Anything else is
+// the provider not answering discovery: sso_discovery_failed, the code a connection already uses, so the
+// sign-in page can say "could not be reached" where it said that sign-in failed. The transport error
+// goes to the log, not into the answer.
+func (s *Service) providerUnavailable(provider string, err error) error {
+	var refusal *apierr.Error
+	if errors.As(err, &refusal) {
+		return err
+	}
+	if s.logger != nil {
+		s.logger.Warn("sso_discovery_failed", slog.String("provider", provider), slog.String("error", applog.SafeText(err.Error())))
+	}
+	return apierr.BadRequest("sso_discovery_failed", "could not reach the identity provider")
 }
 
 func accountDeactivated() error {
