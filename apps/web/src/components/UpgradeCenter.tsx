@@ -4,6 +4,7 @@ import { api, apiErrorCode, apiErrorMessage, type HostUpgradeReadiness, type Hos
 import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, upgradeCardTitle, upgradeEditionSentence, notConnectedSummary, otherAgentSummary, upgradeCheckSentence, upgradeFindingSentence, upgradeStageProgress, upgradeStopMessage } from "../lib/upgradeview";
 import { InlineTerminalMfa } from "./InlineTerminalMfa";
 import { useAuth } from "../lib/auth";
+import { reloadConsole } from "../lib/reload";
 
 const activeStates = ACTIVE_UPGRADE_STATES;
 const stageLabel: Record<string, string> = {
@@ -62,6 +63,9 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [copied, setCopied] = useState(false);
+  // UPG-UX-4 D1: the catalog is read before the confirmation opens.
+  const [preparing, setPreparing] = useState(false);
+  const [changedTo, setChangedTo] = useState<string | null>(null);
 
   const loadReadiness = useCallback(async () => {
     if (!cpAdmin) return;
@@ -111,10 +115,20 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
   const showProgress = Boolean(host && hostApplies && (active || host.state === "failed" || (host.state === "healthy" && statusMatchesAvailable)));
   const finished = Boolean(host && host.state === "healthy" && statusMatchesAvailable && !hasAvailableUpgrade);
   const stopped = Boolean(host && hostApplies && host.state === "failed");
-  const wantsReadiness = cpAdmin && !active && (hasAvailableUpgrade || stopped || finished);
+  // UPG-UX-4 D4: the agent version note is about the gateways, so readiness is read whenever nothing runs.
+  const wantsReadiness = cpAdmin && Boolean(host) && !active;
 
   // UPG-UX-3 D5: the page around the card knows an upgrade is running.
   useEffect(() => { onRunningChange?.(active); }, [active, onRunningChange]);
+
+  // UPG-UX-4 D7: this page was loaded from the release before. Once the upgrade it watched is healthy,
+  // load the new release's console; the finished line is shown by it.
+  const watchedRun = useRef(false);
+  useEffect(() => {
+    if (active) { watchedRun.current = true; return; }
+    if (watchedRun.current && host?.state === "healthy") { watchedRun.current = false; reloadConsole(); }
+    if (host?.state === "failed") watchedRun.current = false;
+  }, [active, host?.state]);
 
   useEffect(() => {
     if (wantsReadiness) void loadReadiness();
@@ -137,6 +151,31 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
     }
   };
 
+  // UPG-UX-4 D1: read the catalog now. The confirmation opens only for the release this card shows.
+  const startUpgrade = async () => {
+    const shown = upgrade?.source_sha;
+    setPreparing(true);
+    setError("");
+    try {
+      const { data, error: checkFailure } = await api.POST("/api/v1/admin/upgrade/check", {});
+      if (checkFailure || !data || data.outcome === "unreachable") { setConfirming(true); return; }
+      refreshEpoch.current += 1;
+      const [metaResult, hostResult] = await Promise.all([api.GET("/api/v1/meta"), api.GET("/api/v1/admin/upgrade")]);
+      const offered = metaResult.data?.upgrade;
+      if (!offered) { setConfirming(true); return; }
+      setMeta(metaResult.data ?? null);
+      if (hostResult.data) setHost(hostResult.data);
+      if (!offered.available) return;
+      if (offered.source_sha === shown) { setChangedTo(null); setConfirming(true); return; }
+      setChangedTo(offered.source_sha ?? null);
+    } catch {
+      // The server's own check stays the authority (D2).
+      setConfirming(true);
+    } finally {
+      setPreparing(false);
+    }
+  };
+
   if (!cpAdmin) return null;
   const blockers = (readiness?.findings ?? []).filter((finding) => finding.blocking);
   const blocked = Boolean(readiness?.blocked && blockers.length > 0);
@@ -149,11 +188,14 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
     // D4: nothing to upgrade. One line, and a way to read the catalog now.
     if (!upgrade?.current_version || upgrade.verified === false) return null;
     return (
-      <section className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-secondary" aria-label="Control plane version">
-        <span>Tunnex {upgrade.current_version} is installed.</span>
-        {!checkUnavailable && <button type="button" className="underline" disabled={checking} onClick={() => void checkForUpdates()}>{checking ? "Checking…" : "Check for updates"}</button>}
-        {check && <span role="status" data-testid="upgrade-check-result">{upgradeCheckSentence(check)}</span>}
-        {checkError && <span role="alert">{checkError}</span>}
+      <section className="text-sm text-ink-secondary" aria-label="Control plane version">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>Tunnex {upgrade.current_version} is installed.</span>
+          {!checkUnavailable && <button type="button" className="underline" disabled={checking} onClick={() => void checkForUpdates()}>{checking ? "Checking…" : "Check for updates"}</button>}
+          {check && <span role="status" data-testid="upgrade-check-result">{upgradeCheckSentence(check)}</span>}
+          {checkError && <span role="alert">{checkError}</span>}
+        </div>
+        {otherAgents && !active && <p className="mt-1" data-testid="upgrade-other-agents">{otherAgents} <a className="underline" href="/gateways">Open Gateways</a></p>}
       </section>
     );
   }
@@ -265,7 +307,7 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
       <dl className="tnx-resource-facts">
         {upgrade && <div><dt className="font-semibold">Installed version</dt><dd>{upgrade.current_version || "unknown"}</dd></div>}
         <div><dt className="font-semibold">Target version</dt><dd>{titleVersion}</dd></div>
-        {host && showProgress && <div><dt className="font-semibold">Upgrade state</dt><dd>{reconnecting && active ? stageLabel.restarting : stageLabel[host.state] ?? host.state}</dd></div>}
+        {host && showProgress && host.state === "requested" && !reconnecting && <div><dt className="font-semibold">Upgrade state</dt><dd>{stageLabel.requested}</dd></div>}
         {host?.backup_dump && showProgress && <div><dt className="font-semibold">{host.state === "failed" ? "Backup taken before the stop (kept)" : "Database backup"}</dt><dd>{host.backup_dump}</dd></div>}
         {host?.backup_manifest && showProgress && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
       </dl>
@@ -305,6 +347,7 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
       {notConnected && !active && <p className="mt-2 text-sm text-ink-secondary" data-testid="upgrade-not-connected">{notConnected} <a className="underline" href="/gateways">Open Gateways</a></p>}
       {otherAgents && !active && <p className="mt-2 text-sm text-ink-secondary" data-testid="upgrade-other-agents">{otherAgents} <a className="underline" href="/gateways">Open Gateways</a></p>}
       {error && <p className="mt-2 text-sm text-red-200" role="alert">{error}</p>}
+      {changedTo && changedTo === upgrade?.source_sha && !active && !confirming && <p className="mt-2 text-sm text-ink-heading" role="status" data-testid="upgrade-release-changed">Tunnex {upgrade.version} was published after this page was loaded. This card now shows it. Read its release notes, then upgrade.</p>}
       {upgrade?.release_notes_url && (
         <p className="mt-3"><a className="text-sm underline" href={upgrade.release_notes_url} target="_blank" rel="noreferrer">Read release notes</a></p>
       )}
@@ -320,7 +363,7 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
             {mfaStep("Upgrade the control plane", false)}
           </div>
         ) : (
-          <button type="button" className="mt-3 rounded-md border border-amber-300/40 px-3 py-2 text-sm" onClick={() => setConfirming(true)}>Upgrade control plane</button>
+          <button type="button" className="mt-3 rounded-md border border-amber-300/40 px-3 py-2 text-sm" disabled={preparing} onClick={() => void startUpgrade()}>{preparing ? "Checking the release…" : stopped ? "Try the upgrade again" : "Upgrade control plane"}</button>
         )
       )}
 

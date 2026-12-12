@@ -57,6 +57,8 @@ beforeEach(() => {
     throw new Error(`unexpected GET ${path}`);
   });
   mocks.post.mockImplementation(async (path: string) => {
+    // UPG-UX-4 D1: the catalog is read first; here it still names the release shown.
+    if (path === "/api/v1/admin/upgrade/check") return { data: { outcome: "newer_release", version: "v0.1.7", checked_at: new Date().toISOString(), fresh: true } };
     if (path !== "/api/v1/admin/upgrade" && path !== "/api/v1/admin/upgrade/rerun") throw new Error(`unexpected POST ${path}`);
     mocks.hostState = {
       available: true,
@@ -83,10 +85,10 @@ describe("control-plane upgrade authority", () => {
     render(<UpgradeCenter />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Upgrade control plane" }));
-    expect(screen.getByText(/This backs up the database and checks the backup/)).toBeTruthy();
+    expect(await screen.findByText(/This backs up the database and checks the backup/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Confirm upgrade" }));
 
-    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2));
     expect(mocks.post).toHaveBeenCalledWith("/api/v1/admin/upgrade", { body: {} });
     expect(await screen.findByText("Request accepted")).toBeTruthy();
   });
@@ -102,7 +104,10 @@ describe("control-plane upgrade authority", () => {
 
     render(<UpgradeCenter />);
 
-    expect(await screen.findByText("Creating and verifying database backup")).toBeTruthy();
+    // UPG-UX-4 D5: the stage is said once, in the stage list.
+    const stage = (await screen.findByText("Back up the database")).closest("li");
+    expect(stage?.getAttribute("data-progress")).toBe("current");
+    expect(screen.queryByText("Creating and verifying database backup")).toBeNull();
     expect(screen.getByText("postgres-20260821.dump")).toBeTruthy();
     expect(screen.getByText("backup-20260821.json")).toBeTruthy();
     expect(screen.queryByText(/\/var\/lib\/tunnex/)).toBeNull();
@@ -128,9 +133,10 @@ describe("control-plane upgrade authority", () => {
 
   it("asks for the current password and MFA before an ordinary upgrade too", async () => {
     mocks.hostState = { available: true, state: "idle", reauthentication: { password: true, mfa: true, available: true } };
-    mocks.post.mockImplementationOnce(async () => ({ error: { error: { code: "mfa_step_up_required", message: "Verify MFA" } } }));
     render(<UpgradeCenter />);
     fireEvent.click(await screen.findByRole("button", { name: "Upgrade control plane" }));
+    await screen.findByLabelText("Current password");
+    mocks.post.mockImplementationOnce(async () => ({ error: { error: { code: "mfa_step_up_required", message: "Verify MFA" } } }));
     fireEvent.change(screen.getByLabelText("Current password"), { target: { value: "correct horse" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm upgrade" }));
     expect(await screen.findByRole("region", { name: "MFA for Upgrade the control plane" })).toBeTruthy();
