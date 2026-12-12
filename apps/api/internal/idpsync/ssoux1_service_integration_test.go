@@ -529,3 +529,109 @@ func TestSSOUX1RemoveOktaDirectorySyncReleasesTheBindingAndKeepsPeople(t *testin
 		t.Fatalf("the connection is still held after the binding was released: %v", err)
 	}
 }
+
+// Round-two review: a group can never be mapped to a configuration that is being removed. The two
+// operations exclude each other on the configuration row, so exactly one of them wins, in either order,
+// and "a directory-managed group with no configuration" never exists.
+func TestSSOUX1MapAndRemoveNeverLeaveAGroupWithoutConfiguration(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	svc := newService(t, pool)
+	const rounds = 60
+	mapWon, removeWon := 0, 0
+	for i := 0; i < rounds; i++ {
+		org := uuid.New()
+		exec(t, pool, `INSERT INTO organizations (id,name,slug) VALUES ($1,'o',$2)`, org, "ux1-race-"+org.String()[:13])
+		mustConfig(t, svc, ctx, org)
+		// Half the rounds bind an existing empty manual group, half create a new one.
+		in := idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Engineering"}
+		if i%2 == 1 {
+			manual := uuid.New()
+			exec(t, pool, `INSERT INTO user_groups (id,org_id,name,origin) VALUES ($1,$2,'eng','manual')`, manual, org)
+			in = idpsyncspec.MapInput{IdpGroupID: "grp-eng", GroupID: &manual}
+		}
+		var mapErr, removeErr error
+		start := make(chan struct{})
+		done := make(chan struct{}, 2)
+		// A third of the rounds start both at once (a real race); a third give mapping a head start and
+		// a third give removal one, so both orders are exercised whatever the scheduler does.
+		mapDelay, removeDelay := time.Duration(0), time.Duration(0)
+		switch i % 3 {
+		case 1:
+			removeDelay = 3 * time.Millisecond
+		case 2:
+			mapDelay = 3 * time.Millisecond
+		}
+		go func() {
+			<-start
+			time.Sleep(mapDelay)
+			_, mapErr = svc.MapGroup(ctx, org, "microsoft", in)
+			done <- struct{}{}
+		}()
+		go func() {
+			<-start
+			time.Sleep(removeDelay)
+			removeErr = svc.RemoveConfig(ctx, org, "microsoft")
+			done <- struct{}{}
+		}()
+		close(start)
+		<-done
+		<-done
+
+		var configs, mapped int
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM idp_sync_configs WHERE org_id=$1 AND provider='microsoft'),
+			(SELECT count(*) FROM user_groups WHERE org_id=$1 AND origin='idp_sync' AND idp_provider='microsoft')`, org).Scan(&configs, &mapped); err != nil {
+			t.Fatal(err)
+		}
+		if mapped > 0 && configs == 0 {
+			t.Fatalf("round %d: ⛔ a mapped group without a configuration (map: %v, remove: %v)", i, mapErr, removeErr)
+		}
+		// Exactly one wins, and the loser is told why.
+		switch {
+		case mapErr == nil && hasCode(removeErr, 409, "groups_mapped") && mapped == 1 && configs == 1:
+			mapWon++
+		case removeErr == nil && hasCode(mapErr, 400, "idp_sync_not_configured") && mapped == 0 && configs == 0:
+			removeWon++
+		default:
+			t.Fatalf("round %d: map %v, remove %v, configurations %d, mapped groups %d", i, mapErr, removeErr, configs, mapped)
+		}
+	}
+	t.Logf("%d rounds: mapping won %d, removal won %d", rounds, mapWon, removeWon)
+	if mapWon == 0 || removeWon == 0 {
+		t.Fatalf("only one order was exercised (mapping won %d, removal won %d)", mapWon, removeWon)
+	}
+}
+
+// The plain order: after a removal nothing can be mapped, by creating a group or by binding one, and
+// nothing is left behind by the refusal.
+func TestSSOUX1MapAfterRemoveIsRefused(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	svc, _, org := ssoUX1Service(t, pool)
+	manual := uuid.New()
+	exec(t, pool, `INSERT INTO user_groups (id,org_id,name,origin) VALUES ($1,$2,'eng','manual')`, manual, org)
+	if err := svc.RemoveConfig(ctx, org, "microsoft"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Engineering"}); !hasCode(err, 400, "idp_sync_not_configured") {
+		t.Fatalf("creating a mapped group after removal: %v", err)
+	}
+	if _, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", GroupID: &manual}); !hasCode(err, 400, "idp_sync_not_configured") {
+		t.Fatalf("binding a group after removal: %v", err)
+	}
+	var mapped int
+	var origin string
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM user_groups WHERE org_id=$1 AND origin='idp_sync'`, org).Scan(&mapped); err != nil || mapped != 0 {
+		t.Fatalf("%d mapped groups after refused mappings (%v)", mapped, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT origin FROM user_groups WHERE id=$1`, manual).Scan(&origin); err != nil || origin != "manual" {
+		t.Fatalf("the manual group became %q (%v)", origin, err)
+	}
+	// A configuration of another provider does not make this one mappable.
+	if _, err := svc.UpsertConfig(ctx, org, "google", idpsyncspec.ConfigInput{ServiceAccountJSON: `{"type":"service_account"}`, DelegatedAdminEmail: "admin@example.com", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MapGroup(ctx, org, "microsoft", idpsyncspec.MapInput{IdpGroupID: "grp-eng", Name: "Engineering"}); !hasCode(err, 400, "idp_sync_not_configured") {
+		t.Fatalf("mapping to a removed provider while another is configured: %v", err)
+	}
+}

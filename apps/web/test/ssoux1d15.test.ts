@@ -33,6 +33,7 @@ import {
   auditDetailLabel,
   auditDetailText,
 } from "../src/lib/auditview";
+import { ssoTestOutcomeText } from "../src/lib/ssoerrors";
 import { isEnterprisePath } from "../src/lib/edition";
 
 describe("D15: the result of a test sign-in", () => {
@@ -224,6 +225,8 @@ describe("D16: what a removal says first", () => {
   it("directory sync, and what else it means for Okta", () => {
     const common = [
       "The stored credential and the configuration are deleted.",
+      // What stops, which a list of what is deleted does not say.
+      "People already added keep their membership. Someone who is later removed or disabled in the directory is no longer removed here.",
       "Groups that were un-mapped stay as ordinary groups.",
     ];
     expect(directoryRemoveConsequences("microsoft")).toEqual(common);
@@ -279,6 +282,39 @@ describe("D19: the audit log names what changed in a sign-in configuration", () 
     // Nothing else is reworded here.
     expect(auditDetailText("enabled", true)).toBeNull();
     expect(auditDetailText("secret_replaced", "maybe")).toBeNull();
+  });
+});
+
+describe("D19: the outcome of a test reads as a phrase, not a code", () => {
+  const phrases: Record<string, string> = {
+    verified: "Worked",
+    sso_consent_denied: "Cancelled or refused at the provider",
+    sso_provider_refused: "Refused by the provider",
+    sso_verification_failed: "Answer could not be verified",
+    idp_email_unverified: "Email not verified at the provider",
+    sso_domain_not_allowed: "Domain not allowed",
+    sso_test_stale: "Started in another session",
+    sso_not_configured: "Removed during the test",
+    sso_discovery_failed: "Provider could not be reached",
+    forbidden: "Permission was lost",
+  };
+
+  it("one phrase per outcome, and Failed for anything else", () => {
+    for (const [code, phrase] of Object.entries(phrases))
+      expect(ssoTestOutcomeText(code)).toBe(phrase);
+    expect(ssoTestOutcomeText("sso_failed")).toBe("Failed");
+    expect(ssoTestOutcomeText("something_new")).toBe("Failed");
+  });
+
+  it("the audit log shows the phrase for a tested configuration only", () => {
+    for (const [code, phrase] of Object.entries(phrases))
+      expect(auditDetailText("outcome", code, "sso.config_tested")).toBe(phrase);
+    expect(auditDetailText("outcome", "sso_failed", "sso.config_tested")).toBe("Failed");
+    // Another action's "outcome" is its own and is shown as recorded.
+    expect(auditDetailText("outcome", "verified", "something.else")).toBeNull();
+    expect(auditDetailText("outcome", "verified")).toBeNull();
+    expect(auditDetailText("outcome", 3, "sso.config_tested")).toBeNull();
+    expect(auditDetailText("provider", "google", "sso.config_tested")).toBeNull();
   });
 });
 

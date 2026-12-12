@@ -138,14 +138,38 @@ export function Input({
   );
 }
 
-/** Keys that type nothing, so pressing one says nothing about where a later value came from. */
-const SECRET_SILENT_KEYS = new Set([
-  "Tab", "Enter", "Escape", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "NumLock",
-  "ScrollLock", "ContextMenu", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
-  "PageUp", "PageDown",
+/**
+ * How long after the browser's own event the change it announces may arrive. The two are dispatched
+ * in the same task, so this only has to outlast a slow frame; it is short so that an event that
+ * changed nothing (Backspace in an empty field) authorises nothing later.
+ */
+const SECRET_INTENT_MS = 400;
+
+/**
+ * The kinds of `beforeinput` that are a person putting something in or taking something out. A fill is
+ * not among them: Firefox announces one as `insertReplacementText`, and some send no kind at all.
+ */
+const SECRET_INPUT_TYPES = new Set([
+  "insertText",
+  "insertCompositionText",
+  "insertFromComposition",
+  "insertFromPaste",
+  "insertFromDrop",
+  "insertLineBreak",
+  "historyUndo",
+  "historyRedo",
 ]);
-/** How long after a key, paste or drop the change it caused may arrive. */
-const SECRET_INTENT_MS = 1000;
+
+/**
+ * Whether the BROWSER produced an event, as opposed to a script or an extension dispatching one.
+ *
+ * ⚠ A SEAM FOR TESTS ONLY, and deliberately not a prop: jsdom cannot produce a trusted event, so a
+ * test replaces this function for one gesture (test/support/secret.ts). Nothing in the product
+ * assigns to it, and no caller of SecretInput can reach it through the component.
+ */
+export const secretInputTrust = {
+  isTrusted: (event: Event): boolean => event.isTrusted === true,
+};
 
 /** `next` is `previous` with characters taken out and nothing put in. */
 function onlyDeleted(next: string, previous: string): boolean {
@@ -165,17 +189,31 @@ function onlyDeleted(next: string, previous: string): boolean {
  * field masked by CSS would stop the offer and give up everything a password field protects: no copy,
  * cut or drag of the value, nothing read out by a screen reader, the operating system's secure input,
  * no keyboard learning, and masking that does not depend on a stylesheet loading. So it stays
- * `type="password"`, and the fill is refused where it arrives:
+ * `type="password"`, and the fill is refused where it arrives.
  *
- *   · A change is accepted only after a key that types, a paste, a drop, a composition, or the
- *     browser's own trusted `beforeinput`, on this field, a moment before. A value that changes with
- *     none of those was put there by a browser or an extension: the field is cleared and the caller's
- *     `onChange` is never given that value. Taking characters out is always accepted.
- *   · The field is read-only until it is first focused, which stops a fill when the page loads.
- *   · Its `name` ends in a value made when it is mounted, so form history has no name to key on.
- *   · `autocomplete="new-password"` and the attributes the common managers read as "not a login field".
+ * THE RULE. A change is accepted only when the browser itself announced, a moment before and on this
+ * field, that the person is putting something in:
  *
- * A value the caller sets (clearing after a save) is not a change event and is not judged.
+ *   · a `beforeinput` whose kind is typing, composition, paste, drop, undo or redo, or a deletion;
+ *   · a `paste` or a `drop`;
+ *   · a composition, from its start to its end.
+ *
+ * Each of these counts only when the event is TRUSTED (`isTrusted`): produced by the browser, not
+ * dispatched by a script. Key events do not count at all. Chrome's own autofill dispatches an
+ * untrusted `keydown` before it sets the value, and extensions simulate keys; and a key says nothing
+ * about what changes the value. One announcement authorises exactly the next change, is dropped when
+ * the key comes up, and expires within a moment.
+ *
+ * A change with no such announcement was made by a browser or an extension. The field is emptied,
+ * also of anything typed before it, and the caller's `onChange` is never given that value. Taking
+ * characters out is always accepted. A value the caller sets (clearing after a save) is not a change
+ * event and is not judged. A value written into the field with no event at all is removed when the
+ * field is focused and when it is left, so the field never shows dots over a value the form does not
+ * hold.
+ *
+ * Its `name` ends in a value made when it is mounted, so form history has no name to key on. It is
+ * not made read-only until focus: that needed `aria-readonly="false"` over a read-only field, two
+ * statements that contradict each other, and a fill before focus is refused by the rule anyway.
  * The fixed attributes come after the caller's props, so no caller can undo them.
  */
 export function SecretInput({
@@ -183,14 +221,9 @@ export function SecretInput({
   unstyled = false,
   name = "secret",
   value,
-  readOnly,
   onChange,
   onFocus,
-  onKeyDown,
-  onPaste,
-  onDrop,
-  onCompositionStart,
-  onCompositionEnd,
+  onBlur,
   ...props
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "autoComplete"> & {
   /** For a form with its own stylesheet (the connection wizard): no field classes are added. */
@@ -198,45 +231,82 @@ export function SecretInput({
 }) {
   // Not `useId`: that is the same on every load of the same page, which is what form history keys on.
   const [suffix] = useState(() => Math.random().toString(36).slice(2, 10));
-  const [focused, setFocused] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const intentAt = useRef<number | null>(null);
   const composing = useRef(false);
-  // What the field held after the last accepted change, to tell a deletion from a fill.
+  // What the field holds as far as the form knows: the last accepted value.
   const held = useRef(typeof value === "string" ? value : "");
   if (typeof value === "string") held.current = value;
-  const mark = () => {
-    intentAt.current = Date.now();
-  };
 
-  // React's `onBeforeInput` is its own event, made from key presses; the browser's `beforeinput` is the
-  // one that also fires for a virtual keyboard, and `isTrusted` tells it from one a script dispatched.
+  // Native listeners, because the rule rests on `isTrusted` and on the browser's own `beforeinput`
+  // (React's `onBeforeInput` is a different event, made from key presses).
   useEffect(() => {
     const el = field.current;
     if (!el) return;
-    const trusted = (e: Event) => {
-      if (e.isTrusted) mark();
+    const mark = () => {
+      intentAt.current = Date.now();
     };
-    el.addEventListener("beforeinput", trusted);
-    return () => el.removeEventListener("beforeinput", trusted);
+    const trusted = (event: Event) => secretInputTrust.isTrusted(event);
+    const beforeInput = (event: Event) => {
+      const kind = (event as InputEvent).inputType ?? "";
+      if (trusted(event) && (SECRET_INPUT_TYPES.has(kind) || kind.startsWith("delete"))) mark();
+    };
+    const pasteOrDrop = (event: Event) => {
+      if (trusted(event)) mark();
+    };
+    const compositionStart = (event: Event) => {
+      if (trusted(event)) composing.current = true;
+    };
+    const compositionEnd = (event: Event) => {
+      if (!trusted(event) || !composing.current) return;
+      composing.current = false;
+      mark(); // some browsers send the composed text after the composition has ended
+    };
+    // The key is up: whatever it announced has happened or will not. Clearing needs no trust.
+    const keyUp = () => {
+      intentAt.current = null;
+    };
+    el.addEventListener("beforeinput", beforeInput);
+    el.addEventListener("paste", pasteOrDrop);
+    el.addEventListener("drop", pasteOrDrop);
+    el.addEventListener("compositionstart", compositionStart);
+    el.addEventListener("compositionend", compositionEnd);
+    el.addEventListener("keyup", keyUp);
+    return () => {
+      el.removeEventListener("beforeinput", beforeInput);
+      el.removeEventListener("paste", pasteOrDrop);
+      el.removeEventListener("drop", pasteOrDrop);
+      el.removeEventListener("compositionstart", compositionStart);
+      el.removeEventListener("compositionend", compositionEnd);
+      el.removeEventListener("keyup", keyUp);
+    };
   }, []);
+
+  /** Empties the field after a fill. The caller hears of the empty field, never of the value. */
+  function refuse(e: { target: HTMLInputElement }) {
+    const had = held.current;
+    held.current = "";
+    e.target.value = "";
+    if (had !== "") onChange?.(e as ChangeEvent<HTMLInputElement>);
+  }
 
   function change(e: ChangeEvent<HTMLInputElement>) {
     const next = e.target.value;
     const marked =
       intentAt.current !== null && Date.now() - intentAt.current <= SECRET_INTENT_MS;
-    intentAt.current = null; // one key, one change
+    intentAt.current = null; // one announcement, one change
     if (next === "" || composing.current || marked || onlyDeleted(next, held.current)) {
       held.current = next;
       onChange?.(e);
       return;
     }
-    // A fill. The field is emptied, also of anything typed before it: after a fill nobody can say
-    // which characters are the person's. The caller hears of the empty field, never of the value.
-    const had = held.current;
-    held.current = "";
-    e.target.value = "";
-    if (had !== "") onChange?.(e);
+    // A fill. After one, nobody can say which characters are the person's, so nothing is kept.
+    refuse(e);
+  }
+
+  /** A value written with no event at all: the field must not show what the form does not hold. */
+  function reconcile(e: { target: HTMLInputElement }) {
+    if (!composing.current && e.target.value !== held.current) refuse(e);
   }
 
   return (
@@ -256,33 +326,13 @@ export function SecretInput({
       data-bwignore=""
       data-form-type="other"
       data-secret-input=""
-      // Read-only only until the first focus, and never announced: it is an ordinary field to type in.
-      readOnly={readOnly ?? !focused}
-      aria-readonly={readOnly ? true : false}
       onFocus={(e) => {
-        setFocused(true);
+        reconcile(e);
         onFocus?.(e);
       }}
-      onKeyDown={(e) => {
-        if (!SECRET_SILENT_KEYS.has(e.key)) mark();
-        onKeyDown?.(e);
-      }}
-      onPaste={(e) => {
-        mark();
-        onPaste?.(e);
-      }}
-      onDrop={(e) => {
-        mark();
-        onDrop?.(e);
-      }}
-      onCompositionStart={(e) => {
-        composing.current = true;
-        onCompositionStart?.(e);
-      }}
-      onCompositionEnd={(e) => {
-        composing.current = false;
-        mark(); // some browsers send the composed text after the composition has ended
-        onCompositionEnd?.(e);
+      onBlur={(e) => {
+        reconcile(e);
+        onBlur?.(e);
       }}
       onChange={change}
     />

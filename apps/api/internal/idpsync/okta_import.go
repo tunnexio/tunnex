@@ -42,8 +42,10 @@ func (s *Service) ResolveDirectoryMember(ctx context.Context, org, group uuid.UU
 		if e != nil {
 			return e
 		}
-		// Read current configuration after acquiring the shared namespace lock.
-		fresh, e := q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: org, Provider: provider})
+		// Read current configuration after acquiring the shared namespace lock, and hold it against
+		// removal until this transaction ends (SSO-UX-1 D16): an account is not imported for a directory
+		// whose configuration is being removed.
+		fresh, e := q.GetIdpSyncConfigForMapping(ctx, sqlc.GetIdpSyncConfigForMappingParams{OrgID: org, Provider: provider})
 		if e != nil {
 			return e
 		}

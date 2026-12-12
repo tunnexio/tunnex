@@ -7,6 +7,23 @@
 SELECT * FROM idp_sync_configs
 WHERE org_id = $1 AND provider = $2;
 
+-- name: GetIdpSyncConfigForMapping :one
+-- Read the configuration inside a transaction that is about to depend on it (mapping a group, importing
+-- a directory member) and hold it against removal until that transaction ends. FOR KEY SHARE conflicts
+-- with the row lock a DELETE takes (and with LockIdpSyncConfigForRemoval) and with nothing else: a sync
+-- recording its result or a credential being replaced is not held up.
+SELECT * FROM idp_sync_configs
+WHERE org_id = $1 AND provider = $2
+FOR KEY SHARE;
+
+-- name: LockIdpSyncConfigForRemoval :one
+-- The first statement of a removal. It waits for every transaction that holds the row for mapping, so
+-- the statement that follows sees the groups they mapped; and it makes every later mapping wait for the
+-- removal and then find no configuration.
+SELECT * FROM idp_sync_configs
+WHERE org_id = $1 AND provider = $2
+FOR UPDATE;
+
 -- name: DeleteIdpSyncConfigWithoutGroups :one
 -- SSO-UX-1 D16: remove a directory-sync configuration and its sealed credential. Refused, in the
 -- statement itself, while any group of the organization is still mapped to this provider. For Okta the

@@ -4,6 +4,7 @@ import {
   CONNECTION_DISABLE_BEFORE_REMOVING,
   CONNECTION_REMOVE_CONSEQUENCE,
   CONNECTION_USAGE_UNKNOWN,
+  SSO_SECRET_REQUIRED,
   connectionCallbackUrl,
   connectionUsageSentence,
 } from "../lib/ssoview";
@@ -375,6 +376,10 @@ export function SsoConnections({
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
+                  // A first save needs the secret. `required` is the browser's check and a form
+                  // can be submitted round it, so the wizard says it itself.
+                  if (!current && !draft.client_secret)
+                    return setError(SSO_SECRET_REQUIRED);
                   run(async () => {
                     const c = await transport.save(
                       orgId,

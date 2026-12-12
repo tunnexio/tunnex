@@ -29,6 +29,7 @@ import type { api } from "../src/lib/api";
 import Login from "../src/pages/Login";
 import { IdpSyncSection, SsoProvider } from "../src/pages/Settings";
 import { Button, SecretInput, SettingDialogRow } from "../src/components/ui";
+import { asThePerson, beforeInput, typeSecret } from "./support/secret";
 import { CeilingUpgrade } from "../src/components/CeilingUpgrade";
 import {
   SsoConnections,
@@ -43,13 +44,6 @@ afterEach(cleanup);
 
 const TENANT_SENTENCE =
   "Enter your organization's tenant ID. The shared endpoints (common, organizations, consumers) are not supported.";
-
-/** What a person does: focus the field, press a key, and the value changes. */
-function typeSecret(field: HTMLElement, value: string) {
-  fireEvent.focus(field);
-  fireEvent.keyDown(field, { key: value.slice(-1) || "Backspace" });
-  fireEvent.change(field, { target: { value } });
-}
 
 describe("D3: a secret field accepts only what the person put there", () => {
   function Harness({ seen }: { seen: (value: string) => void }) {
@@ -74,6 +68,8 @@ describe("D3: a secret field accepts only what the person put there", () => {
     render(<Harness seen={seen} />);
     return { seen, field: screen.getByLabelText("Client secret") as HTMLInputElement };
   }
+  const change = (field: HTMLElement, value: string) =>
+    fireEvent.change(field, { target: { value } });
 
   it("is a password field, with everything a password field protects", () => {
     const { field } = mount();
@@ -89,6 +85,18 @@ describe("D3: a secret field accepts only what the person put there", () => {
     expect(field.hasAttribute("data-secret-input")).toBe(true);
   });
 
+  it("is an ordinary editable field to assistive technology, before and after focus", () => {
+    // It was read-only until first focus with aria-readonly="false" over it: two statements that
+    // contradict each other. A fill before focus is refused by the rule below, so the trick is gone.
+    const { field } = mount();
+    expect(field.readOnly).toBe(false);
+    expect(field.hasAttribute("aria-readonly")).toBe(false);
+    expect(field.tabIndex).toBe(0);
+    fireEvent.focus(field);
+    expect(field.readOnly).toBe(false);
+    expect(field.hasAttribute("aria-readonly")).toBe(false);
+  });
+
   it("cannot be turned into another kind of field by a caller", () => {
     const props = { type: "text", autoComplete: "current-password" } as object;
     render(<SecretInput aria-label="Other secret" {...props} />);
@@ -97,117 +105,161 @@ describe("D3: a secret field accepts only what the person put there", () => {
     expect(field.getAttribute("autocomplete")).toBe("new-password");
   });
 
-  it("⛔ a value that arrives with no key, paste or drop is rejected, and the parent never sees it", () => {
-    // What a browser or an extension does when it fills a field: the value changes, nobody typed.
+  it("⛔ a value that arrives with nothing before it is rejected, and the parent never sees it", () => {
     const { seen, field } = mount();
-    fireEvent.change(field, { target: { value: "filled-by-the-browser" } });
+    change(field, "filled-by-the-browser");
     expect(field.value).toBe("");
     expect(seen).not.toHaveBeenCalledWith("filled-by-the-browser");
     // Focus alone is not intent either: fill-on-focus is how most managers fill.
     fireEvent.focus(field);
-    fireEvent.change(field, { target: { value: "filled-on-focus" } });
+    change(field, "filled-on-focus");
     expect(field.value).toBe("");
     expect(seen).not.toHaveBeenCalledWith("filled-on-focus");
   });
 
-  it("⛔ a fill over something the person typed clears the field; it never keeps the filled value", () => {
+  it("⛔ a key event is not intent: Chrome's autofill and extensions dispatch one before they fill", () => {
     const { seen, field } = mount();
-    typeSecret(field, "abc");
-    expect(field.value).toBe("abc");
-    fireEvent.change(field, { target: { value: "a-saved-password" } });
+    fireEvent.focus(field);
+    for (const key of ["Unidentified", "a", "v"]) {
+      fireEvent.keyDown(field, { key });
+      fireEvent.keyPress(field, { key });
+      change(field, `after-${key}`);
+      expect(seen).not.toHaveBeenCalledWith(`after-${key}`);
+    }
+    // Not even one the browser itself produced: a key says nothing about what changes the value.
+    asThePerson(() => fireEvent.keyDown(field, { key: "a" }));
+    change(field, "after-a-real-key");
+    expect(seen).not.toHaveBeenCalledWith("after-a-real-key");
     expect(field.value).toBe("");
-    expect(seen).not.toHaveBeenCalledWith("a-saved-password");
-    expect(seen).toHaveBeenLastCalledWith("");
   });
 
-  it("typing is accepted, key by key", () => {
+  it("⛔ an untrusted beforeinput, paste, drop or composition is not the person", () => {
+    // A script can dispatch every one of these.
+    const { seen, field } = mount();
+    fireEvent.focus(field);
+    beforeInput(field, "insertText");
+    change(field, "scripted-input");
+    fireEvent.paste(field);
+    change(field, "scripted-paste");
+    fireEvent.drop(field);
+    change(field, "scripted-drop");
+    fireEvent.compositionStart(field);
+    change(field, "scripted-composition");
+    fireEvent.compositionEnd(field);
+    change(field, "scripted-composition-end");
+    for (const value of [
+      "scripted-input",
+      "scripted-paste",
+      "scripted-drop",
+      "scripted-composition",
+      "scripted-composition-end",
+    ])
+      expect(seen).not.toHaveBeenCalledWith(value);
+    expect(field.value).toBe("");
+  });
+
+  it("⛔ a trusted beforeinput that is a replacement, or names no kind of input, is a fill", () => {
+    // Firefox fills with a trusted `beforeinput` of type insertReplacementText.
+    const { seen, field } = mount();
+    fireEvent.focus(field);
+    for (const inputType of ["insertReplacementText", "", "formatBold", "insertFromYank"]) {
+      asThePerson(() => beforeInput(field, inputType));
+      change(field, `via-${inputType || "nothing"}`);
+      expect(seen).not.toHaveBeenCalledWith(`via-${inputType || "nothing"}`);
+    }
+    expect(field.value).toBe("");
+  });
+
+  it("typing is accepted, and each key authorises exactly one change", () => {
     const { seen, field } = mount();
     fireEvent.focus(field);
     for (const value of ["s", "s3", "s3c"]) {
-      fireEvent.keyDown(field, { key: value.slice(-1) });
-      fireEvent.change(field, { target: { value } });
+      asThePerson(() => beforeInput(field, "insertText"));
+      change(field, value);
     }
     expect(field.value).toBe("s3c");
     expect(seen.mock.calls.map(([v]) => v)).toEqual(["s", "s3", "s3c"]);
-  });
-
-  it("one key authorises one change, not whatever comes after it", () => {
-    const { seen, field } = mount();
-    typeSecret(field, "a");
-    fireEvent.change(field, { target: { value: "a-fill-after-a-key" } });
-    expect(seen).not.toHaveBeenCalledWith("a-fill-after-a-key");
+    // A second change with no new mark is a fill, and empties the field.
+    change(field, "s3c-and-a-fill");
+    expect(seen).not.toHaveBeenCalledWith("s3c-and-a-fill");
     expect(field.value).toBe("");
+    expect(seen).toHaveBeenLastCalledWith("");
   });
 
-  it("a key that types nothing authorises nothing", () => {
+  it("⛔ a key that changes nothing authorises nothing later", () => {
+    // Backspace in an empty field: the browser sends beforeinput, and no input follows.
     const { seen, field } = mount();
     fireEvent.focus(field);
-    for (const key of ["Tab", "Shift", "ArrowLeft", "Enter", "Escape"]) {
-      fireEvent.keyDown(field, { key });
-      fireEvent.change(field, { target: { value: `after-${key}` } });
-      expect(seen).not.toHaveBeenCalledWith(`after-${key}`);
-    }
-    expect(field.value).toBe("");
-  });
-
-  it("a key pressed long before the change authorises nothing", () => {
-    const { seen, field } = mount();
+    asThePerson(() => beforeInput(field, "deleteContentBackward"));
+    fireEvent.keyUp(field, { key: "Backspace" });
+    change(field, "fill-after-backspace");
+    expect(seen).not.toHaveBeenCalledWith("fill-after-backspace");
+    // And with no keyup at all (focus moved away mid-key), the mark does not last.
     const now = vi.spyOn(Date, "now");
     try {
       now.mockReturnValue(1_000_000);
-      fireEvent.focus(field);
-      fireEvent.keyDown(field, { key: "a" });
-      now.mockReturnValue(1_005_000);
-      fireEvent.change(field, { target: { value: "much-later" } });
+      asThePerson(() => beforeInput(field, "insertText"));
+      now.mockReturnValue(1_002_000);
+      change(field, "much-later");
     } finally {
       now.mockRestore();
     }
     expect(seen).not.toHaveBeenCalledWith("much-later");
+    expect(field.value).toBe("");
   });
 
-  it("pasting and dropping are accepted", () => {
+  it("pasting and dropping are accepted when the browser says the person did it", () => {
     const { seen, field } = mount();
     fireEvent.focus(field);
-    fireEvent.paste(field);
-    fireEvent.change(field, { target: { value: "pasted-secret" } });
+    asThePerson(() => fireEvent.paste(field));
+    change(field, "pasted-secret");
     expect(field.value).toBe("pasted-secret");
     typeSecret(field, "");
-    fireEvent.drop(field);
-    fireEvent.change(field, { target: { value: "dropped-secret" } });
+    asThePerson(() => fireEvent.drop(field));
+    change(field, "dropped-secret");
     expect(field.value).toBe("dropped-secret");
+    typeSecret(field, "");
+    asThePerson(() => beforeInput(field, "insertFromPaste"));
+    change(field, "pasted-again");
+    expect(field.value).toBe("pasted-again");
     expect(seen).toHaveBeenCalledWith("pasted-secret");
     expect(seen).toHaveBeenCalledWith("dropped-secret");
   });
 
-  it("composition input is accepted while it lasts and when it ends", () => {
+  it("composition input is accepted while it lasts and when it ends, and not after", () => {
     const { field } = mount();
     fireEvent.focus(field);
-    fireEvent.compositionStart(field);
-    fireEvent.change(field, { target: { value: "k" } });
-    fireEvent.change(field, { target: { value: "ka" } });
-    fireEvent.compositionEnd(field);
-    fireEvent.change(field, { target: { value: "か" } });
+    asThePerson(() => fireEvent.compositionStart(field));
+    change(field, "k");
+    change(field, "ka");
+    asThePerson(() => fireEvent.compositionEnd(field));
+    change(field, "か");
     expect(field.value).toBe("か");
-    // And the composition does not leave the field open to a later fill.
-    fireEvent.change(field, { target: { value: "か-and-a-fill" } });
+    change(field, "か-and-a-fill");
     expect(field.value).toBe("");
   });
 
-  it("an untrusted beforeinput event is not the person", () => {
-    // A script can dispatch one; only the browser's own, trusted event counts.
+  it("⛔ an untrusted composition never switches the checking off", () => {
     const { seen, field } = mount();
     fireEvent.focus(field);
-    field.dispatchEvent(new Event("beforeinput", { bubbles: true }));
-    fireEvent.change(field, { target: { value: "scripted" } });
-    expect(seen).not.toHaveBeenCalledWith("scripted");
+    fireEvent.compositionStart(field);
+    change(field, "fill-inside-a-fake-composition");
+    expect(seen).not.toHaveBeenCalledWith("fill-inside-a-fake-composition");
+    // Nor does an untrusted end close a real one early in a way that opens a window.
+    asThePerson(() => fireEvent.compositionStart(field));
+    fireEvent.compositionEnd(field);
+    asThePerson(() => fireEvent.compositionEnd(field));
+    change(field, "x");
+    change(field, "x-fill");
+    expect(seen).not.toHaveBeenCalledWith("x-fill");
   });
 
   it("deleting and clearing are always allowed", () => {
     const { field } = mount();
     typeSecret(field, "abcd");
-    fireEvent.change(field, { target: { value: "abd" } });
+    change(field, "abd");
     expect(field.value).toBe("abd");
-    fireEvent.change(field, { target: { value: "" } });
+    change(field, "");
     expect(field.value).toBe("");
   });
 
@@ -222,16 +274,24 @@ describe("D3: a secret field accepts only what the person put there", () => {
     expect(field.value).toBe("again");
   });
 
-  it("starts read-only, becomes editable on focus and stays so", () => {
-    const { field } = mount();
-    expect(field.readOnly).toBe(true);
-    // Reachable with the keyboard, and not announced as a read-only field.
-    expect(field.tabIndex).toBe(0);
-    expect(field.getAttribute("aria-readonly")).toBe("false");
+  it("⛔ a value set with no event at all does not stay in the field", () => {
+    // A fill that writes the value and dispatches nothing: the field would go on showing dots while
+    // the form holds nothing. It is reconciled when the field is focused and when it is left.
+    const { seen, field } = mount();
+    field.value = "set-without-an-event";
     fireEvent.focus(field);
-    expect(field.readOnly).toBe(false);
+    expect(field.value).toBe("");
+    field.value = "set-again";
     fireEvent.blur(field);
-    expect(field.readOnly).toBe(false);
+    expect(field.value).toBe("");
+    expect(seen).not.toHaveBeenCalledWith("set-without-an-event");
+    expect(seen).not.toHaveBeenCalledWith("set-again");
+    // Over something the person typed, the form is told the field is now empty.
+    typeSecret(field, "typed");
+    field.value = "typed-and-overwritten";
+    fireEvent.blur(field);
+    expect(field.value).toBe("");
+    expect(seen).toHaveBeenLastCalledWith("");
   });
 
   it("has a name form history cannot key on: different for every mounted field", () => {
@@ -1264,6 +1324,21 @@ describe("D9: a directory credential is checked when it is saved", () => {
     );
   });
 
+  it("a credential without its secret is refused in the dialog, before any request", async () => {
+    // `required` is the browser's check and a form can be submitted round it; the console says it.
+    const { client } = checkingClient();
+    mountDirectory(client, "microsoft");
+    fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Configure" }));
+    fireEvent.change(dialog.getByLabelText("Microsoft Entra directory client ID"), {
+      target: { value: "dir-app-2222" },
+    });
+    fireEvent.submit(dialog.getByRole("button", { name: "Save credential" }).closest("form")!);
+    expect((await dialog.findByRole("alert")).textContent).toBe("Enter the client secret.");
+    expect(client.PUT).not.toHaveBeenCalled();
+  });
+
   it("the Entra credential form starts with the stored client ID, and never a secret", async () => {
     mountDirectory(directoryClient(synced), "microsoft");
     fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
@@ -1283,7 +1358,20 @@ describe("D4: the connection wizard uses the server's public address before the 
   it("shows the callback built from public_base_url", async () => {
     const transport: SsoConnectionTransport = {
       list: vi.fn().mockResolvedValue([]),
-      save: vi.fn(),
+      save: vi.fn().mockResolvedValue({
+        id: "c-1",
+        org_id: "org-1",
+        name: "Workforce",
+        provider: "okta",
+        issuer_url: "https://company.okta.com",
+        client_id: "client",
+        enabled: false,
+        revision: 1,
+        verified: false,
+        updated_at: "2026-12-12T00:00:00Z",
+        callback_url: "https://vpn.example.com/api/v1/auth/sso-connections/callback",
+        login_url: "https://vpn.example.com/login?connection=c-1",
+      }),
       test: vi.fn(),
       activate: vi.fn(),
       usage: vi.fn(),
@@ -1308,6 +1396,20 @@ describe("D4: the connection wizard uses the server's public address before the 
     const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
     expect(secret.type).toBe("password");
     expect(secret.hasAttribute("data-secret-input")).toBe(true);
+
+    // A first save needs the secret, and the wizard says so itself.
+    fireEvent.change(screen.getByLabelText("Connection name"), { target: { value: "Workforce" } });
+    fireEvent.change(screen.getByLabelText(/Issuer URL/), {
+      target: { value: "https://company.okta.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "client" } });
+    fireEvent.submit(secret.closest("form")!);
+    expect((await screen.findByRole("alert")).textContent).toContain("Enter the client secret.");
+    expect(transport.save).not.toHaveBeenCalled();
+    typeSecret(secret, "s3cr3t");
+    fireEvent.submit(secret.closest("form")!);
+    await waitFor(() => expect(transport.save).toHaveBeenCalledOnce());
+    expect((transport.save as ReturnType<typeof vi.fn>).mock.calls[0][2].client_secret).toBe("s3cr3t");
   });
 });
 

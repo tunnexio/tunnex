@@ -609,6 +609,7 @@ describe("D16: removing directory sync", () => {
     const confirm = within(dialog.getByTestId("idp-remove-microsoft"));
     expect(confirm.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "The stored credential and the configuration are deleted.",
+      "People already added keep their membership. Someone who is later removed or disabled in the directory is no longer removed here.",
       "Groups that were un-mapped stay as ordinary groups.",
     ]);
     const go = confirm.getByRole("button", {
@@ -645,8 +646,8 @@ describe("D16: removing directory sync", () => {
     const items = within(dialog.getByTestId("idp-remove-okta"))
       .getAllByRole("listitem")
       .map((li) => li.textContent);
-    expect(items).toHaveLength(3);
-    expect(items[2]).toBe(
+    expect(items).toHaveLength(4);
+    expect(items[3]).toBe(
       "The Okta connection stops being managed by directory sync: if it is enabled, a person with a verified email who is not yet a member can then sign in and become a member.",
     );
     expect(

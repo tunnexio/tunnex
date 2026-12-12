@@ -205,3 +205,25 @@ export function isProviderTestResult(
 ): returned is SsoTestResult & { provider: "google" | "microsoft" } {
   return Boolean(returned) && returned!.flow === "test" && returned!.provider !== null;
 }
+
+/**
+ * SSO-UX-1 D19: the recorded outcome of a test (`sso.config_tested`), as the audit log shows it. Short
+ * phrases, because they sit in a list of facts; the sentences above are for the administrator who
+ * ran the test.
+ */
+const SSO_TEST_OUTCOMES: Record<string, string> = {
+  verified: "Worked",
+  sso_consent_denied: "Cancelled or refused at the provider",
+  sso_provider_refused: "Refused by the provider",
+  sso_verification_failed: "Answer could not be verified",
+  idp_email_unverified: "Email not verified at the provider",
+  sso_domain_not_allowed: "Domain not allowed",
+  sso_test_stale: "Started in another session",
+  sso_not_configured: "Removed during the test",
+  sso_discovery_failed: "Provider could not be reached",
+  forbidden: "Permission was lost",
+};
+
+export function ssoTestOutcomeText(outcome: string): string {
+  return SSO_TEST_OUTCOMES[outcome] ?? "Failed";
+}

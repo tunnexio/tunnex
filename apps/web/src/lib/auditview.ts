@@ -19,6 +19,7 @@
 import type { Member } from "./api";
 import { beamActionLabel } from "./beam";
 import { k8sApiLabel, ruleCountPhrase } from "./k8sapiaccess";
+import { ssoTestOutcomeText } from "./ssoerrors";
 
 export type AuditRow = {
   actor_id?: string | null;
@@ -250,8 +251,11 @@ export function auditDetailLabel(key: string): string {
  * A recorded value in words, for the few details where the raw value is not what a person reads.
  * null means "show the value as recorded".
  */
-export function auditDetailText(key: string, value: unknown): string | null {
+export function auditDetailText(key: string, value: unknown, action?: string): string | null {
   if (key === "secret_replaced" && typeof value === "boolean") return value ? "Yes" : "No";
+  // The outcome of a test of Google or Microsoft sign-in is recorded as a code.
+  if (action === "sso.config_tested" && key === "outcome" && typeof value === "string")
+    return ssoTestOutcomeText(value);
   return null;
 }
 

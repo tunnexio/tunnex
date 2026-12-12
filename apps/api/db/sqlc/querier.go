@@ -817,6 +817,11 @@ type Querier interface {
 	// these to converge group_members(origin='idp_sync') — NEVER touching manual rows (disjoint by D1).
 	// ── sync configs (per org, per provider) ─────────────────────────────────────────
 	GetIdpSyncConfig(ctx context.Context, arg GetIdpSyncConfigParams) (IdpSyncConfig, error)
+	// Read the configuration inside a transaction that is about to depend on it (mapping a group, importing
+	// a directory member) and hold it against removal until that transaction ends. FOR KEY SHARE conflicts
+	// with the row lock a DELETE takes (and with LockIdpSyncConfigForRemoval) and with nothing else: a sync
+	// recording its result or a credential being replaced is not held up.
+	GetIdpSyncConfigForMapping(ctx context.Context, arg GetIdpSyncConfigForMappingParams) (IdpSyncConfig, error)
 	// lint:cross-org — the token hash IS the authorization key; lookup is by token,
 	// not org. Callers must still check expires_at/accepted_at/revoked_at (single-use).
 	GetInvitationByTokenHash(ctx context.Context, tokenHash []byte) (Invitation, error)
@@ -1864,6 +1869,10 @@ type Querier interface {
 	// resize never waits on the owner key, so no inversion/deadlock.
 	LockDeviceKey(ctx context.Context, dollar_1 string) error
 	LockDirectoryMappedGroup(ctx context.Context, arg LockDirectoryMappedGroupParams) (UserGroup, error)
+	// The first statement of a removal. It waits for every transaction that holds the row for mapping, so
+	// the statement that follows sees the groups they mapped; and it makes every later mapping wait for the
+	// removal and then find no configuration.
+	LockIdpSyncConfigForRemoval(ctx context.Context, arg LockIdpSyncConfigForRemovalParams) (IdpSyncConfig, error)
 	LockLatestLifecycleInstallOperationForOrg(ctx context.Context, arg LockLatestLifecycleInstallOperationForOrgParams) (NodeLifecycleInstallOperation, error)
 	LockLifecycleJoinTokenForOrg(ctx context.Context, arg LockLifecycleJoinTokenForOrgParams) (NodeJoinToken, error)
 	// Settings are user-facing configuration and may only change for a live tenant.

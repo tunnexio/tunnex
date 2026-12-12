@@ -1369,6 +1369,9 @@ export function IdpSyncSection({
 
   async function saveConfig(e: FormEvent) {
     e.preventDefault();
+    // `required` on the field is the browser's check, and a form can be submitted round it. The
+    // console says it itself, in the dialog, before any request.
+    if (provider === "microsoft" && !clientSecret) return setErr(SSO_SECRET_REQUIRED);
     return mutate("config", async () => {
     const { error } = await directoryAPI.PUT(
       "/api/v1/organizations/{orgId}/idp-sync/{provider}",

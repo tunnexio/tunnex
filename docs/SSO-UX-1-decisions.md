@@ -85,17 +85,30 @@ protects is given up: the value cannot be copied, cut or dragged out, a screen
 reader does not read it, the operating system's secure input and the keyboard's
 no-learning rule apply, and the masking does not depend on a stylesheet.
 
-What it refuses is a value nobody typed:
+What it refuses is a value nobody typed. A change is accepted only when the
+browser itself has just announced, on that field, that the person is putting
+something in: its `beforeinput` event for typing, composition, paste, drop, undo
+or deletion, a paste, a drop, or a composition from start to end. Each counts
+only when the event is the browser's own (`isTrusted`), not one a script or an
+extension dispatched; key events do not count at all, because Chrome's autofill
+and extensions send them before they fill.
 
-- A change is accepted only directly after the person acted on the field: a key
-  that types, a paste, a drop, composition input, or the browser's own trusted
-  `beforeinput` event. One action allows one change, within a second.
+- One such event allows exactly the next change. It is dropped when the key
+  comes up and expires within a moment, so a key that changes nothing allows
+  nothing later.
+- A `beforeinput` that announces a replacement (`insertReplacementText`, which
+  is how Firefox fills) or names no kind of input allows nothing.
 - A change that arrives without one was made by a browser or an extension. The
   field is cleared, also of anything typed before, and the form is never given
   the filled value. Removing characters is always accepted.
-- The field is read-only until it is first focused, which stops a fill when the
-  page loads. It is reachable with the keyboard and is not announced as
-  read-only.
+- A value written into the field with no event at all is removed when the field
+  is focused and when it is left, so the field never shows dots over a value
+  the form does not hold.
+- The field is an ordinary editable password field to a screen reader. It is
+  not made read-only until focus: a fill before focus is refused by the rule
+  above.
+- Where the secret is required the console checks it itself before the request
+  ("Enter the client secret."), and does not rely on the browser's own check.
 - Its name ends in a value made when the field is mounted, so the browser's form
   history has no name to remember it by.
 - `autocomplete="new-password"`, no spell check, no capitalisation or
@@ -335,8 +348,10 @@ that is not enabled.
   need an invitation or a password reset afterwards. The connection and its
   links are deleted.
 - Directory sync: "Remove directory sync" when no group is mapped. The stored
-  credential and the configuration are deleted. Groups that were un-mapped stay
-  as ordinary groups. For Okta the confirmation adds: "The Okta connection stops
+  credential and the configuration are deleted. The confirmation says what
+  stops: "People already added keep their membership. Someone who is later
+  removed or disabled in the directory is no longer removed here." Groups that
+  were un-mapped stay as ordinary groups. For Okta the confirmation adds: "The Okta connection stops
   being managed by directory sync: if it is enabled, a person with a verified
   email who is not yet a member can then sign in and become a member."
 
@@ -369,7 +384,8 @@ with "Company sign-in is not available right now. Ask an administrator."
 `sso.connection_removed` ("Sign-in connection removed") and
 `idp_sync.config_removed` ("Directory sync removed") have titles. "Tenant ID",
 "Secret replaced" (Yes or No), "Outcome", "People linked" and "Issuer" are
-labelled.
+labelled. The outcome of a test reads as a short phrase ("Worked", "Refused by
+the provider", "Answer could not be verified"), not as its code.
 
 ## Not weakened
 
@@ -404,6 +420,19 @@ labelled.
 - The Google group search matches the start of the name only, sends only the
   leading letters and digits to Google, and lists at most 100. In a large
   directory a group can be missed; "Enter an ID instead" maps it.
+- Un-mapping a group removes its members from the group and nothing else. The
+  record that a person's access came from that group stays, and nobody's
+  membership of the organization is ended. For Entra and Google this changes
+  nothing, because they only add people who are members already. For people
+  Okta imported it means: un-map their only group and they stay members; and if
+  they were in two mapped groups, leaving the second no longer ends their
+  membership. Whether un-mapping should end the membership of someone whose
+  last source it was is a decision about who loses access, not a repair.
+- A test sign-in whose state has expired at the provider returns to the sign-in
+  page, and a signed-in administrator is sent on to the dashboard without a
+  message.
+- With a lapsed licence, sign-in settings and connections cannot be removed or
+  disabled (they are behind the gate of saving); directory sync can be removed.
 
 ## Verification
 
@@ -413,7 +442,7 @@ Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx`, `ssoux1d15.test.ts`,
 
 Local results on 2026-12-12:
 
-- Web: type check, production build, full suite (294 files, 4096 tests) with
+- Web: type check, production build, full suite (294 files, 4100 tests) with
   Node 24 in an `en_US` locale. Three tests of the data-retention settings,
   which this change does not touch, fail in an `en_IN` locale ("500,000" is
   written "5,00,000").
@@ -453,3 +482,8 @@ disabled sign-in configuration and configure the same tenant again; remove a
 disabled connection that people have signed in through, and read the count
 first; un-map every group and remove directory sync; read the five new titles
 and the "Secret replaced" line in the audit log.
+
+For D3, in real browsers, since the tests can only simulate the browser's
+events: let Chrome autofill the secret field; let a password manager extension
+fill it; type a secret on Android; type one with an IME; tap the field once on
+iOS and type.

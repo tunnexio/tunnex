@@ -85,13 +85,14 @@ describe("every password input declares what it is to the browser", () => {
   //
   // The field stays a password field, because nothing a password field protects may be given up (no
   // copy or drag of the value, nothing read out, secure input, masking that needs no stylesheet). What
-  // changed is that it REFUSES A FILL WHERE IT ARRIVES: a change is accepted only after a key that
-  // types, a paste, a drop, a composition or the browser's own trusted `beforeinput` on the field. A
-  // value that changes with none of those was put there by a browser or an extension; the field is
-  // cleared and the caller is never handed that value. It is also read-only until first focused, and
-  // its name is different on every mount. The behaviour is tested in test/ssoux1.test.tsx; this census
-  // makes sure no secret in these two files is anything else, and that the component keeps its
-  // attributes.
+  // changed is that it REFUSES A FILL WHERE IT ARRIVES: a change is accepted only directly after the
+  // browser's own, TRUSTED event that says the person is putting something in (a `beforeinput` of a
+  // typing, composition, paste, drop, undo or deletion kind; a paste; a drop; a composition). Key
+  // events do not count, and neither does anything a script dispatched. A value that changes without
+  // such an event was put there by a browser or an extension; the field is cleared and the caller is
+  // never handed that value. Its name is different on every mount. The behaviour is tested in
+  // test/ssoux1.test.tsx; this census makes sure no secret in these two files is anything else, and
+  // that the component keeps its attributes and its rule.
   const SSO_FILES = [
     join(SRC, "pages", "Settings.tsx"),
     join(SRC, "components", "SsoConnections.tsx"),
@@ -148,9 +149,15 @@ describe("every password input declares what it is to the browser", () => {
     expect(body.indexOf("{...props}")).toBeGreaterThan(-1);
     expect(body.indexOf("{...props}")).toBeLessThan(body.indexOf('type="password"'));
     // The caller's onChange is reached only through the component's own handler, which is where a
-    // fill is refused; and the field starts read-only.
+    // fill is refused. Intent comes from native listeners that check trust, never from a React key
+    // handler: Chrome's autofill and extensions dispatch key events before they fill.
     expect(body).toMatch(/onChange=\{change\}/);
-    expect(body).toMatch(/readOnly=\{readOnly \?\? !focused\}/);
+    expect(body).not.toMatch(/onKeyDown|onKeyPress|onPaste=|onDrop=|onCompositionStart=/);
+    expect(body).toMatch(/addEventListener\("beforeinput"/);
+    expect(body).toMatch(/secretInputTrust\.isTrusted\(event\)/);
+    // The seam that lets a test stand in for the browser is assigned nowhere in the product.
+    for (const f of files)
+      expect(read(f), f.replace(SRC, "src")).not.toMatch(/secretInputTrust\.isTrusted\s*=[^=]/);
     // Masking is the browser's, not a stylesheet's: the CSS that hid a text field's characters is gone.
     const css = readFileSync(join(SRC, "index.css"), "utf8");
     expect(css).not.toMatch(/text-security/);

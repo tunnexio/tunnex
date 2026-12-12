@@ -222,14 +222,18 @@ func (s *Service) RemoveConfig(ctx context.Context, orgID uuid.UUID, provider st
 		return err
 	}
 	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		// Lock the row first, in a statement of its own. It waits for any mapping in flight (MapGroup
+		// holds the row until it commits), and the delete below is then a NEW statement that sees the
+		// group that mapping created. A single DELETE with the check inside it is not enough: it would
+		// wait for the mapping too, and then delete on the strength of a check it made before waiting.
+		if _, err := q.LockIdpSyncConfigForRemoval(ctx, sqlc.LockIdpSyncConfigForRemovalParams{OrgID: orgID, Provider: provider}); errors.Is(err, pgx.ErrNoRows) {
+			return apierr.NotFound("idp_sync_not_configured", "directory sync is not configured for this provider")
+		} else if err != nil {
+			return err
+		}
 		row, err := q.DeleteIdpSyncConfigWithoutGroups(ctx, sqlc.DeleteIdpSyncConfigWithoutGroupsParams{OrgID: orgID, Provider: provider})
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Nothing was deleted: there is no configuration, or a group is still mapped.
-			if _, e := q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: orgID, Provider: provider}); errors.Is(e, pgx.ErrNoRows) {
-				return apierr.NotFound("idp_sync_not_configured", "directory sync is not configured for this provider")
-			} else if e != nil {
-				return e
-			}
+			// The row is locked and was not deleted: a group is still mapped.
 			return apierr.New(http.StatusConflict, "groups_mapped", "Un-map every group before removing directory sync.")
 		}
 		if err != nil {
@@ -460,16 +464,20 @@ func (s *Service) MapGroup(ctx context.Context, orgID uuid.UUID, provider string
 	if in.GroupID != nil && strings.TrimSpace(in.Name) != "" {
 		return sqlc.UserGroup{}, apierr.BadRequest("invalid_request", "provide either name (create) or group_id (bind), not both")
 	}
-	// A config must exist first (the mapping references a configured provider).
-	if _, err := s.q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: orgID, Provider: provider}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return sqlc.UserGroup{}, apierr.BadRequest("idp_sync_not_configured", "configure the provider credential before mapping groups")
-		}
-		return sqlc.UserGroup{}, err
-	}
-
 	var out sqlc.UserGroup
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		// A config must exist first (the mapping references a configured provider), and it must still
+		// exist when this transaction commits. The row is read here, inside the transaction, with a
+		// lock that a removal cannot pass (SSO-UX-1 D16): a removal that got there first has finished
+		// and the row is gone; one that comes later waits for this mapping and is then refused because
+		// a group is mapped. Checked outside the transaction, the two could interleave and leave a
+		// directory-managed group with no configuration. Both paths below, create and bind, are covered.
+		if _, e := q.GetIdpSyncConfigForMapping(ctx, sqlc.GetIdpSyncConfigForMappingParams{OrgID: orgID, Provider: provider}); e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				return apierr.BadRequest("idp_sync_not_configured", "configure the provider credential before mapping groups")
+			}
+			return e
+		}
 		var e error
 		if in.GroupID != nil {
 			// BIND an existing group. Refuse-unless-empty (D1): a populated manual group cannot flip.

@@ -395,6 +395,8 @@ export const UNMAP_BEFORE_REMOVING =
 export function directoryRemoveConsequences(provider: string): string[] {
   const consequences = [
     "The stored credential and the configuration are deleted.",
+    // What STOPS, which a list of what is deleted does not say.
+    "People already added keep their membership. Someone who is later removed or disabled in the directory is no longer removed here.",
     "Groups that were un-mapped stay as ordinary groups.",
   ];
   // An Okta connection that directory sync is bound to admits only people of the mapped groups.
