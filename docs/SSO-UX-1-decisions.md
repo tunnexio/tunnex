@@ -465,7 +465,12 @@ Not run:
 - A real directory. The requests to Entra, Google and Okta for the check and
   for the group list are tested against local servers that answer as the
   directories do.
-- A browser with a password manager. D3 is tested with simulated events.
+- A password manager, a phone and an IME. D3 was tried in Chrome on the
+  connection wizard of the local preview page on 2026-12-13: typing is accepted;
+  a value set by script after a made-up key event, as an extension fills, is
+  refused and the field is emptied; a value set with no event is emptied when
+  the field loses focus. Pasting, a real password manager, Android, iOS and an
+  IME are on the walk list.
 
 ### Walk before the tag
 
