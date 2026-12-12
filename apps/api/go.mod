@@ -3,7 +3,7 @@ module github.com/tunnexio/tunnex/apps/api
 // GUARD: builds/tests use GOFLAGS=-mod=readonly so dependency resolution cannot
 // silently rewrite go.mod/go.sum. The module path matches the canonical repository.
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/alicebob/miniredis/v2 v2.38.0
@@ -22,10 +22,10 @@ require (
 	github.com/redis/go-redis/v9 v9.21.0
 	github.com/tunnexio/tunnex/packages/apptransport v0.0.0
 	github.com/wneessen/go-mail v0.8.1
-	golang.org/x/crypto v0.57.0
-	golang.org/x/net v0.60.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.36.0
-	golang.org/x/sys v0.48.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
@@ -49,8 +49,8 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.uber.org/atomic v1.11.0 // indirect
-	golang.org/x/sync v0.23.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 

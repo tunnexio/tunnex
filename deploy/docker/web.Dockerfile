@@ -5,7 +5,7 @@
 # package-manager release lag. Downloads remain behind the CP HTTPS authority.
 # Cross-compile this same client set once on the build host, rather than
 # repeating it under QEMU for each nginx runtime architecture.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS editor-client
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS editor-client
 WORKDIR /src/apps/cli
 COPY apps/cli/ ./
 COPY packages/apptransport/ /src/packages/apptransport/

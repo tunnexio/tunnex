@@ -3,7 +3,7 @@
 # Tunnex DB package, so it needs nothing from apps/api). VERSION is the git sha, stamped into main.version and
 # logged at startup for the walk's build-provenance census.
 # Compile on the native builder; Go targets each image architecture without QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
