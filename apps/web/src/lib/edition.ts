@@ -44,6 +44,8 @@ export const ENTERPRISE_PATHS: readonly string[] = [
   "/api/v1/organizations/{orgId}/resources/{resourceId}",
   "/api/v1/organizations/{orgId}/sso/{provider}",
   "/api/v1/organizations/{orgId}/sso/{provider}/test",
+  // SSO-UX-1 D21: enabling is licence-gated; disabling through the same call is not.
+  "/api/v1/organizations/{orgId}/sso-connections/{connectionId}/activation",
   "/api/v1/organizations/{orgId}/zero-trust-mode",
   "/api/v1/auth/sso/{provider}/start",
   "/api/v1/auth/sso/{provider}/callback",

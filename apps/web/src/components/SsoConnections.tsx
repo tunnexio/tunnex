@@ -2,6 +2,7 @@ import { RefreshButton, SecretInput } from "./ui";
 import { CopyableValue } from "./CopyableValue";
 import {
   CONNECTION_DISABLE_BEFORE_REMOVING,
+  CONNECTION_DISABLE_CONSEQUENCES,
   CONNECTION_REMOVE_CONSEQUENCE,
   CONNECTION_USAGE_UNKNOWN,
   CONNECTION_USED_BY_DIRECTORY,
@@ -17,7 +18,7 @@ import {
 } from "../lib/ssoerrors";
 import { ConfirmRemoval } from "./ConfirmRemoval";
 import { SiOkta, SiOpenid } from "react-icons/si";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../lib/api";
 import type { components } from "@tunnex/shared";
 import "./sso-connections.css";
@@ -126,6 +127,8 @@ export function SsoConnections({
   transport = liveTransport,
   preview = false,
   publicBaseUrl,
+  licensed = true,
+  onCount,
 }: {
   orgId: string;
   canEdit: boolean;
@@ -133,6 +136,14 @@ export function SsoConnections({
   preview?: boolean;
   /** `public_base_url` of `GET /api/v1/meta`, for the redirect URI shown before the first save. */
   publicBaseUrl?: string;
+  /**
+   * False on a deployment whose licence does not cover company sign-in (SSO-UX-1 D21). The
+   * connections that exist are then listed and can be disabled and removed; adding, editing, testing
+   * and enabling are not offered, and with no connection the panel is not shown at all.
+   */
+  licensed?: boolean;
+  /** Told how many connections exist, once they have been read. */
+  onCount?: (count: number) => void;
 }) {
   const [items, setItems] = useState<Connection[]>([]);
   const [loading, setLoading] = useState(true);
@@ -149,6 +160,12 @@ export function SsoConnections({
   const [removing, setRemoving] = useState(false);
   const [usage, setUsage] = useState<Usage | "failed" | null>(null);
   const [removeError, setRemoveError] = useState("");
+  // SSO-UX-1 D21: turning a connection off without a licence is confirmed first, because without
+  // one it cannot be turned back on.
+  const [disabling, setDisabling] = useState(false);
+  const [disableError, setDisableError] = useState("");
+  const count = useRef(onCount);
+  count.current = onCount;
   const [directoryBound, setDirectoryBound] = useState<string | null>(null);
   const removeReasonId = useId();
   // The result of a connection flow for this organization (`ssoResultOwner`). Read once, when the
@@ -263,6 +280,7 @@ export function SsoConnections({
     setError("");
     setNotice("");
     setRemoving(false);
+    setDisabling(false);
   }
   // SSO-UX-1 D4: a saved connection carries the server's own callback address. Before the first save
   // it is built from the server's public address, not from the address the console was opened with.
@@ -270,6 +288,11 @@ export function SsoConnections({
     current?.callback_url ??
     connectionCallbackUrl(publicBaseUrl, window.location.origin);
   const usedByDirectory = Boolean(current && directoryBound === current.id);
+  useEffect(() => {
+    if (!loading && !error) count.current?.(items.length);
+  }, [items.length, loading, error]);
+  // Without a licence nothing can be added, so a panel with no connection has nothing to offer.
+  if (!licensed && (loading || (items.length === 0 && !error))) return null;
   return (
     <section className="sso-workspace" aria-label="Company single sign-on">
       <fieldset disabled={busy} className="sso-request-boundary">
@@ -279,12 +302,14 @@ export function SsoConnections({
             <h3>Your identity. One secure sign-in.</h3>
             <p>Connect your company’s Okta or OpenID Connect provider.</p>
           </div>
-          <button
-            disabled={!canEdit || loading || (!!error && !editing)}
-            onClick={() => open()}
-          >
-            ＋ Add connection
-          </button>
+          {licensed && (
+            <button
+              disabled={!canEdit || loading || (!!error && !editing)}
+              onClick={() => open()}
+            >
+              ＋ Add connection
+            </button>
+          )}
         </header>
         {preview && (
           <div className="sso-preview-label">
@@ -361,7 +386,7 @@ export function SsoConnections({
           <div className="sso-setup" aria-label="SSO connection setup">
             <header>
               <div>
-                <span className="sso-eyebrow">GUIDED SETUP</span>
+                <span className="sso-eyebrow">{licensed ? "GUIDED SETUP" : "CONNECTION"}</span>
                 <h3>{current?.name ?? "Connect your identity provider"}</h3>
               </div>
               <button
@@ -375,7 +400,65 @@ export function SsoConnections({
                 ×
               </button>
             </header>
-            <ol className="sso-steps">
+            {/* SSO-UX-1 D21: without a licence the connection is shown as it is, with what reduces:
+                Disable (confirmed, because it cannot be undone without a licence) and Remove. */}
+            {!licensed && current && !removing && !disabling && (
+              <>
+                <p>
+                  {current.provider === "okta" ? "Okta" : "OpenID Connect"} · {current.issuer_url}
+                  <br />
+                  {current.enabled
+                    ? "Company sign-in through this connection is on."
+                    : "Company sign-in through this connection is off."}
+                </p>
+                {current.enabled && (
+                  <footer>
+                    <span />
+                    <button
+                      type="button"
+                      disabled={!canEdit || busy}
+                      onClick={() => {
+                        setDisableError("");
+                        setDisabling(true);
+                      }}
+                    >
+                      Disable connection
+                    </button>
+                  </footer>
+                )}
+              </>
+            )}
+            {!licensed && current && disabling && (
+              <ConfirmRemoval
+                data-testid="sso-connection-disable"
+                question={`Disable ${current.name}?`}
+                consequences={CONNECTION_DISABLE_CONSEQUENCES}
+                actionLabel="Disable connection"
+                busyLabel="Disabling…"
+                busy={busy}
+                onConfirm={async () => {
+                  // A refusal is shown here, where it was asked for; there is nothing to retry.
+                  setBusy(true);
+                  setDisableError("");
+                  try {
+                    retain(await transport.activate(orgId, current, false));
+                    setDisabling(false);
+                  } catch (e) {
+                    setDisableError(
+                      e instanceof Error && e.message
+                        ? e.message
+                        : "Could not disable the connection.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onCancel={() => setDisabling(false)}
+              >
+                {disableError && <p role="alert">{disableError}</p>}
+              </ConfirmRemoval>
+            )}
+            {licensed && <ol className="sso-steps">
               {["Provider", "Configure", "Test sign-in", "Enable"].map(
                 (s, i) => (
                   <li
@@ -389,8 +472,8 @@ export function SsoConnections({
                   </li>
                 ),
               )}
-            </ol>
-            {!removing && step === 0 && (
+            </ol>}
+            {licensed && !removing && step === 0 && (
               <>
                 <h4>Choose your provider</h4>
                 <p>
@@ -424,7 +507,7 @@ export function SsoConnections({
                 </footer>
               </>
             )}
-            {!removing && step === 1 && (
+            {licensed && !removing && step === 1 && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -543,7 +626,7 @@ export function SsoConnections({
                 </footer>
               </form>
             )}
-            {!removing && step === 2 && current && (
+            {licensed && !removing && step === 2 && current && (
               <>
                 <div className="sso-test-symbol">↗</div>
                 <h4>Make sure sign-in works.</h4>
@@ -597,7 +680,7 @@ export function SsoConnections({
                 </footer>
               </>
             )}
-            {!removing && step === 3 && current && (
+            {licensed && !removing && step === 3 && current && (
               <>
                 <div className="sso-test-symbol success">✓</div>
                 <h4>
@@ -655,7 +738,7 @@ export function SsoConnections({
             {/* SSO-UX-1 D16: a connection that is disabled can be removed, from any step of managing
                 it. The confirmation says who signs in through it before anything is deleted, and
                 is shown instead of the step, as its own step with "Back". */}
-            {current && !removing && (
+            {current && !removing && !disabling && (
               <div className="sso-remove">
                 <button
                   type="button"

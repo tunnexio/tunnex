@@ -7,7 +7,7 @@ import { ServerAccessInstallationSettings } from "../components/ServerAccessInst
 import { AppAccessFeatureSettings } from "../components/AppAccessFeatureSettings";
 import { EmailDeliverySettings } from "../components/EmailDeliverySettings";
 import { SsoSelfLink } from "../components/SsoSelfLink";
-import { SsoConnections } from "../components/SsoConnections";
+import { SsoConnections, type SsoConnectionTransport } from "../components/SsoConnections";
 import { SsoAllowedDomains } from "../components/SsoAllowedDomains";
 import { RelayFallbackSettings } from "../components/RelayFallbackSettings";
 import { FeaturesWorkspace, type FeatureEntry } from "../components/FeaturesWorkspace";
@@ -65,6 +65,9 @@ import {
   type IdpHealth,
 } from "../lib/idpsyncview";
 import {
+  SSO_LICENCE_NEEDED,
+  SSO_LICENCE_NOTICE,
+  ssoDisableConsequences,
   SAVE_BEFORE_TESTING,
   SECRET_NOTE,
   SSO_DISABLE_BEFORE_REMOVING,
@@ -475,6 +478,16 @@ function SettingsWorkspace() {
             )}
             {org && !isAdmin && can(myRoles, "mfa:view") && meta?.edition === "enterprise" && (
               <SsoConnections key={`view-${org.id}`} orgId={org.id} canEdit={false} publicBaseUrl={meta?.public_base_url} />
+            )}
+            {/* SSO-UX-1 D21: without a licence, what was configured is still shown and can be turned
+                off or removed. It renders nothing where nothing was ever configured. */}
+            {org && isAdmin && meta && meta.edition !== "enterprise" && (
+              <UnlicensedSso
+                key={`unlicensed-${org.id}`}
+                orgId={org.id}
+                canEdit={emailVerified}
+                publicBaseUrl={meta.public_base_url}
+              />
             )}
             {org && isAdmin && meta?.edition !== "enterprise" && (
               <SettingRow
@@ -2313,16 +2326,89 @@ function SsoSettings({ orgId, canEdit, publicBaseUrl }: { orgId: string; canEdit
   );
 }
 
+/**
+ * SSO-UX-1 D21: company sign-in on a deployment whose licence does not cover it (`meta.edition` is not
+ * "enterprise", which the server derives from the licence).
+ *
+ * A licence may stop granting; it must never stop an administrator from reducing who can sign in. So
+ * what was configured is shown, with one notice, and can be turned off and removed. Nothing that adds
+ * or changes is offered. Where nothing was ever configured this renders nothing, and the page is the
+ * open edition's as before.
+ */
+export function UnlicensedSso({
+  orgId,
+  canEdit,
+  publicBaseUrl,
+  ssoAPI,
+  transport,
+}: {
+  orgId: string;
+  canEdit: boolean;
+  publicBaseUrl?: string;
+  ssoAPI?: typeof api;
+  transport?: SsoConnectionTransport;
+}) {
+  const [stored, setStored] = useState<Record<string, boolean>>({});
+  const [connections, setConnections] = useState(0);
+  const anything = Object.values(stored).some(Boolean) || connections > 0;
+  return (
+    <>
+      {anything && (
+        <div
+          role="note"
+          data-testid="sso-licence-notice"
+          className="py-3 text-cell text-ink-secondary"
+        >
+          {SSO_LICENCE_NOTICE}{" "}
+          <a href="/settings?section=licence" className="feature-control-link">
+            Install a licence key
+          </a>
+        </div>
+      )}
+      {PROVIDERS.map((p) => (
+        <SsoProvider
+          key={p}
+          orgId={orgId}
+          provider={p}
+          canEdit={canEdit}
+          licensed={false}
+          onStored={(is) => setStored((s) => (s[p] === is ? s : { ...s, [p]: is }))}
+          publicBaseUrl={publicBaseUrl}
+          {...(ssoAPI ? { ssoAPI } : {})}
+        />
+      ))}
+      <SsoConnections
+        orgId={orgId}
+        canEdit={canEdit}
+        licensed={false}
+        onCount={setConnections}
+        publicBaseUrl={publicBaseUrl}
+        {...(transport ? { transport } : {})}
+      />
+    </>
+  );
+}
+
 export function SsoProvider({
   orgId,
   provider,
   canEdit,
   publicBaseUrl,
   ssoAPI = api,
+  licensed = true,
+  onStored,
 }: {
   orgId: string;
   provider: Provider;
   canEdit: boolean;
+  /**
+   * False on a deployment whose licence does not cover company sign-in (SSO-UX-1 D21). What is stored
+   * is then shown as facts, with Disable and Remove; nothing that adds or changes is offered, and a
+   * provider with nothing stored is not shown at all.
+   */
+  licensed?: boolean;
+  /** Told, after each read, whether a configuration is stored. */
+  onStored?: (stored: boolean) => void;
   /** `public_base_url` of `GET /api/v1/meta`: the address the server builds its redirect URI from. */
   publicBaseUrl?: string;
   ssoAPI?: typeof api;
@@ -2342,6 +2428,7 @@ export function SsoProvider({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [disabling, setDisabling] = useState(false);
   const testReasonId = useId();
   const removeReasonId = useId();
   // SSO-UX-1 D15: the result a test of THIS provider returned to Settings with. It is shown on this
@@ -2397,6 +2484,7 @@ export function SsoProvider({
         setView(null);
         setLoadFailed(false);
         setGated(false);
+        onStored?.(false);
         return;
       }
       // ⛔ A REFUSAL THAT NAMES ITSELF IS NOT AN UNKNOWN, AND CALLING IT ONE MISINFORMS TWICE.
@@ -2413,6 +2501,7 @@ export function SsoProvider({
         setGated(true);
         setLoadFailed(false);
         setConfigured(false);
+        onStored?.(false);
         return;
       }
       // ⛔ WE DO NOT KNOW. Never offer Configure here — offering it invites the destructive path.
@@ -2427,6 +2516,7 @@ export function SsoProvider({
     setLoadFailed(false);
     setView(data);
     setConfigured(true);
+    onStored?.(true);
     setClientId(data.client_id);
     setEnabled(data.enabled);
     setTenantId(data.tenant_id ?? "");
@@ -2500,6 +2590,40 @@ export function SsoProvider({
     window.location.assign(data.redirect_url);
   }
 
+  /**
+   * SSO-UX-1 D21: turning sign-in off without a licence. The request carries exactly what is STORED
+   * (never anything typed) with the switch off and no secret; the server accepts nothing else
+   * without a licence, and writes only the switch.
+   */
+  async function disableStored() {
+    if (!view) return;
+    setErr(null);
+    setBusy(true);
+    const { error } = await ssoAPI.PUT(
+      "/api/v1/organizations/{orgId}/sso/{provider}",
+      {
+        params: { path: { orgId, provider } },
+        body: {
+          client_id: view.client_id,
+          ...(view.tenant_id ? { tenant_id: view.tenant_id } : {}),
+          ...(provider === "google" ? { allowed_domains: view.allowed_domains ?? [] } : {}),
+          enabled: false,
+        },
+      },
+    );
+    setBusy(false);
+    if (error) {
+      const code = apiErrorCode(error);
+      return setErr(
+        code === "edition_required"
+          ? SSO_LICENCE_NEEDED
+          : ssoSaveErrorCopy(code, apiErrorMessage(error, "")),
+      );
+    }
+    setDisabling(false);
+    await load(() => false);
+  }
+
   /** SSO-UX-1 D16: the configuration and its stored secret are deleted. An enabled one refuses it. */
   async function remove(onDone: () => void) {
     setErr(null);
@@ -2509,7 +2633,12 @@ export function SsoProvider({
       { params: { path: { orgId, provider } } },
     );
     setBusy(false);
-    if (error) return setErr(ssoRemoveErrorCopy(apiErrorCode(error)));
+    if (error)
+      return setErr(
+        apiErrorCode(error) === "edition_required"
+          ? SSO_LICENCE_NEEDED
+          : ssoRemoveErrorCopy(apiErrorCode(error)),
+      );
     // Nothing of the removed configuration stays in the form a new one would be typed into.
     setRemoving(false);
     setTestResult(null);
@@ -2540,6 +2669,123 @@ export function SsoProvider({
       {testText}
     </span>
   );
+
+  // SSO-UX-1 D21: without a licence. Nothing stored, or no capability at all: nothing is offered.
+  if (!licensed && (gated || (!loadFailed && !(configured && view)))) return null;
+  if (!licensed && configured && view && !loadFailed)
+    return (
+      <SettingDialogRow
+        label={providerName}
+        description={
+          provider === "microsoft"
+            ? "Microsoft sign-in for this organization."
+            : "Google Workspace sign-in for this organization."
+        }
+        detail={
+          <>
+            <span className="block">Client ID: {view.client_id}</span>
+            {provider === "microsoft" && view.tenant_id && (
+              <span className="block">Tenant ID: {view.tenant_id}</span>
+            )}
+          </>
+        }
+        value={
+          <SettingValue tone={view.enabled ? "live" : "muted"}>
+            {view.enabled ? "Enabled" : "Disabled"}
+          </SettingValue>
+        }
+        actionLabel="Manage"
+        dialogTitle={`${providerName} single sign-on`}
+        data-testid={`sso-row-${provider}`}
+        disabled={!canEdit}
+        error={err}
+        footerNote={
+          !removing && !disabling && view.enabled ? (
+            <span id={removeReasonId}>{SSO_DISABLE_BEFORE_REMOVING}</span>
+          ) : undefined
+        }
+        // Disable and Remove are what a lapsed licence leaves; each is confirmed as its own step.
+        actions={(close) => removing || disabling ? null : (
+          <>
+            <button
+              type="button"
+              className={`${REMOVE_LINK_CLASS} mr-auto`}
+              disabled={!canEdit || busy || view.enabled}
+              aria-describedby={view.enabled ? removeReasonId : undefined}
+              onClick={() => {
+                setErr(null);
+                setRemoving(true);
+              }}
+            >
+              Remove
+            </button>
+            <Button variant="ghost" onClick={close}>
+              Close
+            </Button>
+            {view.enabled && (
+              <Button
+                disabled={!canEdit || busy}
+                onClick={() => {
+                  setErr(null);
+                  setDisabling(true);
+                }}
+              >
+                Disable sign-in
+              </Button>
+            )}
+          </>
+        )}
+      >
+        {(close) => disabling ? (
+          <ConfirmRemoval
+            data-testid={`sso-disable-${provider}`}
+            question={`Disable ${providerName} sign-in?`}
+            consequences={ssoDisableConsequences(providerName)}
+            actionLabel="Disable sign-in"
+            busyLabel="Disabling…"
+            busy={busy}
+            onConfirm={() => void disableStored()}
+            onCancel={() => setDisabling(false)}
+          />
+        ) : removing ? (
+          <ConfirmRemoval
+            data-testid={`sso-remove-${provider}`}
+            question={`Remove ${providerName} sign-in?`}
+            consequences={ssoRemoveConsequences(providerName)}
+            confirmName={providerName}
+            actionLabel="Remove sign-in"
+            busyLabel="Removing…"
+            busy={busy}
+            onConfirm={() => void remove(close)}
+            onCancel={() => setRemoving(false)}
+          />
+        ) : (
+          // What is stored, as facts: without a licence none of it can be changed.
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt className="text-slate-400">Client ID</dt>
+            <dd className="break-all">{view.client_id}</dd>
+            {provider === "microsoft" && (
+              <>
+                <dt className="text-slate-400">Tenant ID</dt>
+                <dd className="break-all">{view.tenant_id || "Not set"}</dd>
+              </>
+            )}
+            {provider === "google" && (
+              <>
+                <dt className="text-slate-400">Allowed domains</dt>
+                <dd className="break-all">
+                  {(view.allowed_domains ?? []).join(", ") || "None: members only"}
+                </dd>
+              </>
+            )}
+            <dt className="text-slate-400">Sign-in</dt>
+            <dd>{view.enabled ? "Enabled" : "Disabled"}</dd>
+            <dt className="text-slate-400">Last changed</dt>
+            <dd>{relativeAge(view.updated_at)}</dd>
+          </dl>
+        )}
+      </SettingDialogRow>
+    );
 
   // ⛔ THE PLAN ANSWER COMES FIRST, because it is the only one of the four that is certain and static.
   // ⚠ NO RETRY BUTTON: nothing about this changes by asking again, and a retry offered here trains an

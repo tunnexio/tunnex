@@ -505,6 +505,31 @@ of it, as before. Sign-in itself was never gated and is not.
 The console, with a lapsed licence, shows what is configured and offers
 "Disable" and "Remove"; it does not offer saving, enabling or testing.
 
+It knows the licence the way the rest of Settings does: `edition` of
+`GET /api/v1/meta`, which the server derives from the licence and which is no
+longer "enterprise" once the licence has lapsed. It does not infer it from a
+refused call.
+
+- One notice above what exists: "Company sign-in is not in this deployment's
+  licence. It cannot be added, changed or turned on without a licence. Existing
+  sign-ins keep working, and you can still turn them off or remove them.", with
+  "Install a licence key".
+- A Google or Microsoft configuration is shown as facts (client ID, tenant or
+  allowed domains, whether it is on, when it last changed), not as a form: no
+  fields, no secret, no "Save", no "Test sign-in". "Disable sign-in" sends the
+  stored client ID, tenant and domains with the switch off and no secret.
+- A connection is listed with "Manage", which offers "Disable connection" and
+  "Remove connection"; there is no "Add connection", no editing, no test and no
+  "Enable".
+- Disabling is confirmed as its own step, because it cannot be undone: "It cannot
+  be turned back on until a licence is installed." Removing keeps the
+  confirmation of D16.
+- A provider with nothing stored is not shown, and with nothing stored at all
+  nothing of this is shown: the open edition's page is unchanged.
+- A refusal for want of a licence that still arrives is said where the request
+  was made, with nothing to retry: "This needs a licence. Install a licence key,
+  then try again."
+
 ## Not weakened
 
 - Nothing that was refused is accepted, except a save without a secret for a
@@ -559,12 +584,12 @@ The console, with a lapsed licence, shows what is configured and offers
 ## Verification
 
 Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx`, `ssoux1d15.test.ts`,
-`ssoux1d15.test.tsx`, `ssoux1walk.test.tsx`, `ssoux1okta.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
+`ssoux1d15.test.tsx`, `ssoux1walk.test.tsx`, `ssoux1okta.test.tsx`, `ssoux1d21.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
 `internal/sso`, `internal/http`, and `internal/session`.
 
 Local results on 2026-12-12:
 
-- Web: type check, production build, full suite (296 files, 4140 tests) with
+- Web: type check, production build, full suite (297 files, 4156 tests) with
   Node 24 in an `en_US` locale. Three tests of the data-retention settings,
   which this change does not touch, fail in an `en_IN` locale ("500,000" is
   written "5,00,000").
@@ -650,5 +675,6 @@ Not walked:
 - The other fixes found in the Okta walk (result shown once, address cleaned,
   enable-step text, a refused credential's reason in view), after they were made.
 - The DPoP sentence for Okta.
+- D21 in a browser: a deployment whose licence has lapsed.
 - A password manager extension, Android, iOS and an IME.
 - The end-to-end suite.

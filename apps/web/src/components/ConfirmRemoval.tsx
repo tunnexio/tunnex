@@ -34,8 +34,11 @@ export function ConfirmRemoval({
   /** "Remove Microsoft sign-in?" */
   question: string;
   consequences: readonly string[];
-  /** What has to be typed. */
-  confirmName: string;
+  /**
+   * What has to be typed. Left out for a step that takes something away without deleting anything
+   * (turning sign-in off): the consequences are said, and the button is armed.
+   */
+  confirmName?: string;
   actionLabel: string;
   busyLabel: string;
   busy: boolean;
@@ -72,17 +75,23 @@ export function ConfirmRemoval({
         ))}
       </ul>
       <div className="mt-3 space-y-2">
-        <Field label={`Type ${confirmName} to confirm`}>
-          <Input
-            value={typed}
-            autoComplete="off"
-            onChange={(e) => setTyped(e.target.value)}
-          />
-        </Field>
+        {confirmName !== undefined && (
+          <Field label={`Type ${confirmName} to confirm`}>
+            <Input
+              value={typed}
+              autoComplete="off"
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </Field>
+        )}
         <div className="flex gap-2">
           <Button
             type="button"
-            disabled={busy || blocked || !unmapConfirmSatisfied(typed, confirmName)}
+            disabled={
+              busy ||
+              blocked ||
+              (confirmName !== undefined && !unmapConfirmSatisfied(typed, confirmName))
+            }
             onClick={onConfirm}
           >
             {busy ? busyLabel : actionLabel}

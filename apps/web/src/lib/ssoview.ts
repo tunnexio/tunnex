@@ -287,3 +287,32 @@ export function connectionUsageSentence(
   if (withoutPassword <= 0) return `${first} All of them have a password.`;
   return `${first} ${withoutPassword} of them ${withoutPassword === 1 ? "has" : "have"} ${needs}`;
 }
+
+// ── SSO-UX-1 D21: company sign-in without a licence ──────────────────────────────────────
+
+/**
+ * What an administrator reads above the sign-in settings that exist on a deployment whose licence no
+ * longer covers them. A licence may stop granting; it never stops turning sign-in off.
+ */
+export const SSO_LICENCE_NOTICE =
+  "Company sign-in is not in this deployment's licence. It cannot be added, changed or turned on without a licence. Existing sign-ins keep working, and you can still turn them off or remove them.";
+
+/** A request the server refused for want of a licence (`edition_required`), said where it was made. */
+export const SSO_LICENCE_NEEDED =
+  "This needs a licence. Install a licence key, then try again.";
+
+/** Said before sign-in is turned off without a licence: there is no way back without one. */
+export const SSO_NO_ENABLE_WITHOUT_LICENCE =
+  "It cannot be turned back on until a licence is installed.";
+
+export function ssoDisableConsequences(providerName: string): string[] {
+  return [
+    `People can no longer sign in with ${providerName}.`,
+    SSO_NO_ENABLE_WITHOUT_LICENCE,
+  ];
+}
+
+export const CONNECTION_DISABLE_CONSEQUENCES: readonly string[] = [
+  "People can no longer sign in through this connection.",
+  SSO_NO_ENABLE_WITHOUT_LICENCE,
+];
