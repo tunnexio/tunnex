@@ -8,6 +8,7 @@ import {
   cloneElement,
   Fragment,
   isValidElement,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -15,6 +16,7 @@ import {
 } from "react";
 import type {
   ButtonHTMLAttributes,
+  ChangeEvent,
   InputHTMLAttributes,
   ReactElement,
   ReactNode,
@@ -120,6 +122,9 @@ export function Field({
   );
 }
 
+const INPUT_CLASS =
+  "min-h-9 w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm text-ink-heading shadow-sm placeholder:text-ink-secondary disabled:cursor-not-allowed disabled:opacity-50";
+
 export function Input({
   className = "",
   ...props
@@ -127,8 +132,209 @@ export function Input({
   if (props.type === "datetime-local" || props.type === "date") return <DateTimeInput {...props} className={className} />;
   return (
     <input
-      className={cn("min-h-9 w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm text-ink-heading shadow-sm placeholder:text-ink-secondary disabled:cursor-not-allowed disabled:opacity-50", className)}
+      className={cn(INPUT_CLASS, className)}
       {...props}
+    />
+  );
+}
+
+/**
+ * How long after the browser's own event the change it announces may arrive. The two are dispatched
+ * in the same task, so this only has to outlast a slow frame; it is short so that an event that
+ * changed nothing (Backspace in an empty field) authorises nothing later.
+ */
+const SECRET_INTENT_MS = 400;
+
+/**
+ * The kinds of `beforeinput` that are a person putting something in or taking something out. A fill is
+ * not among them: Firefox announces one as `insertReplacementText`, and some send no kind at all.
+ */
+const SECRET_INPUT_TYPES = new Set([
+  "insertText",
+  "insertCompositionText",
+  "insertFromComposition",
+  "insertFromPaste",
+  "insertFromDrop",
+  "insertLineBreak",
+  "historyUndo",
+  "historyRedo",
+]);
+
+/**
+ * Whether the BROWSER produced an event, as opposed to a script or an extension dispatching one.
+ *
+ * ⚠ A SEAM FOR TESTS ONLY, and deliberately not a prop: jsdom cannot produce a trusted event, so a
+ * test replaces this function for one gesture (test/support/secret.ts). Nothing in the product
+ * assigns to it, and no caller of SecretInput can reach it through the component.
+ */
+export const secretInputTrust = {
+  isTrusted: (event: Event): boolean => event.isTrusted === true,
+};
+
+/** `next` is `previous` with characters taken out and nothing put in. */
+function onlyDeleted(next: string, previous: string): boolean {
+  if (next.length >= previous.length) return false;
+  let at = 0;
+  for (const ch of previous) if (at < next.length && next[at] === ch) at++;
+  return at === next.length;
+}
+
+/**
+ * A field for a secret that is not a sign-in password: an OAuth client secret, a directory credential
+ * (SSO-UX-1 D3).
+ *
+ * ⛔ IT IS A PASSWORD FIELD, AND IT ACCEPTS ONLY WHAT THE PERSON PUT THERE.
+ *
+ * The defect was a browser filling a directory client secret with 40 characters nobody typed. A text
+ * field masked by CSS would stop the offer and give up everything a password field protects: no copy,
+ * cut or drag of the value, nothing read out by a screen reader, the operating system's secure input,
+ * no keyboard learning, and masking that does not depend on a stylesheet loading. So it stays
+ * `type="password"`, and the fill is refused where it arrives.
+ *
+ * THE RULE. A change is accepted only when the browser itself announced, a moment before and on this
+ * field, that the person is putting something in:
+ *
+ *   · a `beforeinput` whose kind is typing, composition, paste, drop, undo or redo, or a deletion;
+ *   · a `paste` or a `drop`;
+ *   · a composition, from its start to its end.
+ *
+ * Each of these counts only when the event is TRUSTED (`isTrusted`): produced by the browser, not
+ * dispatched by a script. Key events do not count at all. Chrome's own autofill dispatches an
+ * untrusted `keydown` before it sets the value, and extensions simulate keys; and a key says nothing
+ * about what changes the value. One announcement authorises exactly the next change, is dropped when
+ * the key comes up, and expires within a moment.
+ *
+ * A change with no such announcement was made by a browser or an extension. The field is emptied,
+ * also of anything typed before it, and the caller's `onChange` is never given that value. Taking
+ * characters out is always accepted. A value the caller sets (clearing after a save) is not a change
+ * event and is not judged. A value written into the field with no event at all is removed when the
+ * field is focused and when it is left, so the field never shows dots over a value the form does not
+ * hold.
+ *
+ * Its `name` ends in a value made when it is mounted, so form history has no name to key on. It is
+ * not made read-only until focus: that needed `aria-readonly="false"` over a read-only field, two
+ * statements that contradict each other, and a fill before focus is refused by the rule anyway.
+ * The fixed attributes come after the caller's props, so no caller can undo them.
+ */
+export function SecretInput({
+  className = "",
+  unstyled = false,
+  name = "secret",
+  value,
+  onChange,
+  onFocus,
+  onBlur,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "autoComplete"> & {
+  /** For a form with its own stylesheet (the connection wizard): no field classes are added. */
+  unstyled?: boolean;
+}) {
+  // Not `useId`: that is the same on every load of the same page, which is what form history keys on.
+  const [suffix] = useState(() => Math.random().toString(36).slice(2, 10));
+  const field = useRef<HTMLInputElement>(null);
+  const intentAt = useRef<number | null>(null);
+  const composing = useRef(false);
+  // What the field holds as far as the form knows: the last accepted value.
+  const held = useRef(typeof value === "string" ? value : "");
+  if (typeof value === "string") held.current = value;
+
+  // Native listeners, because the rule rests on `isTrusted` and on the browser's own `beforeinput`
+  // (React's `onBeforeInput` is a different event, made from key presses).
+  useEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    const mark = () => {
+      intentAt.current = Date.now();
+    };
+    const trusted = (event: Event) => secretInputTrust.isTrusted(event);
+    const beforeInput = (event: Event) => {
+      const kind = (event as InputEvent).inputType ?? "";
+      if (trusted(event) && (SECRET_INPUT_TYPES.has(kind) || kind.startsWith("delete"))) mark();
+    };
+    const pasteOrDrop = (event: Event) => {
+      if (trusted(event)) mark();
+    };
+    const compositionStart = (event: Event) => {
+      if (trusted(event)) composing.current = true;
+    };
+    const compositionEnd = (event: Event) => {
+      if (!trusted(event) || !composing.current) return;
+      composing.current = false;
+      mark(); // some browsers send the composed text after the composition has ended
+    };
+    // The key is up: whatever it announced has happened or will not. Clearing needs no trust.
+    const keyUp = () => {
+      intentAt.current = null;
+    };
+    el.addEventListener("beforeinput", beforeInput);
+    el.addEventListener("paste", pasteOrDrop);
+    el.addEventListener("drop", pasteOrDrop);
+    el.addEventListener("compositionstart", compositionStart);
+    el.addEventListener("compositionend", compositionEnd);
+    el.addEventListener("keyup", keyUp);
+    return () => {
+      el.removeEventListener("beforeinput", beforeInput);
+      el.removeEventListener("paste", pasteOrDrop);
+      el.removeEventListener("drop", pasteOrDrop);
+      el.removeEventListener("compositionstart", compositionStart);
+      el.removeEventListener("compositionend", compositionEnd);
+      el.removeEventListener("keyup", keyUp);
+    };
+  }, []);
+
+  /** Empties the field after a fill. The caller hears of the empty field, never of the value. */
+  function refuse(e: { target: HTMLInputElement }) {
+    const had = held.current;
+    held.current = "";
+    e.target.value = "";
+    if (had !== "") onChange?.(e as ChangeEvent<HTMLInputElement>);
+  }
+
+  function change(e: ChangeEvent<HTMLInputElement>) {
+    const next = e.target.value;
+    const marked =
+      intentAt.current !== null && Date.now() - intentAt.current <= SECRET_INTENT_MS;
+    intentAt.current = null; // one announcement, one change
+    if (next === "" || composing.current || marked || onlyDeleted(next, held.current)) {
+      held.current = next;
+      onChange?.(e);
+      return;
+    }
+    // A fill. After one, nobody can say which characters are the person's, so nothing is kept.
+    refuse(e);
+  }
+
+  /** A value written with no event at all: the field must not show what the form does not hold. */
+  function reconcile(e: { target: HTMLInputElement }) {
+    if (!composing.current && e.target.value !== held.current) refuse(e);
+  }
+
+  return (
+    <input
+      {...props}
+      ref={field}
+      className={cn(unstyled ? "" : INPUT_CLASS, className)}
+      value={value}
+      name={`${name}-${suffix}`}
+      type="password"
+      autoComplete="new-password"
+      autoCapitalize="off"
+      autoCorrect="off"
+      spellCheck={false}
+      data-1p-ignore=""
+      data-lpignore="true"
+      data-bwignore=""
+      data-form-type="other"
+      data-secret-input=""
+      onFocus={(e) => {
+        reconcile(e);
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        reconcile(e);
+        onBlur?.(e);
+      }}
+      onChange={change}
     />
   );
 }
@@ -191,12 +397,24 @@ export function Modal({
   onDismiss,
   children,
   actions,
+  error,
+  footerNote,
   size = "default",
   showClose = false,
   placement = "center",
   returnFocusTo,
 }: {
   title: string;
+  /**
+   * Why the last action in this dialog failed. Shown above the buttons, outside the scrolling body, so
+   * it is on screen where the person just pressed (SSO-UX-1 D7).
+   */
+  error?: ReactNode;
+  /**
+   * One or two short lines about the buttons (why one is disabled, advice before pressing one), above
+   * them and outside the scrolling body, so they are read where the buttons are.
+   */
+  footerNote?: ReactNode;
   /** Explicit opener for dialogs opened after an asynchronous, disabled trigger. */
   returnFocusTo?: HTMLElement | null;
   danger?: boolean;
@@ -230,7 +448,9 @@ export function Modal({
             {showClose && <Dialog.Close aria-label={`Close ${title}`} className="grid h-8 w-8 place-items-center rounded-md text-ink-secondary hover:bg-surface-inset focus-visible:ring-2 focus-visible:ring-focus">×</Dialog.Close>}
           </div>
           <div className="tnx-modal-body mt-4 min-h-0 overflow-y-auto text-sm text-ink-body">{children}</div>
-          {actions && <div className="tnx-modal-actions mt-6 flex shrink-0 flex-wrap justify-end gap-2">{actions}</div>}
+          {error ? <div className="tnx-modal-error mt-4 shrink-0"><ErrorText>{error}</ErrorText></div> : null}
+          {footerNote ? <div className="tnx-modal-footer-note mt-4 shrink-0 text-xs text-ink-secondary">{footerNote}</div> : null}
+          {actions && <div className={cn("tnx-modal-actions flex shrink-0 flex-wrap items-center justify-end gap-2", footerNote ? "mt-2" : "mt-6")}>{actions}</div>}
         </Dialog.Content>
       </Dialog.Overlay>
     </Dialog.Portal>
@@ -354,6 +574,7 @@ export function Section({
 export function SettingRow({
   label,
   description,
+  detail,
   error,
   className = "",
   "data-testid": testId,
@@ -361,6 +582,8 @@ export function SettingRow({
 }: {
   label: string;
   description?: string;
+  /** Facts about what is set, under the description: which application, which tenant. */
+  detail?: ReactNode;
   /**
    * Failure from the last attempt to change this setting, rendered under the control.
    *
@@ -432,6 +655,11 @@ export function SettingRow({
           <p className="mt-1 max-w-prose text-cell text-ink-tertiary">
             {description}
           </p>
+        )}
+        {detail != null && detail !== false && (
+          <div className="mt-1 max-w-prose break-all text-cell text-ink-secondary">
+            {detail}
+          </div>
         )}
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1">
@@ -539,11 +767,13 @@ export function SettingGroup({
 export function SettingDialogRow({
   label,
   description,
+  detail,
   value,
   actionLabel = "Edit",
   dialogTitle,
   dialogSize = "default",
   disabled = false,
+  footerNote,
   error,
   "data-testid": testId,
   children,
@@ -553,12 +783,22 @@ export function SettingDialogRow({
   dialogSize?: "default" | "wide" | "workspace";
   label: string;
   description?: string;
+  /** Facts about what is set, shown on the row under the description. */
+  detail?: ReactNode;
   /** What the setting is set to right now, shown on the row. */
   value?: ReactNode;
   actionLabel?: string;
   /** Defaults to the row's label — the dialog should be named the thing it edits. */
   dialogTitle?: string;
   disabled?: boolean;
+  /** Short lines about the dialog's buttons, shown above them (see `Modal`). */
+  footerNote?: ReactNode;
+  /**
+   * Why the last change failed. While the dialog is open it is shown INSIDE the dialog, above its
+   * buttons; the row behind the dialog is not where the administrator is looking (SSO-UX-1 D7). With the
+   * dialog closed it is on the row, as before. A caller passes it here and does not render it again in
+   * the dialog body.
+   */
   error?: string | null;
   "data-testid"?: string;
   children: (close: () => void) => ReactNode;
@@ -570,7 +810,8 @@ export function SettingDialogRow({
     <SettingRow
       label={label}
       description={description}
-      error={error}
+      detail={detail}
+      error={open ? null : error}
       data-testid={testId}
     >
       <div className="flex items-center gap-3">
@@ -587,6 +828,8 @@ export function SettingDialogRow({
           size={dialogSize}
           onDismiss={close}
           actions={actions(close)}
+          error={error}
+          footerNote={footerNote}
         >
           {children(close)}
         </Modal>

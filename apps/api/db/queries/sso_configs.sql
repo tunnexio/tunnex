@@ -10,6 +10,33 @@ ON CONFLICT (org_id, provider) DO UPDATE
         allowed_domains = EXCLUDED.allowed_domains
 RETURNING *;
 
+-- name: UpdateSSOConfigKeepSecret :one
+-- SSO-UX-1 D6: a save that carries no secret changes everything else and keeps the stored sealed secret
+-- and its fingerprint. No row means there is no secret to keep; the caller refuses the save.
+UPDATE sso_configs
+SET client_id = $3,
+    tenant_id = $4,
+    enabled = $5,
+    allowed_domains = $6
+WHERE org_id = $1 AND provider = $2
+RETURNING *;
+
+-- name: DisableSSOConfig :one
+-- SSO-UX-1 D21: turn a provider's sign-in off and write nothing else. This is the one thing a save may
+-- do with a lapsed licence, so it is a statement that cannot do more.
+UPDATE sso_configs
+SET enabled = false
+WHERE org_id = $1 AND provider = $2
+RETURNING *;
+
+-- name: DeleteDisabledSSOConfig :one
+-- SSO-UX-1 D16: remove a provider's configuration and its sealed secret. Only a disabled one is removed,
+-- in the statement itself, so a configuration enabled at the same moment is not deleted. Rows of
+-- sso_provider_identities are not touched: configuring the same tenant again lets the same people sign in.
+DELETE FROM sso_configs
+WHERE org_id = $1 AND provider = $2 AND enabled = false
+RETURNING *;
+
 -- name: GetSSOConfig :one
 SELECT * FROM sso_configs
 WHERE org_id = $1 AND provider = $2;

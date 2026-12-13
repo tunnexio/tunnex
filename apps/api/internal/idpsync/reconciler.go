@@ -26,12 +26,18 @@ type Reconciler struct {
 	store    Store
 	deprov   Deprovisioner
 	now      func() time.Time
+	// checkTimeout bounds the credential check that opens every sync (SSO-UX-1 D9).
+	checkTimeout time.Duration
 	// provisioningAllowed reports whether the licence still entitles this deployment to PROVISION.
 	// nil = allowed (no licence system wired yet, and the pre-S12.1 behaviour).
 	//
 	// ⭐ D1, RULED: A LICENCE MAY STOP GRANTING ACCESS. IT MUST NEVER STOP REMOVING IT.
 	provisioningAllowed func() bool
 }
+
+// DirectoryRequestTimeout bounds one credential check, and one listing of a directory's groups: a token
+// request and one page of groups. Both are a person waiting on a dialog, or one step of a poll.
+const DirectoryRequestTimeout = 15 * time.Second
 
 // SyncGroup is one IdP→Tunnex group mapping to reconcile.
 type SyncGroup struct {
@@ -88,7 +94,7 @@ func NewReconciler(p DirectoryProvider, s Store, d Deprovisioner, now func() tim
 	if now == nil {
 		now = time.Now
 	}
-	return &Reconciler{provider: p, store: s, deprov: d, now: now}
+	return &Reconciler{provider: p, store: s, deprov: d, now: now, checkTimeout: DirectoryRequestTimeout}
 }
 
 // WithProvisioningGate injects the licence predicate. A separate setter rather than a NewReconciler
@@ -108,15 +114,45 @@ func (r *Reconciler) mayProvision() bool {
 	return r.provisioningAllowed == nil || r.provisioningAllowed()
 }
 
-// ReconcileConfig reconciles every mapped group for one org+provider, then records the poll's
-// two-tier health outcome. Per-group fail-static: one group's transient failure never blocks
-// another group's authoritative reconcile — it only degrades the config's health.
+// ReconcileConfig checks the credential, reconciles every mapped group for one org+provider, then
+// records the poll's two-tier health outcome. Per-group fail-static: one group's transient failure
+// never blocks another group's authoritative reconcile — it only degrades the config's health.
 func (r *Reconciler) ReconcileConfig(ctx context.Context, orgID uuid.UUID, provider string) error {
 	groups, err := r.store.ListIdpSyncGroups(ctx, orgID, provider)
 	if err != nil {
 		// A DB read failure is not a directory outage; surface it without stamping health
 		// (we didn't actually attempt a sync).
 		return err
+	}
+
+	// SSO-UX-1 D9: the credential is checked before any group is read, and also when no group is
+	// mapped. Without it a wrong secret read as a healthy sync until the first group was mapped.
+	//
+	// ⛔ A FAILED CHECK IS THE TRANSIENT CASE, WHATEVER IT RETURNED. It is recorded exactly as a failed
+	// fetch is (ok=false, clock frozen) and the function returns before reconcileGroup, so no member is
+	// removed and nobody is deprovisioned because a secret expired. It is never "group gone".
+	//
+	// What is recorded is the reason sentence only. The directory's own answer is on the returned
+	// error's Detail, for the caller to log.
+	//
+	// The check has its own bound, so a directory that accepts the request and never answers is "could
+	// not be reached" after checkTimeout and not after the caller's whole deadline. The result is
+	// recorded with the caller's context, which the bound has not used up.
+	bound := r.checkTimeout
+	if bound <= 0 {
+		bound = DirectoryRequestTimeout
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, bound)
+	cerr := r.provider.CheckCredential(checkCtx)
+	cancel()
+	if cerr != nil {
+		failure := asDirectoryError(cerr)
+		if !IsCredentialCheckReason(failure.Reason) {
+			// Only the fixed sentences are recorded; the health reads them back as "the check failed".
+			failure = &DirectoryError{Reason: ReasonDirectoryUnreachable, Detail: failure.Reason + ": " + failure.Detail}
+		}
+		_ = r.store.RecordResult(ctx, orgID, provider, false, false, failure.Reason, r.now())
+		return failure
 	}
 
 	var transientErr error  // first transient fetch/apply failure → immediate + escalating tier

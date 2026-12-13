@@ -121,9 +121,11 @@ describe("idpConfigState", () => {
     });
   });
 
-  it("states the unsupported case as a roadmap fact, not an error", () => {
-    expect(UNSUPPORTED_NOTE).toMatch(/Microsoft Entra only/i);
-    expect(UNSUPPORTED_NOTE).toMatch(/not available yet/i);
+  it("states the unsupported case without naming a provider that is supported", () => {
+    // SSO-UX-1 D14: this read "currently supports Microsoft Entra only", which stopped being true when
+    // Google and Okta were added. Only an unknown provider reaches it now.
+    expect(UNSUPPORTED_NOTE).toBe("This directory is not supported.");
+    expect(UNSUPPORTED_NOTE).not.toMatch(/Entra|Google|Okta/i);
   });
 });
 
@@ -151,6 +153,13 @@ describe("syncTier + tierCopy", () => {
         syncTier({ provider: "microsoft", sync_health: t, last_sync_ok: true }),
       ).toBe(t);
     }
+  });
+
+  it("the labels are words an administrator reads, not operations codes", () => {
+    // SSO-UX-1 D2. Was OK / DEGRADED / ESCALATED.
+    expect(tierCopy("ok").label).toBe("Synced");
+    expect(tierCopy("degraded").label).toBe("Sync failing");
+    expect(tierCopy("escalated").label).toBe("Sync failing for over 30 minutes");
   });
 
   it("names the 30-minute ceiling in both failing tiers, and only escalated is loud", () => {
@@ -236,7 +245,10 @@ describe("idpGroupIdHelp", () => {
   });
 
   it("falls back without naming a directory it does not know", () => {
-    expect(idpGroupIdHelp("okta")).toMatch(/unique identifier/i);
+    // Okta has its own hint since SSO-UX-1 D14, so the fallback is read for an unknown provider.
+    expect(idpGroupIdHelp("something_else")).toMatch(/unique identifier/i);
+    expect(idpGroupIdHelp("something_else")).not.toMatch(/Entra|Object ID|Okta/i);
+    expect(idpGroupIdHelp("okta")).toMatch(/Okta/);
     expect(idpGroupIdHelp("okta")).not.toMatch(/Entra|Object ID/i);
   });
 });
@@ -251,7 +263,7 @@ describe("idpErrorCopy", () => {
   it("covers the rest of the service's codes", () => {
     expect(idpErrorCopy("idp_sync_not_configured")).toMatch(/configure/i);
     expect(idpErrorCopy("group_already_synced")).toMatch(/already/i);
-    expect(idpErrorCopy("provider_not_supported")).toMatch(/Microsoft Entra/i);
+    expect(idpErrorCopy("provider_not_supported")).toBe(UNSUPPORTED_NOTE);
     expect(idpErrorCopy("edition_required")).toMatch(/enterprise/i);
   });
 

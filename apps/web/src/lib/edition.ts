@@ -31,6 +31,7 @@ export const ENTERPRISE_PATHS: readonly string[] = [
   "/api/v1/organizations/{orgId}/groups/{groupId}/members",
   "/api/v1/organizations/{orgId}/groups/{groupId}/members/{userId}",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}",
+  "/api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}/groups/{groupId}",
   "/api/v1/organizations/{orgId}/idp-sync/{provider}/health",
@@ -42,6 +43,9 @@ export const ENTERPRISE_PATHS: readonly string[] = [
   "/api/v1/organizations/{orgId}/resources",
   "/api/v1/organizations/{orgId}/resources/{resourceId}",
   "/api/v1/organizations/{orgId}/sso/{provider}",
+  "/api/v1/organizations/{orgId}/sso/{provider}/test",
+  // SSO-UX-1 D21: enabling is licence-gated; disabling through the same call is not.
+  "/api/v1/organizations/{orgId}/sso-connections/{connectionId}/activation",
   "/api/v1/organizations/{orgId}/zero-trust-mode",
   "/api/v1/auth/sso/{provider}/start",
   "/api/v1/auth/sso/{provider}/callback",

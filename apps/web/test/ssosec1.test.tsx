@@ -25,6 +25,7 @@ vi.mock("../src/lib/api", async () => {
 import Login from "../src/pages/Login";
 import { SsoSelfLink } from "../src/components/SsoSelfLink";
 import { ssoResultMessages } from "../src/components/SsoConnections";
+import { ACCOUNT_DEACTIVATED } from "../src/lib/ssoerrors";
 import { SsoAllowedDomains } from "../src/components/SsoAllowedDomains";
 import {
   allowedDomainsNote,
@@ -70,12 +71,21 @@ describe("SSO-SEC-1 D9: a refused sign-in says what to do", () => {
       /for members of the organization\. Ask an administrator to invite you/,
     sso_domain_not_allowed:
       /not in a domain this organization allows for Google sign-in/,
-    account_deactivated: /^this account has been deactivated$/,
+    // SSO-UX-1 D11: a sentence with the next step, in place of the server's lower-case message.
+    account_deactivated: /^This account has been deactivated\. Ask an administrator\.$/,
     unverified_local_exists: /not verified yet\. Sign in with your password, verify the email/,
-    idp_email_unverified: /hasn't verified this email address/,
-    edition_required: /SSO is not enabled on this deployment/,
+    idp_email_unverified: /has not verified this email address\. Verify it there and try again/,
+    // SSO-UX-1 D11: at the callback this is a lapsed licence, and the person is told what it means for them.
+    edition_required: /New people cannot be added to this organization right now/,
+    sso_provider_refused: /refused this sign-in\. Ask your administrator whether you are assigned/,
+    sso_verification_failed: /could not be verified\. Try again/,
+    sso_not_configured: /changed or turned off while you were signing in/,
+    sso_test_stale: /changed or turned off while you were signing in/,
+    sso_discovery_failed: /could not be reached\. Try again in a few minutes/,
+    // SSO-UX-1 D18: the session could not be created after the provider's answer.
+    sso_unavailable: /^Company sign-in is not available right now\. Ask an administrator\.$/,
     invalid_state: /expired or belongs to another browser/,
-    sso_consent_denied: /was cancelled/,
+    sso_consent_denied: /was cancelled or refused by your identity provider/,
   };
   for (const [code, text] of Object.entries(cases)) {
     it(`${code} has its own sentence`, () => {
@@ -91,8 +101,9 @@ describe("SSO-SEC-1 D9: a refused sign-in says what to do", () => {
     expect(screen.queryByText(/something_internal/)).toBeNull();
   });
 
-  it("the deactivated sentence is the one password sign-in gives", async () => {
-    // Password sign-in shows the server's message for 403 account_deactivated.
+  it("the deactivated sentence is the one password sign-in gives, plus whom to ask", async () => {
+    // Both are built from one constant, so company sign-in says nothing about the account that
+    // password sign-in does not: the SSO sentence is exactly that constant and "Ask an administrator."
     get.mockImplementation(async (path: string) =>
       path === "/api/v1/meta" ? { data: {} } : { data: { status: "ok" } },
     );
@@ -116,14 +127,13 @@ describe("SSO-SEC-1 D9: a refused sign-in says what to do", () => {
       target: { value: "correct horse" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    const byPassword = (
-      await screen.findByText("this account has been deactivated")
-    ).textContent;
+    const byPassword = (await screen.findByText(ACCOUNT_DEACTIVATED)).textContent;
+    expect(byPassword).toBe("This account has been deactivated.");
     cleanup();
     loginWith("account_deactivated");
-    expect(
-      screen.getByText("this account has been deactivated").textContent,
-    ).toBe(byPassword);
+    expect(screen.getByRole("alert").textContent).toBe(
+      `${byPassword} Ask an administrator.`,
+    );
   });
 });
 

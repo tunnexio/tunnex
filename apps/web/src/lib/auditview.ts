@@ -19,6 +19,7 @@
 import type { Member } from "./api";
 import { beamActionLabel } from "./beam";
 import { k8sApiLabel, ruleCountPhrase } from "./k8sapiaccess";
+import { ssoTestOutcomeText } from "./ssoerrors";
 
 export type AuditRow = {
   actor_id?: string | null;
@@ -170,6 +171,18 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   "auth.password_changed": "Password changed",
   "auth.password_reset": "Password reset with an emailed link",
   "gateway_endpoint.updated": "Gateway control address changed",
+  // SSO-UX-1 D19: "Config updated" did not say whose configuration.
+  "sso.config_updated": "Sign-in settings changed",
+  "sso.config_tested": "Sign-in settings tested",
+  "sso.config_removed": "Sign-in settings removed",
+  "sso.connection_removed": "Sign-in connection removed",
+  "idp_sync.config_removed": "Directory sync removed",
+  "idp_sync.config_updated": "Directory sync credential saved",
+  "idp_sync.group_mapped": "Directory group mapped",
+  "idp_sync.group_unmapped": "Directory group un-mapped",
+  "idp_sync.activation_changed": "Directory sync paused or resumed",
+  "group.member_synced_added": "Member added by directory sync",
+  "group.member_synced_removed": "Member removed by directory sync",
   // OBS-UX-1 D7: "Admin reset" did not say what was reset.
   "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
@@ -229,9 +242,54 @@ const TARGET_KINDS: Record<string, string> = {
   cli_credential: "CLI credential", site: "Site",
 };
 
+// SSO-UX-1 D19: keys whose words, read off the key, are not what a person would call the field.
+const DETAIL_LABELS: Record<string, string> = {
+  linked_people: "People linked",
+  issuer_url: "Issuer",
+};
+
+// Keys that mean something particular on one action and are another event's own word elsewhere.
+const ACTION_DETAIL_LABELS: Record<string, Record<string, string>> = {
+  "idp_sync.group_mapped": {
+    idp_group_id: "Directory group ID",
+    group_name: "Tunnex group",
+    created: "New group",
+  },
+};
+
+const DIRECTORY_NAMES: Record<string, string> = {
+  microsoft: "Microsoft Entra",
+  google: "Google Workspace",
+  okta: "Okta",
+};
+
 /** A recorded detail's key as words: "tool_name" reads "Tool name". */
-export function auditDetailLabel(key: string): string {
-  return sentenceCase(keyWords(key));
+export function auditDetailLabel(key: string, action?: string): string {
+  return (
+    (action ? ACTION_DETAIL_LABELS[action]?.[key] : undefined) ??
+    DETAIL_LABELS[key] ??
+    sentenceCase(keyWords(key))
+  );
+}
+
+/**
+ * A recorded value in words, for the few details where the raw value is not what a person reads.
+ * null means "show the value as recorded".
+ */
+export function auditDetailText(key: string, value: unknown, action?: string): string | null {
+  if (key === "secret_replaced" && typeof value === "boolean") return value ? "Yes" : "No";
+  // The outcome of a test of Google or Microsoft sign-in is recorded as a code.
+  if (action === "sso.config_tested" && key === "outcome" && typeof value === "string")
+    return ssoTestOutcomeText(value);
+  // Directory sync: the directory by its name, and its two yes-or-no facts in words.
+  if (action?.startsWith("idp_sync.")) {
+    if (key === "provider" && typeof value === "string") return DIRECTORY_NAMES[value] ?? null;
+    if (typeof value === "boolean") {
+      if (action === "idp_sync.group_mapped" && key === "created") return value ? "Yes" : "No";
+      if (action === "idp_sync.activation_changed" && key === "enabled") return value ? "Yes" : "No";
+    }
+  }
+  return null;
 }
 
 type AuditTarget = { target_type?: string | null; target_id?: string | null; target_name?: string | null };

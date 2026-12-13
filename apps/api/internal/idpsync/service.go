@@ -6,8 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,6 +24,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/crypto"
 	"github.com/tunnexio/tunnex/apps/api/internal/idpsyncspec"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
+	applog "github.com/tunnexio/tunnex/apps/api/internal/log"
 )
 
 // Pusher fires the org-wide gateway recompile (<5s). Wired to the device pusher (same one the
@@ -70,7 +74,9 @@ type Service struct {
 	deprov  Deprovisioner
 	factory ProviderFactory
 	now     func() time.Time
-	logger  *slog.Logger
+	// listTimeout bounds one listing of a directory's groups (SSO-UX-1 D10).
+	listTimeout time.Duration
+	logger      *slog.Logger
 	// licence gates only additions. Missing or expired entitlement refuses provisioning;
 	// the subtractive half continues independently.
 	licence *licence.Manager
@@ -79,7 +85,7 @@ type Service struct {
 func NewService(pool *pgxpool.Pool, sealer *crypto.Sealer, push Pusher, deprov Deprovisioner, logger *slog.Logger) *Service {
 	return &Service{
 		pool: pool, q: sqlc.New(pool), sealer: sealer, push: push, deprov: deprov,
-		factory: DefaultProviderFactory, now: time.Now, logger: logger,
+		factory: DefaultProviderFactory, now: time.Now, logger: logger, listTimeout: DirectoryRequestTimeout,
 	}
 }
 
@@ -102,6 +108,9 @@ func (s *Service) SetProviderFactory(f ProviderFactory) { s.factory = f }
 
 // SetClock overrides the clock (tests).
 func (s *Service) SetClock(now func() time.Time) { s.now = now }
+
+// SetDirectoryListTimeout overrides the bound on one listing of a directory's groups (tests).
+func (s *Service) SetDirectoryListTimeout(d time.Duration) { s.listTimeout = d }
 
 // perConfigPollTimeout bounds one org's reconcile so a large or hung tenant cannot stall the whole
 // poll tick for every other tenant (#5).
@@ -196,6 +205,45 @@ func (s *Service) UpsertConfig(ctx context.Context, orgID uuid.UUID, provider st
 	return view, nil
 }
 
+// RemoveConfig deletes a provider's directory-sync configuration and its sealed credential (SSO-UX-1
+// D16), and records idp_sync.config_removed. It is refused while any group of the organization is mapped
+// to the provider: mapped groups carry access, and they are un-mapped first, one by one, on purpose.
+//
+// What it deletes is the one idp_sync_configs row. Nothing references that row, so nothing else goes
+// with it: no group, no membership, no account, and for Okta no link between a person and the sign-in
+// connection (sso_connection_identities, including the ones directory sync imported).
+//
+// For Okta the row is also the binding of the directory to its sign-in connection, the thing
+// directory_namespace_locked protects while it exists. Removing the row releases it: the connection is
+// no longer directory-managed, it can be removed, and directory sync can be configured again with any
+// tested and enabled Okta connection.
+func (s *Service) RemoveConfig(ctx context.Context, orgID uuid.UUID, provider string) error {
+	if err := supportedProvider(provider); err != nil {
+		return err
+	}
+	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		// Lock the row first, in a statement of its own. It waits for any mapping in flight (MapGroup
+		// holds the row until it commits), and the delete below is then a NEW statement that sees the
+		// group that mapping created. A single DELETE with the check inside it is not enough: it would
+		// wait for the mapping too, and then delete on the strength of a check it made before waiting.
+		if _, err := q.LockIdpSyncConfigForRemoval(ctx, sqlc.LockIdpSyncConfigForRemovalParams{OrgID: orgID, Provider: provider}); errors.Is(err, pgx.ErrNoRows) {
+			return apierr.NotFound("idp_sync_not_configured", "directory sync is not configured for this provider")
+		} else if err != nil {
+			return err
+		}
+		row, err := q.DeleteIdpSyncConfigWithoutGroups(ctx, sqlc.DeleteIdpSyncConfigWithoutGroupsParams{OrgID: orgID, Provider: provider})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The row is locked and was not deleted: a group is still mapped.
+			return apierr.New(http.StatusConflict, "groups_mapped", "Un-map every group before removing directory sync.")
+		}
+		if err != nil {
+			return err
+		}
+		return s.humanAudit(ctx, q, orgID, "idp_sync.config_removed", "idp_sync_config", provider,
+			map[string]any{"provider": provider, "client_id": row.ClientID})
+	})
+}
+
 // Health returns the two-tier sync health (derived at read time).
 func (s *Service) Health(ctx context.Context, orgID uuid.UUID, provider string) (idpsyncspec.HealthView, error) {
 	if err := supportedProvider(provider); err != nil {
@@ -214,6 +262,9 @@ func (s *Service) Health(ctx context.Context, orgID uuid.UUID, provider string) 
 		ProvisioningAllowed: s.mayProvision(),
 		Provider:            v.Provider, SyncHealth: v.SyncHealth, LastSyncOk: v.LastSyncOk,
 		LastSyncAt: v.LastSyncAt, LastSyncError: v.LastSyncError,
+		// Derived, not stored: a failed credential check records one of CredentialCheckReasons and
+		// nothing else does, so the recorded sentence says where the last sync stopped.
+		CredentialCheckFailed: !v.LastSyncOk && IsCredentialCheckReason(v.LastSyncError),
 	}, nil
 }
 
@@ -271,6 +322,13 @@ func (s *Service) reconcileConfig(ctx context.Context, cfg sqlc.IdpSyncConfig) e
 	prov, err := s.factory(cfg, string(secret))
 	if err != nil {
 		msg := "provider unavailable: " + err.Error()
+		// SSO-UX-1 D9: a credential the client cannot even be built from (service-account JSON that is
+		// not one) is recorded under its sentence.
+		var failure *DirectoryError
+		if errors.As(err, &failure) {
+			msg = failure.Reason
+			s.logDirectoryFailure("idp_sync_credential_unusable", cfg.OrgID, cfg.Provider, failure)
+		}
 		_ = s.RecordResult(ctx, cfg.OrgID, cfg.Provider, false, false, msg, s.now())
 		return err
 	}
@@ -286,7 +344,110 @@ func (s *Service) reconcileConfig(ctx context.Context, cfg sqlc.IdpSyncConfig) e
 	// reconcile takes — the scheduled poll and the operator's manual Trigger both land here. A gate on
 	// Trigger alone would leave the poller ungated, which is the shape the story paper names.
 	r := NewReconciler(prov, s, s.deprov, s.now).WithProvisioningGate(s.mayProvision)
-	return r.ReconcileConfig(ctx, cfg.OrgID, cfg.Provider)
+	err = r.ReconcileConfig(ctx, cfg.OrgID, cfg.Provider)
+	// SSO-UX-1 D9: the reconciler recorded the reason sentence. What the directory answered is logged
+	// here and nowhere else; "Sync now" discards this error and answers with the health.
+	var failure *DirectoryError
+	if errors.As(err, &failure) {
+		s.logDirectoryFailure("idp_sync_credential_check_failed", cfg.OrgID, cfg.Provider, failure)
+	}
+	return err
+}
+
+// logDirectoryFailure writes what the directory answered to the server log. The answer can name the
+// tenant and the application and carries the provider's trace IDs, which is what support needs and what
+// the console must not show.
+func (s *Service) logDirectoryFailure(event string, orgID uuid.UUID, provider string, failure *DirectoryError) {
+	if s.logger == nil {
+		return
+	}
+	s.logger.Warn(event,
+		slog.String("org_id", orgID.String()), slog.String("provider", provider),
+		slog.String("reason", failure.Reason), slog.String("detail", applog.SafeText(failure.Detail)))
+}
+
+// ── the directory's groups (SSO-UX-1 D10) ────────────────────────────────────────
+
+// DirectoryGroups lists up to MaxDirectoryGroups groups of the organization's directory whose name
+// starts with q, sorted by name, each marked when it is already mapped in this organization. It reads
+// with the stored directory credential and needs only what a sync already needs.
+//
+// It is a read for the mapping form, not a sync: nothing is recorded on the configuration's health. A
+// directory that refuses or cannot be reached is 502 directory_unavailable, whose message is the reason
+// sentence; what the directory answered goes to the server log.
+func (s *Service) DirectoryGroups(ctx context.Context, orgID uuid.UUID, provider, q string) ([]idpsyncspec.DirectoryGroup, error) {
+	if err := supportedProvider(provider); err != nil {
+		return nil, err
+	}
+	q = strings.TrimSpace(q)
+	if utf8.RuneCountInString(q) > MaxDirectoryGroups {
+		return nil, apierr.BadRequest("invalid_request", "q is at most 100 characters")
+	}
+	if strings.ContainsFunc(q, unicode.IsControl) {
+		return nil, apierr.BadRequest("invalid_request", "q must not contain control characters")
+	}
+	cfg, err := s.q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: orgID, Provider: provider})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierr.NotFound("idp_sync_not_configured", "directory sync is not configured for this provider")
+	}
+	if err != nil {
+		return nil, err
+	}
+	secret, err := s.sealer.Open(string(cfg.SecretSealed))
+	if err != nil {
+		return nil, errors.New("credential decrypt failed")
+	}
+	unavailable := func(event string, cause error) error {
+		failure := asDirectoryError(cause)
+		s.logDirectoryFailure(event, orgID, provider, failure)
+		return apierr.New(http.StatusBadGateway, "directory_unavailable", failure.Reason)
+	}
+	prov, err := s.factory(cfg, string(secret))
+	if err != nil {
+		// Only an unreadable credential has a sentence of its own here; any other reason the client
+		// could not be built is the server's and stays an internal error.
+		var failure *DirectoryError
+		if errors.As(err, &failure) {
+			return nil, unavailable("idp_sync_credential_unusable", err)
+		}
+		return nil, err
+	}
+	// One listing is one token request and one page of groups, and a person is waiting on it. It is
+	// bounded here, whatever the directory does; the clients pass this context to every request.
+	listCtx, cancel := context.WithTimeout(ctx, s.listTimeout)
+	found, err := prov.ListGroups(listCtx, q)
+	timedOut := errors.Is(listCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	cancel()
+	if err != nil {
+		if timedOut {
+			failure := asDirectoryError(err)
+			err = &DirectoryError{Reason: ReasonDirectoryListTimeout, Detail: "no answer within " + s.listTimeout.String() + ": " + failure.Detail}
+		}
+		return nil, unavailable("idp_sync_directory_groups_failed", err)
+	}
+	mapped, err := s.ListIdpSyncGroups(ctx, orgID, provider)
+	if err != nil {
+		return nil, err
+	}
+	isMapped := make(map[string]bool, len(mapped))
+	for _, g := range mapped {
+		isMapped[g.IdpGroupID] = true
+	}
+	out := make([]idpsyncspec.DirectoryGroup, 0, len(found))
+	for _, g := range found {
+		out = append(out, idpsyncspec.DirectoryGroup{ID: g.ID, Name: g.Name, Mapped: isMapped[g.ID]})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if a != b {
+			return a < b
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > MaxDirectoryGroups {
+		out = out[:MaxDirectoryGroups]
+	}
+	return out, nil
 }
 
 // ── group mapping (the port) ─────────────────────────────────────────────────────
@@ -303,16 +464,20 @@ func (s *Service) MapGroup(ctx context.Context, orgID uuid.UUID, provider string
 	if in.GroupID != nil && strings.TrimSpace(in.Name) != "" {
 		return sqlc.UserGroup{}, apierr.BadRequest("invalid_request", "provide either name (create) or group_id (bind), not both")
 	}
-	// A config must exist first (the mapping references a configured provider).
-	if _, err := s.q.GetIdpSyncConfig(ctx, sqlc.GetIdpSyncConfigParams{OrgID: orgID, Provider: provider}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return sqlc.UserGroup{}, apierr.BadRequest("idp_sync_not_configured", "configure the provider credential before mapping groups")
-		}
-		return sqlc.UserGroup{}, err
-	}
-
 	var out sqlc.UserGroup
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		// A config must exist first (the mapping references a configured provider), and it must still
+		// exist when this transaction commits. The row is read here, inside the transaction, with a
+		// lock that a removal cannot pass (SSO-UX-1 D16): a removal that got there first has finished
+		// and the row is gone; one that comes later waits for this mapping and is then refused because
+		// a group is mapped. Checked outside the transaction, the two could interleave and leave a
+		// directory-managed group with no configuration. Both paths below, create and bind, are covered.
+		if _, e := q.GetIdpSyncConfigForMapping(ctx, sqlc.GetIdpSyncConfigForMappingParams{OrgID: orgID, Provider: provider}); e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				return apierr.BadRequest("idp_sync_not_configured", "configure the provider credential before mapping groups")
+			}
+			return e
+		}
 		var e error
 		if in.GroupID != nil {
 			// BIND an existing group. Refuse-unless-empty (D1): a populated manual group cannot flip.
@@ -339,7 +504,10 @@ func (s *Service) MapGroup(ctx context.Context, orgID uuid.UUID, provider string
 			if errors.Is(e, pgx.ErrNoRows) { // lost the manual race
 				return apierr.Conflict("group_already_synced", "group is already directory-managed")
 			}
-			return conflictIfDup(e)
+			if e = conflictIfDup(e); e != nil {
+				return e
+			}
+			return s.auditGroupMapped(ctx, q, orgID, provider, out, false)
 		}
 		// CREATE a new idp_sync group.
 		name := strings.TrimSpace(in.Name)
@@ -349,9 +517,25 @@ func (s *Service) MapGroup(ctx context.Context, orgID uuid.UUID, provider string
 		out, e = q.CreateIdpSyncGroup(ctx, sqlc.CreateIdpSyncGroupParams{
 			OrgID: orgID, Name: name, IdpProvider: &provider, IdpGroupID: &in.IdpGroupID,
 		})
-		return conflictIfDup(e)
+		if e = conflictIfDup(e); e != nil {
+			return e
+		}
+		return s.auditGroupMapped(ctx, q, orgID, provider, out, true)
 	})
 	return out, err
+}
+
+// auditGroupMapped records idp_sync.group_mapped in the transaction of the mapping, the counterpart of
+// idp_sync.group_unmapped. Mapping decides whose devices a group's rules reach from the next sync on, and
+// until SSO-UX-1 it was the one step of directory sync that left no record. created says whether a new
+// Tunnex group was made for the directory group or an existing empty one was bound to it.
+func (s *Service) auditGroupMapped(ctx context.Context, q *sqlc.Queries, orgID uuid.UUID, provider string, group sqlc.UserGroup, created bool) error {
+	idpGroupID := ""
+	if group.IdpGroupID != nil {
+		idpGroupID = *group.IdpGroupID
+	}
+	return s.humanAudit(ctx, q, orgID, "idp_sync.group_mapped", "user_group", group.ID.String(),
+		map[string]any{"provider": provider, "idp_group_id": idpGroupID, "group_id": group.ID.String(), "group_name": group.Name, "created": created})
 }
 
 // UnmapGroup reverts an idp_sync group to a plain, empty manual group + pushes (its members leave).

@@ -21,7 +21,8 @@ type flowState struct {
 	PortalURL string    `json:"portal_url,omitempty"`
 	// SSO-SEC-1 D8: the hash of the value only the starting browser holds.
 	BrowserHash [32]byte `json:"browser_hash"`
-	// Mode is "login" or "link"; Actor is the signed-in account a link flow belongs to (D5).
+	// Mode is "login", "link" or "test"; Actor is the signed-in account a link flow (SSO-SEC-1 D5) or a
+	// test flow (SSO-UX-1 D15) belongs to.
 	Mode  string    `json:"mode,omitempty"`
 	Actor uuid.UUID `json:"actor,omitempty"`
 }
@@ -29,6 +30,7 @@ type flowState struct {
 const (
 	flowModeLogin = "login"
 	flowModeLink  = "link"
+	flowModeTest  = "test"
 )
 
 // ErrFlowBrowser indicates a callback from a browser other than the one that started the flow.

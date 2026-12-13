@@ -60,18 +60,18 @@ test("S4.5 — the SSO config payload surfaces the fingerprint and NO client sec
   // while asserting Microsoft's payload under Google's name.
   await page
     .getByTestId("sso-row-google")
-    .getByRole("button", { name: /Replace config|Configure/ })
+    // SSO-UX-1 D8: "Manage" when a provider is configured (the seeded Google is), "Configure" when not.
+    .getByRole("button", { name: /^(Manage|Configure)$/ })
     .click();
   // The seeded google config renders its client id and the proof-of-storage
   // fingerprint — and NOTHING that is or contains the secret.
-  // ⛔ NO CLIENT-ID ASSERTION HERE, AND ITS REMOVAL IS THE POINT. This read
-  // `getByLabel("Client ID").first()`, and Google's row renders NO client-id field at all — the field is
-  // gated to `provider === "microsoft"` (unchanged on main). getByLabel is a case-insensitive SUBSTRING, so
-  // `.first()` was silently resolving to MICROSOFT's "Microsoft client ID" input and asserting Google's
-  // seeded value against it. It never ran on CI to notice: see the vacuity note at the top of this file.
-  //
-  // What Google's row actually proves is what this test is named for — the fingerprint is shown and the
-  // secret is not.
+  // ⛔ THE CLIENT ID IS ASSERTED BY ITS FULL, PROVIDER-SCOPED LABEL. This once read
+  // `getByLabel("Client ID").first()`: getByLabel is a case-insensitive SUBSTRING, so with both providers
+  // on the page `.first()` depended on their order. Each provider's field is labelled with its own name
+  // ("Google client ID", "Microsoft client ID"), and only Google's dialog is open here.
+  await expect(page.getByLabel("Google client ID", { exact: true })).toHaveValue(
+    SEEDED_CLIENT_ID,
+  );
   await expect(page.getByText(/stored secret fingerprint:/i)).toBeVisible();
   await expect(page.getByText(SEEDED_SECRET)).toHaveCount(0);
 

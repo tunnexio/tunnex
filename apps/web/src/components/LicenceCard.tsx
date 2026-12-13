@@ -4,7 +4,6 @@ import { api, type LicenseStatus } from "../lib/api";
 import { useLicenceResource } from "../lib/licenceResource";
 import {
   Button,
-  ErrorText,
   Input,
   SettingDialogRow,
   SettingValue,
@@ -315,7 +314,6 @@ export function LicenceCard({
             value={key}
             onChange={(e) => setKey(e.target.value)}
           />
-          {error && <ErrorText>{error}</ErrorText>}
           {/* ⚠ Says the thing an operator most needs to know before pasting into a live system. */}
           <p className="text-explainer text-ink-tertiary">
             Takes effect immediately. No restart.

@@ -38,9 +38,7 @@ func (s apiServer) ListSsoConnections(ctx context.Context, req api.ListSsoConnec
 	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgView); e != nil {
 		return nil, e
 	}
-	if e := s.requireSSOAdmin(); e != nil {
-		return nil, e
-	}
+	// SSO-UX-1 D21: listing is not licence-gated, so that what exists can be shown and turned off.
 	svc, e := s.connectionService()
 	if e != nil {
 		return nil, e
@@ -76,11 +74,46 @@ func (s apiServer) SaveSsoConnection(ctx context.Context, req api.SaveSsoConnect
 	}
 	return api.SaveSsoConnection200JSONResponse(s.connectionViewContext(ctx, c)), nil
 }
-func (s apiServer) ActivateSsoConnection(ctx context.Context, req api.ActivateSsoConnectionRequestObject) (api.ActivateSsoConnectionResponseObject, error) {
+
+// GetSsoConnectionUsage implements GET …/sso-connections/{connectionId}/usage (SSO-UX-1 D16): who signs
+// in through a connection, for the confirmation of removing it. Permission of saving one.
+func (s apiServer) GetSsoConnectionUsage(ctx context.Context, req api.GetSsoConnectionUsageRequestObject) (api.GetSsoConnectionUsageResponseObject, error) {
 	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); e != nil {
 		return nil, e
 	}
-	if e := s.requireSSOAdmin(); e != nil {
+	// SSO-UX-1 D21: not licence-gated; it is the confirmation of a removal, which is not either.
+	svc, e := s.connectionService()
+	if e != nil {
+		return nil, e
+	}
+	usage, e := svc.ConnectionUsage(ctx, req.OrgId, req.ConnectionId)
+	if e != nil {
+		return nil, e
+	}
+	return api.GetSsoConnectionUsage200JSONResponse{LinkedPeople: usage.LinkedPeople, WithoutPassword: usage.WithoutPassword}, nil
+}
+
+// RemoveSsoConnection implements DELETE …/sso-connections/{connectionId} (SSO-UX-1 D16), with the
+// permission of the PUT beside it. The service refuses a connection that is enabled or that
+// directory sync is bound to.
+func (s apiServer) RemoveSsoConnection(ctx context.Context, req api.RemoveSsoConnectionRequestObject) (api.RemoveSsoConnectionResponseObject, error) {
+	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); e != nil {
+		return nil, e
+	}
+	// ⛔ NOT LICENCE-GATED (SSO-UX-1 D21): removing reduces who can sign in.
+	svc, e := s.connectionService()
+	if e != nil {
+		return nil, e
+	}
+	p, _ := authctx.PrincipalFrom(ctx)
+	if e = svc.RemoveConnection(ctx, p.UserID, req.OrgId, req.ConnectionId); e != nil {
+		return nil, e
+	}
+	return api.RemoveSsoConnection204Response{}, nil
+}
+
+func (s apiServer) ActivateSsoConnection(ctx context.Context, req api.ActivateSsoConnectionRequestObject) (api.ActivateSsoConnectionResponseObject, error) {
+	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); e != nil {
 		return nil, e
 	}
 	svc, e := s.connectionService()
@@ -89,6 +122,13 @@ func (s apiServer) ActivateSsoConnection(ctx context.Context, req api.ActivateSs
 	}
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body required")
+	}
+	// SSO-UX-1 D21: turning a connection ON is licence-gated, turning it OFF is not. This call carries
+	// the revision and the switch and nothing else, so a disable cannot change anything besides.
+	if req.Body.Enabled {
+		if e := s.requireSSOAdmin(); e != nil {
+			return nil, e
+		}
 	}
 	p, _ := authctx.PrincipalFrom(ctx)
 	c, e := svc.ActivateConnection(ctx, p.UserID, req.OrgId, req.ConnectionId, req.Body.Revision, req.Body.Enabled)
@@ -177,12 +217,16 @@ func (s apiServer) SsoConnectionCallback(ctx context.Context, req api.SsoConnect
 	if p != nil && (p.AuthMethod == authctx.AuthSSO || p.AuthMethod == authctx.AuthLocalPassword) {
 		actor = p.UserID
 	}
+	// SSO-UX-1 D11: as the Google and Microsoft callback. The provider's `error` means no sign-in; a
+	// code sent with it is not exchanged, and the flow is still used up.
+	providerError := providerCallbackError(req.Params.Error)
 	code := ""
-	if req.Params.Code != nil {
+	if req.Params.Code != nil && providerError == "" {
 		code = *req.Params.Code
 	}
 	binding := connectionFlowBinding(ctx, req.Params.TnxOidcFlow)
 	result, e := svc.CompleteConnection(accountAuditContext(ctx), code, req.Params.State, binding, actor)
+	e = providerRefusal(ctx, "connection", providerError, req.Params.ErrorDescription, e)
 	return s.completeSSOConnectionResponse(ctx, result, e)
 }
 
@@ -202,8 +246,22 @@ func (s apiServer) completeSSOConnectionResponse(ctx context.Context, result sso
 	if e != nil {
 		return connectionCallbackResponse{location: connectionFailureReturnURL(portalURL, result.ConnectionID, result.Next, e), secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: connectionFlowCookieName(ctx)}, nil
 	}
+	// SSO-UX-1 D18, as the Google and Microsoft callback: a verified sign-in that cannot be finished
+	// returns to the sign-in page with sso_unavailable and the connection, and the cause is logged.
+	// No session exists at any of these points and no session cookie is set.
+	unavailable := func(step string, cause error) (api.SsoConnectionCallbackResponseObject, error) {
+		logSSOUnavailable(ctx, "connection", step, result.UserID, cause)
+		refusal := apierr.New(http.StatusServiceUnavailable, "sso_unavailable", "company sign-in is not available right now")
+		return connectionCallbackResponse{location: connectionFailureReturnURL(portalURL, result.ConnectionID, result.Next, refusal), secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: connectionFlowCookieName(ctx)}, nil
+	}
+	if result.AppAuthEpoch <= 0 {
+		return unavailable("authority", errors.New("sign-in authority unavailable"))
+	}
 	if e = s.auditSignIn(ctx, result.UserID, accountaudit.MethodSSO); e != nil {
-		return nil, e
+		return unavailable("audit", e)
+	}
+	if s.sessions == nil {
+		return unavailable("session", errors.New("session store unavailable"))
 	}
 	var sess session.Session
 	if result.MFAVerifiedAt.IsZero() {
@@ -212,7 +270,7 @@ func (s apiServer) completeSSOConnectionResponse(ctx context.Context, result sso
 		sess, e = s.sessions.CreateWithMFAAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch, result.MFAVerifiedAt, "sso_mfa")
 	}
 	if e != nil {
-		return nil, e
+		return unavailable("session", e)
 	}
 	return connectionCallbackResponse{location: ssoSuccessURL(portalURL, result.Next), sess: sess, login: true, secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: connectionFlowCookieName(ctx)}, nil
 }
@@ -256,7 +314,13 @@ func connectionErrorCode(err error) string {
 	var e *apierr.Error
 	if errors.As(err, &e) {
 		switch e.Code {
-		case "directory_membership_required", "directory_identity_conflict", "invalid_state", "sso_test_stale", "sso_discovery_failed", "sso_verification_failed", "sso_link_required", "sso_consent_denied", "forbidden", "account_deactivated":
+		case "directory_membership_required", "directory_identity_conflict", "invalid_state", "sso_test_stale", "sso_discovery_failed", "sso_verification_failed", "sso_link_required", "sso_consent_denied", "forbidden", "account_deactivated",
+			// SSO-UX-1 D11. The provider's refusal and an unverified email are decided before any
+			// account is looked up. sso_not_configured is a connection that is gone or disabled.
+			// edition_required is the answer to a person with no account when the licence has lapsed;
+			// sso_link_required already told an existing account apart from that, so nothing new is said.
+			"sso_provider_refused", "idp_email_unverified", "sso_not_configured", "edition_required",
+			"sso_unavailable": // SSO-UX-1 D18: the session could not be made after a verified sign-in
 			return e.Code
 		}
 	}

@@ -229,6 +229,26 @@ func TestRBAC1NetworkAdminCannotAdministerPolicy(t *testing.T) {
 			_, e := s.MapIdpGroup(ctx, api.MapIdpGroupRequestObject{OrgId: org, Provider: "google", Body: &api.MapIdpGroupJSONRequestBody{IdpGroupId: "g"}})
 			return e
 		},
+		"remove directory sync": func() error {
+			_, e := s.RemoveIdpSyncConfig(ctx, api.RemoveIdpSyncConfigRequestObject{OrgId: org, Provider: "google"})
+			return e
+		},
+		"test sign-in": func() error {
+			_, e := s.TestSsoProvider(ctx, api.TestSsoProviderRequestObject{OrgId: org, Provider: "google"})
+			return e
+		},
+		"remove sign-in": func() error {
+			_, e := s.RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"})
+			return e
+		},
+		"remove connection": func() error {
+			_, e := s.RemoveSsoConnection(ctx, api.RemoveSsoConnectionRequestObject{OrgId: org, ConnectionId: uuid.New()})
+			return e
+		},
+		"list directory groups": func() error {
+			_, e := s.ListIdpDirectoryGroups(ctx, api.ListIdpDirectoryGroupsRequestObject{OrgId: org, Provider: "google"})
+			return e
+		},
 		"enforce MFA": func() error {
 			_, e := s.SetMfaEnforce(ctx, api.SetMfaEnforceRequestObject{OrgId: org, Body: &api.SetMfaEnforceJSONRequestBody{Enforce: false}})
 			return e

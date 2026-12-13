@@ -52,7 +52,9 @@ test("owner sees org settings; SSO config is gated to the enterprise edition", a
   // The enterprise notes live in Authentication now — one section at a time (the settings rail).
   await openSection(page, "Authentication");
   await expect(
-    page.getByText("Google and Microsoft sign-in require an Enterprise plan."),
+    page.getByText(
+      "Google, Microsoft, Okta and OpenID Connect sign-in require an Enterprise plan.",
+    ),
   ).toBeVisible();
   await expect(
     page.getByText("Organization-wide enforcement requires an Enterprise plan."),

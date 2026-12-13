@@ -534,6 +534,10 @@ type Querier interface {
 	// via its org). Clears a device's live status (on revoke) so a revoked device
 	// never reports stale online/handshake via the API.
 	DeleteDeviceStatus(ctx context.Context, deviceID uuid.UUID) error
+	// SSO-UX-1 D16: remove a provider's configuration and its sealed secret. Only a disabled one is removed,
+	// in the statement itself, so a configuration enabled at the same moment is not deleted. Rows of
+	// sso_provider_identities are not touched: configuring the same tenant again lets the same people sign in.
+	DeleteDisabledSSOConfig(ctx context.Context, arg DeleteDisabledSSOConfigParams) (SsoConfig, error)
 	// lint:cross-org — housekeeping sweep over every organization; it selects by age only and returns nothing.
 	DeleteExpiredAgentMCPConnectionPreviews(ctx context.Context, cutoff time.Time) (int64, error)
 	// The expiry sweeper (S7.5.4 story-end AMENDMENT — delete-on-sweep, replaced linger). A
@@ -553,6 +557,10 @@ type Querier interface {
 	DeleteExpiredRekeyChallenges(ctx context.Context) (int64, error)
 	// Clear a group's membership (used on un-map, after the origin flip back to manual).
 	DeleteGroupMembersByGroup(ctx context.Context, arg DeleteGroupMembersByGroupParams) (int64, error)
+	// SSO-UX-1 D16: remove a directory-sync configuration and its sealed credential. Refused, in the
+	// statement itself, while any group of the organization is still mapped to this provider. For Okta the
+	// row is also what binds the directory to its sign-in connection, so deleting it releases that binding.
+	DeleteIdpSyncConfigWithoutGroups(ctx context.Context, arg DeleteIdpSyncConfigWithoutGroupsParams) (IdpSyncConfig, error)
 	// lint:cross-org — keyed by consumed_node_id, which the caller resolved from an org-scoped node row.
 	// Cleans the enrolment token that produced a gateway being deleted (S12.12 D2).
 	//
@@ -601,6 +609,11 @@ type Querier interface {
 	// Returns rows-affected so the caller can tell "no such node" from "that node is not revoked" instead of
 	// reporting a success that deleted nothing.
 	DeleteRevokedNode(ctx context.Context, arg DeleteRevokedNodeParams) (int64, error)
+	// SSO-UX-1 D16: only a disabled connection is removed. idp_sync_configs references it with ON DELETE
+	// RESTRICT, so a connection that directory sync is bound to cannot be deleted even by mistake.
+	DeleteSSOConnection(ctx context.Context, arg DeleteSSOConnectionParams) (int64, error)
+	// SSO-UX-1 D16: the links of one connection of one organization. People are not deleted.
+	DeleteSSOConnectionIdentities(ctx context.Context, arg DeleteSSOConnectionIdentitiesParams) (int64, error)
 	// lint:cross-org SSO-SEC-1 D4: attached or linked once, never attached by email again.
 	DeleteSSOLegacyAttachCandidate(ctx context.Context, userID uuid.UUID) error
 	// SSO-SEC-1 D5: linking again replaces the person's earlier identity for this provider.
@@ -621,6 +634,9 @@ type Querier interface {
 	// lint:cross-org -- Offline installation recovery advances every retained serving pointer and clears withdrawal proof before the full monotonic wait.
 	DisableAllAppAccessServingPublications(ctx context.Context) (int64, error)
 	DisableAppAccessServingPublication(ctx context.Context, arg DisableAppAccessServingPublicationParams) (int64, error)
+	// SSO-UX-1 D21: turn a provider's sign-in off and write nothing else. This is the one thing a save may
+	// do with a lapsed licence, so it is a statement that cannot do more.
+	DisableSSOConfig(ctx context.Context, arg DisableSSOConfigParams) (SsoConfig, error)
 	DisconnectAgentMCPOAuthConnection(ctx context.Context, arg DisconnectAgentMCPOAuthConnectionParams) (int64, error)
 	// lint:cross-org — the device was just inserted in this same org-scoped transaction;
 	// the device ID is not an authorization input and this existence check does not
@@ -804,6 +820,11 @@ type Querier interface {
 	// these to converge group_members(origin='idp_sync') — NEVER touching manual rows (disjoint by D1).
 	// ── sync configs (per org, per provider) ─────────────────────────────────────────
 	GetIdpSyncConfig(ctx context.Context, arg GetIdpSyncConfigParams) (IdpSyncConfig, error)
+	// Read the configuration inside a transaction that is about to depend on it (mapping a group, importing
+	// a directory member) and hold it against removal until that transaction ends. FOR KEY SHARE conflicts
+	// with the row lock a DELETE takes (and with LockIdpSyncConfigForRemoval) and with nothing else: a sync
+	// recording its result or a credential being replaced is not held up.
+	GetIdpSyncConfigForMapping(ctx context.Context, arg GetIdpSyncConfigForMappingParams) (IdpSyncConfig, error)
 	// lint:cross-org — the token hash IS the authorization key; lookup is by token,
 	// not org. Callers must still check expires_at/accepted_at/revoked_at (single-use).
 	GetInvitationByTokenHash(ctx context.Context, tokenHash []byte) (Invitation, error)
@@ -1851,6 +1872,10 @@ type Querier interface {
 	// resize never waits on the owner key, so no inversion/deadlock.
 	LockDeviceKey(ctx context.Context, dollar_1 string) error
 	LockDirectoryMappedGroup(ctx context.Context, arg LockDirectoryMappedGroupParams) (UserGroup, error)
+	// The first statement of a removal. It waits for every transaction that holds the row for mapping, so
+	// the statement that follows sees the groups they mapped; and it makes every later mapping wait for the
+	// removal and then find no configuration.
+	LockIdpSyncConfigForRemoval(ctx context.Context, arg LockIdpSyncConfigForRemovalParams) (IdpSyncConfig, error)
 	LockLatestLifecycleInstallOperationForOrg(ctx context.Context, arg LockLatestLifecycleInstallOperationForOrgParams) (NodeLifecycleInstallOperation, error)
 	LockLifecycleJoinTokenForOrg(ctx context.Context, arg LockLifecycleJoinTokenForOrgParams) (NodeJoinToken, error)
 	// Settings are user-facing configuration and may only change for a live tenant.
@@ -2200,6 +2225,9 @@ type Querier interface {
 	// lint:cross-org -- Offline listeners-stopped recovery CAS; database UUID alone does not detect rollback of its own backup.
 	RotateAppAccessInstallationAuthority(ctx context.Context, expectedVersion int64) (AppAccessInstallationAuthority, error)
 	RunningAppAccessChecks(ctx context.Context, arg RunningAppAccessChecksParams) ([]AppAccessOriginCheck, error)
+	// SSO-UX-1 D16: how many people sign in through this connection of this organization, and how many of
+	// them have no password and so need an invitation or a password reset when it is removed.
+	SSOConnectionUsage(ctx context.Context, arg SSOConnectionUsageParams) (SSOConnectionUsageRow, error)
 	SaveConnectivityProfile(ctx context.Context, arg SaveConnectivityProfileParams) (ConnectivityProfile, error)
 	SaveConnectivitySnapshot(ctx context.Context, arg SaveConnectivitySnapshotParams) (ConnectivitySession, error)
 	SaveSSOConnection(ctx context.Context, arg SaveSSOConnectionParams) (SsoConnection, error)
@@ -2401,6 +2429,9 @@ type Querier interface {
 	// Slug is immutable after creation (S1.2); only name is updatable here.
 	UpdateOrganizationName(ctx context.Context, arg UpdateOrganizationNameParams) (Organization, error)
 	UpdateResource(ctx context.Context, arg UpdateResourceParams) (Resource, error)
+	// SSO-UX-1 D6: a save that carries no secret changes everything else and keeps the stored sealed secret
+	// and its fingerprint. No row means there is no secret to keep; the caller refuses the save.
+	UpdateSSOConfigKeepSecret(ctx context.Context, arg UpdateSSOConfigKeepSecretParams) (SsoConfig, error)
 	UpdateUserGroup(ctx context.Context, arg UpdateUserGroupParams) (UserGroup, error)
 	// AI-SEC-2: once the gateway has observed this device, a list reported by the
 	// agent host never replaces it. No row is returned in that case.

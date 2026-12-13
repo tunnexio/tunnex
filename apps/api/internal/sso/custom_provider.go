@@ -81,9 +81,19 @@ func (t httpsOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp.Body = &boundedOIDCBody{Reader: io.LimitReader(resp.Body, 1<<20), Closer: resp.Body}
 	return resp, nil
 }
+
+// ErrEmailUnverified is returned by a code exchange when the provider identified the person and states
+// that their email is not verified. SSO-UX-1 D11: the sign-in page tells the person exactly that
+// (idp_email_unverified) where it used to read as a failed verification. Nothing about an account is
+// looked up before this is decided.
+var ErrEmailUnverified = errors.New("the identity provider has not verified this email address")
+
 func customNormalizer(r RawClaims) (Identity, error) {
-	if strings.TrimSpace(r.Sub) == "" || len(r.Sub) > 255 || strings.TrimSpace(r.Email) == "" || !r.EmailVerified {
+	if strings.TrimSpace(r.Sub) == "" || len(r.Sub) > 255 || strings.TrimSpace(r.Email) == "" {
 		return Identity{}, errors.New("custom OIDC requires subject and verified email")
+	}
+	if !r.EmailVerified {
+		return Identity{}, ErrEmailUnverified
 	}
 	return Identity{Subject: r.Sub, Email: r.Email, EmailVerified: true, Name: r.Name}, nil
 }

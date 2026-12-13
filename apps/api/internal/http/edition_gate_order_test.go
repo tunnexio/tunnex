@@ -70,10 +70,12 @@ var expectedEntitlementHandlers = map[string]string{
 	"TestSsoConnection":           "named feature: sso connections",
 	"ListAvailableSsoConnections": "named feature: sso connections",
 	"LinkSsoConnection":           "named feature: sso connections",
+	"GetSsoConnectionUsage":       "named feature: sso connections",
+	"RemoveSsoConnection":         "named feature: sso connections",
 
-	"PutIdpSyncConfig": "named plan", "GetIdpSyncHealth": "named plan", "TriggerIdpSync": "named plan", "MapIdpGroup": "named plan", "UnmapIdpGroup": "named plan",
+	"PutIdpSyncConfig": "named plan", "GetIdpSyncHealth": "named plan", "TriggerIdpSync": "named plan", "MapIdpGroup": "named plan", "UnmapIdpGroup": "named plan", "ListIdpDirectoryGroups": "named plan", "RemoveIdpSyncConfig": "named plan",
 	"GetMfaEnforce": "named plan", "SetMfaEnforce": "named plan", "AdminResetMfa": "named plan",
-	"StartSsoLogin": "named plan", "SsoCallback": "named plan", "SetSsoConfig": "named plan", "GetSsoConfig": "named plan",
+	"StartSsoLogin": "named plan", "SsoCallback": "named plan", "SetSsoConfig": "named plan", "GetSsoConfig": "named plan", "TestSsoProvider": "named plan", "RemoveSsoConfig": "named plan",
 	"ListAccessEvents": "named plan", "GetAccessLogHealth": "named plan",
 	"GetAccessEventRetention": "named plan", "UpdateAccessEventRetention": "named plan", "RunAccessEventPrune": "named plan",
 	"ListAgents":                  "named feature: agent_jit_access filter",
@@ -120,6 +122,14 @@ var postHistoricalEntitlementHandlers = map[string]string{
 	"GetAccessEventRetention":         "named plan",
 	"UpdateAccessEventRetention":      "named plan",
 	"RunAccessEventPrune":             "named plan",
+	// SSO-UX-1 D10: the directory's groups, for the mapping form. Same permission and gate as MapIdpGroup.
+	"ListIdpDirectoryGroups": "named plan",
+	// SSO-UX-1 D15, D16: test sign-in and the three removals, each gated as the save beside it.
+	"TestSsoProvider":       "named plan",
+	"RemoveSsoConfig":       "named plan",
+	"RemoveIdpSyncConfig":   "named plan",
+	"GetSsoConnectionUsage": "named feature: sso connections",
+	"RemoveSsoConnection":   "named feature: sso connections",
 }
 
 var (
@@ -246,8 +256,8 @@ func TestHistoricalEntitlementLedgerReconcilesToOneBinaryInventory(t *testing.T)
 			}
 		}
 	}
-	if legacy != 17 || features != 21 {
-		t.Fatalf("entitlement reconciliation is %d named-plan + %d feature; expected 17 named-plan + 21 feature", legacy, features)
+	if legacy != 21 || features != 23 {
+		t.Fatalf("entitlement reconciliation is %d named-plan + %d feature; expected 21 named-plan + 23 feature", legacy, features)
 	}
 	for name, classification := range seen {
 		if classification == "Community-core" {

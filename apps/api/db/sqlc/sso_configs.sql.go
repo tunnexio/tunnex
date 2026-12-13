@@ -11,6 +11,39 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteDisabledSSOConfig = `-- name: DeleteDisabledSSOConfig :one
+DELETE FROM sso_configs
+WHERE org_id = $1 AND provider = $2 AND enabled = false
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
+`
+
+type DeleteDisabledSSOConfigParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// SSO-UX-1 D16: remove a provider's configuration and its sealed secret. Only a disabled one is removed,
+// in the statement itself, so a configuration enabled at the same moment is not deleted. Rows of
+// sso_provider_identities are not touched: configuring the same tenant again lets the same people sign in.
+func (q *Queries) DeleteDisabledSSOConfig(ctx context.Context, arg DeleteDisabledSSOConfigParams) (SsoConfig, error) {
+	row := q.db.QueryRow(ctx, deleteDisabledSSOConfig, arg.OrgID, arg.Provider)
+	var i SsoConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.ClientSecretSealed,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantID,
+		&i.SecretFingerprint,
+		&i.AllowedDomains,
+	)
+	return i, err
+}
+
 const deleteSSOLegacyAttachCandidate = `-- name: DeleteSSOLegacyAttachCandidate :exec
 DELETE FROM sso_legacy_attach_candidates WHERE user_id = $1
 `
@@ -36,6 +69,39 @@ type DeleteSSOProviderIdentityForUserParams struct {
 func (q *Queries) DeleteSSOProviderIdentityForUser(ctx context.Context, arg DeleteSSOProviderIdentityForUserParams) error {
 	_, err := q.db.Exec(ctx, deleteSSOProviderIdentityForUser, arg.OrgID, arg.Provider, arg.UserID)
 	return err
+}
+
+const disableSSOConfig = `-- name: DisableSSOConfig :one
+UPDATE sso_configs
+SET enabled = false
+WHERE org_id = $1 AND provider = $2
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
+`
+
+type DisableSSOConfigParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// SSO-UX-1 D21: turn a provider's sign-in off and write nothing else. This is the one thing a save may
+// do with a lapsed licence, so it is a statement that cannot do more.
+func (q *Queries) DisableSSOConfig(ctx context.Context, arg DisableSSOConfigParams) (SsoConfig, error) {
+	row := q.db.QueryRow(ctx, disableSSOConfig, arg.OrgID, arg.Provider)
+	var i SsoConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.ClientSecretSealed,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantID,
+		&i.SecretFingerprint,
+		&i.AllowedDomains,
+	)
+	return i, err
 }
 
 const getEnabledSSOConfigByProvider = `-- name: GetEnabledSSOConfigByProvider :one
@@ -245,6 +311,53 @@ func (q *Queries) ListSSOProviderLinks(ctx context.Context, arg ListSSOProviderL
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateSSOConfigKeepSecret = `-- name: UpdateSSOConfigKeepSecret :one
+UPDATE sso_configs
+SET client_id = $3,
+    tenant_id = $4,
+    enabled = $5,
+    allowed_domains = $6
+WHERE org_id = $1 AND provider = $2
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
+`
+
+type UpdateSSOConfigKeepSecretParams struct {
+	OrgID          uuid.UUID `json:"org_id"`
+	Provider       string    `json:"provider"`
+	ClientID       string    `json:"client_id"`
+	TenantID       *string   `json:"tenant_id"`
+	Enabled        bool      `json:"enabled"`
+	AllowedDomains []string  `json:"allowed_domains"`
+}
+
+// SSO-UX-1 D6: a save that carries no secret changes everything else and keeps the stored sealed secret
+// and its fingerprint. No row means there is no secret to keep; the caller refuses the save.
+func (q *Queries) UpdateSSOConfigKeepSecret(ctx context.Context, arg UpdateSSOConfigKeepSecretParams) (SsoConfig, error) {
+	row := q.db.QueryRow(ctx, updateSSOConfigKeepSecret,
+		arg.OrgID,
+		arg.Provider,
+		arg.ClientID,
+		arg.TenantID,
+		arg.Enabled,
+		arg.AllowedDomains,
+	)
+	var i SsoConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.ClientSecretSealed,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantID,
+		&i.SecretFingerprint,
+		&i.AllowedDomains,
+	)
+	return i, err
 }
 
 const upsertSSOConfig = `-- name: UpsertSSOConfig :one

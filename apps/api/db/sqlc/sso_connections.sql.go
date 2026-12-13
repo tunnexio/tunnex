@@ -49,6 +49,45 @@ func (q *Queries) ActivateSSOConnection(ctx context.Context, arg ActivateSSOConn
 	return i, err
 }
 
+const deleteSSOConnection = `-- name: DeleteSSOConnection :execrows
+DELETE FROM sso_connections WHERE org_id = $1 AND id = $2 AND enabled = false
+`
+
+type DeleteSSOConnectionParams struct {
+	OrgID uuid.UUID `json:"org_id"`
+	ID    uuid.UUID `json:"id"`
+}
+
+// SSO-UX-1 D16: only a disabled connection is removed. idp_sync_configs references it with ON DELETE
+// RESTRICT, so a connection that directory sync is bound to cannot be deleted even by mistake.
+func (q *Queries) DeleteSSOConnection(ctx context.Context, arg DeleteSSOConnectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSSOConnection, arg.OrgID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteSSOConnectionIdentities = `-- name: DeleteSSOConnectionIdentities :execrows
+DELETE FROM sso_connection_identities i
+USING sso_connections c
+WHERE c.id = i.connection_id AND c.org_id = $1 AND c.id = $2
+`
+
+type DeleteSSOConnectionIdentitiesParams struct {
+	OrgID uuid.UUID `json:"org_id"`
+	ID    uuid.UUID `json:"id"`
+}
+
+// SSO-UX-1 D16: the links of one connection of one organization. People are not deleted.
+func (q *Queries) DeleteSSOConnectionIdentities(ctx context.Context, arg DeleteSSOConnectionIdentitiesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSSOConnectionIdentities, arg.OrgID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getSSOConnection = `-- name: GetSSOConnection :one
 SELECT id, org_id, name, provider, issuer_url, client_id, client_secret_sealed, enabled, revision, tested_revision, tested_at, updated_at FROM sso_connections WHERE id=$1
 `
@@ -267,6 +306,34 @@ func (q *Queries) LockSSOConnection(ctx context.Context, id uuid.UUID) (SsoConne
 		&i.TestedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const sSOConnectionUsage = `-- name: SSOConnectionUsage :one
+SELECT count(*)::bigint AS linked_people,
+       (count(*) FILTER (WHERE u.password_hash IS NULL))::bigint AS without_password
+FROM sso_connection_identities i
+JOIN sso_connections c ON c.id = i.connection_id
+JOIN users u ON u.id = i.user_id
+WHERE c.org_id = $1 AND c.id = $2 AND u.deleted_at IS NULL
+`
+
+type SSOConnectionUsageParams struct {
+	OrgID uuid.UUID `json:"org_id"`
+	ID    uuid.UUID `json:"id"`
+}
+
+type SSOConnectionUsageRow struct {
+	LinkedPeople    int64 `json:"linked_people"`
+	WithoutPassword int64 `json:"without_password"`
+}
+
+// SSO-UX-1 D16: how many people sign in through this connection of this organization, and how many of
+// them have no password and so need an invitation or a password reset when it is removed.
+func (q *Queries) SSOConnectionUsage(ctx context.Context, arg SSOConnectionUsageParams) (SSOConnectionUsageRow, error) {
+	row := q.db.QueryRow(ctx, sSOConnectionUsage, arg.OrgID, arg.ID)
+	var i SSOConnectionUsageRow
+	err := row.Scan(&i.LinkedPeople, &i.WithoutPassword)
 	return i, err
 }
 

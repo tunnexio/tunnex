@@ -201,6 +201,46 @@ func (q *Queries) DeleteGroupMembersByGroup(ctx context.Context, arg DeleteGroup
 	return result.RowsAffected(), nil
 }
 
+const deleteIdpSyncConfigWithoutGroups = `-- name: DeleteIdpSyncConfigWithoutGroups :one
+DELETE FROM idp_sync_configs c
+WHERE c.org_id = $1 AND c.provider = $2
+  AND NOT EXISTS (
+      SELECT 1 FROM user_groups g
+      WHERE g.org_id = c.org_id AND g.origin = 'idp_sync' AND g.idp_provider = c.provider)
+RETURNING id, org_id, provider, client_id, secret_sealed, tenant_id, enabled, last_sync_at, last_sync_ok, last_sync_error, created_at, updated_at, delegated_admin_email, okta_org_url, sso_connection_id
+`
+
+type DeleteIdpSyncConfigWithoutGroupsParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// SSO-UX-1 D16: remove a directory-sync configuration and its sealed credential. Refused, in the
+// statement itself, while any group of the organization is still mapped to this provider. For Okta the
+// row is also what binds the directory to its sign-in connection, so deleting it releases that binding.
+func (q *Queries) DeleteIdpSyncConfigWithoutGroups(ctx context.Context, arg DeleteIdpSyncConfigWithoutGroupsParams) (IdpSyncConfig, error) {
+	row := q.db.QueryRow(ctx, deleteIdpSyncConfigWithoutGroups, arg.OrgID, arg.Provider)
+	var i IdpSyncConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.SecretSealed,
+		&i.TenantID,
+		&i.Enabled,
+		&i.LastSyncAt,
+		&i.LastSyncOk,
+		&i.LastSyncError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DelegatedAdminEmail,
+		&i.OktaOrgUrl,
+		&i.SsoConnectionID,
+	)
+	return i, err
+}
+
 const getIdpSyncConfig = `-- name: GetIdpSyncConfig :one
 
 SELECT id, org_id, provider, client_id, secret_sealed, tenant_id, enabled, last_sync_at, last_sync_ok, last_sync_error, created_at, updated_at, delegated_admin_email, okta_org_url, sso_connection_id FROM idp_sync_configs
@@ -218,6 +258,44 @@ type GetIdpSyncConfigParams struct {
 // ── sync configs (per org, per provider) ─────────────────────────────────────────
 func (q *Queries) GetIdpSyncConfig(ctx context.Context, arg GetIdpSyncConfigParams) (IdpSyncConfig, error) {
 	row := q.db.QueryRow(ctx, getIdpSyncConfig, arg.OrgID, arg.Provider)
+	var i IdpSyncConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.SecretSealed,
+		&i.TenantID,
+		&i.Enabled,
+		&i.LastSyncAt,
+		&i.LastSyncOk,
+		&i.LastSyncError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DelegatedAdminEmail,
+		&i.OktaOrgUrl,
+		&i.SsoConnectionID,
+	)
+	return i, err
+}
+
+const getIdpSyncConfigForMapping = `-- name: GetIdpSyncConfigForMapping :one
+SELECT id, org_id, provider, client_id, secret_sealed, tenant_id, enabled, last_sync_at, last_sync_ok, last_sync_error, created_at, updated_at, delegated_admin_email, okta_org_url, sso_connection_id FROM idp_sync_configs
+WHERE org_id = $1 AND provider = $2
+FOR KEY SHARE
+`
+
+type GetIdpSyncConfigForMappingParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// Read the configuration inside a transaction that is about to depend on it (mapping a group, importing
+// a directory member) and hold it against removal until that transaction ends. FOR KEY SHARE conflicts
+// with the row lock a DELETE takes (and with LockIdpSyncConfigForRemoval) and with nothing else: a sync
+// recording its result or a credential being replaced is not held up.
+func (q *Queries) GetIdpSyncConfigForMapping(ctx context.Context, arg GetIdpSyncConfigForMappingParams) (IdpSyncConfig, error) {
+	row := q.db.QueryRow(ctx, getIdpSyncConfigForMapping, arg.OrgID, arg.Provider)
 	var i IdpSyncConfig
 	err := row.Scan(
 		&i.ID,
@@ -417,6 +495,43 @@ func (q *Queries) LockDirectoryMappedGroup(ctx context.Context, arg LockDirector
 		&i.Origin,
 		&i.IdpProvider,
 		&i.IdpGroupID,
+	)
+	return i, err
+}
+
+const lockIdpSyncConfigForRemoval = `-- name: LockIdpSyncConfigForRemoval :one
+SELECT id, org_id, provider, client_id, secret_sealed, tenant_id, enabled, last_sync_at, last_sync_ok, last_sync_error, created_at, updated_at, delegated_admin_email, okta_org_url, sso_connection_id FROM idp_sync_configs
+WHERE org_id = $1 AND provider = $2
+FOR UPDATE
+`
+
+type LockIdpSyncConfigForRemovalParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// The first statement of a removal. It waits for every transaction that holds the row for mapping, so
+// the statement that follows sees the groups they mapped; and it makes every later mapping wait for the
+// removal and then find no configuration.
+func (q *Queries) LockIdpSyncConfigForRemoval(ctx context.Context, arg LockIdpSyncConfigForRemovalParams) (IdpSyncConfig, error) {
+	row := q.db.QueryRow(ctx, lockIdpSyncConfigForRemoval, arg.OrgID, arg.Provider)
+	var i IdpSyncConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.SecretSealed,
+		&i.TenantID,
+		&i.Enabled,
+		&i.LastSyncAt,
+		&i.LastSyncOk,
+		&i.LastSyncError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DelegatedAdminEmail,
+		&i.OktaOrgUrl,
+		&i.SsoConnectionID,
 	)
 	return i, err
 }

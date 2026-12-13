@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/tunnexio/tunnex/apps/api/internal/sso"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
+	applog "github.com/tunnexio/tunnex/apps/api/internal/log"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 	"github.com/tunnexio/tunnex/apps/api/internal/session"
 )
@@ -30,6 +33,12 @@ import (
 type ssoPort interface {
 	StartLogin(ctx context.Context, orgSlug, provider, next, browserBinding string) (redirectURL string, err error)
 	StartLink(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (redirectURL string, err error)
+	// StartTest starts a test sign-in for the signed-in administrator (SSO-UX-1 D15).
+	StartTest(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (redirectURL string, err error)
+	// DisableConfig turns a provider's sign-in off and changes nothing else (SSO-UX-1 D21).
+	DisableConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error
+	// RemoveConfig deletes a disabled provider configuration and its secret (SSO-UX-1 D16).
+	RemoveConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error
 	HandleCallback(ctx context.Context, provider, code, state, browserBinding string, actor uuid.UUID) (sso.LoginResult, error)
 	ProviderLinks(ctx context.Context, orgID, userID uuid.UUID) ([]sso.ProviderLink, error)
 	SetConfig(ctx context.Context, actor, orgID uuid.UUID, provider, clientID, clientSecret, tenantID string, enabled bool, allowedDomains []string) error
@@ -72,6 +81,12 @@ func editionRequired() error {
 //
 // ⚠ SURFACED AS A FORK, NOT SETTLED: the alternative reading of "gated capabilities stop" is that SSO
 // login stops too, at the cost of the lockout above. Recorded here so the choice is visible at the seam.
+//
+// ⭐ SSO-UX-1 D21, THE SAME RULE APPLIED TO TURNING THINGS OFF. The gate is on what ADDS: saving or
+// changing a configuration or a connection, enabling, testing, claiming a domain. It is not on what
+// REDUCES: reading what exists, disabling, removing. A deployment whose licence lapsed must be able to
+// see its sign-in settings and shut them, or the lapse would freeze open the very thing it stopped
+// paying for.
 func (s apiServer) requireSSOAdmin() error {
 	if s.licence.Has(licence.FeatSSO, time.Now()) {
 		return nil
@@ -132,6 +147,9 @@ func (r ssoStartResponse) VisitStartSsoLoginResponse(w http.ResponseWriter) erro
 func (r ssoStartResponse) VisitLinkSsoProviderResponse(w http.ResponseWriter) error {
 	return r.write(w)
 }
+func (r ssoStartResponse) VisitTestSsoProviderResponse(w http.ResponseWriter) error {
+	return r.write(w)
+}
 
 // setSSOFlowCookie writes or clears (maxAge < 0) the binding cookie. The __Host- name requires path "/";
 // the others are sent only to the Google and Microsoft start and callback paths.
@@ -180,21 +198,37 @@ func (s apiServer) SsoCallback(ctx context.Context, req api.SsoCallbackRequestOb
 	if p, _ := authctx.PrincipalFrom(ctx); p != nil && (p.AuthMethod == authctx.AuthSSO || p.AuthMethod == authctx.AuthLocalPassword) {
 		actor = p.UserID
 	}
+	// SSO-UX-1 D11: a callback that carries the provider's `error` carries no sign-in. Its code, if the
+	// provider sent one anyway, is not exchanged; the flow is still taken, so it cannot be used again.
+	providerError := providerCallbackError(req.Params.Error)
 	code := ""
-	if req.Params.Code != nil {
+	if req.Params.Code != nil && providerError == "" {
 		code = *req.Params.Code
 	}
-	result, err := s.sso.HandleCallback(accountAuditContext(ctx), string(req.Provider), code, req.Params.State, ssoFlowBinding(ctx), actor)
+	result, err := s.sso.HandleCallback(sso.WithProviderError(accountAuditContext(ctx), providerError), string(req.Provider), code, req.Params.State, ssoFlowBinding(ctx), actor)
+	err = providerRefusal(ctx, string(req.Provider), providerError, req.Params.ErrorDescription, err)
 	next, _ := sso.SafeInternalReturn(result.Next)
 	portalURL := s.ssoCallbackPortalURL(ctx, result.PortalURL)
 	done := ssoCallbackResponse{secure: requestCookieSecure(ctx, s.cookieSecure), cookieName: sessionCookieName(ctx), flowCookieName: ssoFlowCookieName(ctx)}
-	if result.Link {
+	if result.Link || result.Test {
 		// Back to Settings with the outcome. No session is made: the person is already signed in.
+		// SSO-UX-1 D15: a test ends here too. Its result carries no account, and this branch returns
+		// before any session code, so a test cannot sign anybody in or change the session it came with.
+		// The address carries the outcome, the organization and the provider, and nothing about the
+		// identity the provider returned.
 		status := "linked"
+		if result.Test {
+			status = "verified"
+		}
 		if err != nil {
 			status = ssoLinkErrorCode(err)
 		}
 		query := url.Values{"section": {"authentication"}, "sso_test": {status}, "sso_org": {result.OrgID.String()}, "sso_provider": {result.Provider}}
+		if result.Test {
+			// Only a test says which flow it was, so Settings can tell its result from a link's. A link
+			// keeps the address it has always had.
+			query.Set("sso_flow", "test")
+		}
 		done.location = portalURL + "/settings?" + query.Encode()
 		return done, nil
 	}
@@ -205,11 +239,24 @@ func (s apiServer) SsoCallback(ctx context.Context, req api.SsoCallbackRequestOb
 		done.location = ssoLoginRetryURL(portalURL, next, ssoErrorCode(err))
 		return done, nil
 	}
+	// SSO-UX-1 D18. The provider's answer was verified and the person admitted; what is left is ours.
+	// When one of these three steps fails the browser is on the callback address, so it is sent to the
+	// sign-in page with sso_unavailable, and the cause is logged. No session exists at any of them:
+	// the first two return before one is asked for, and the store creates a session in one transaction
+	// or not at all. No cookie is set on this path.
+	unavailable := func(step string, cause error) (api.SsoCallbackResponseObject, error) {
+		logSSOUnavailable(ctx, string(req.Provider), step, result.UserID, cause)
+		done.location = ssoLoginRetryURL(portalURL, next, "sso_unavailable")
+		return done, nil
+	}
 	if result.AppAuthEpoch <= 0 {
-		return nil, apierr.New(503, "sso_authority_unavailable", "sign-in authority unavailable")
+		return unavailable("authority", errors.New("sign-in authority unavailable"))
 	}
 	if err := s.auditSignIn(ctx, result.UserID, accountaudit.MethodSSO); err != nil {
-		return nil, err
+		return unavailable("audit", err)
+	}
+	if s.sessions == nil {
+		return unavailable("session", errors.New("session store unavailable"))
 	}
 	if result.MFAVerifiedAt.IsZero() {
 		done.sess, err = s.sessions.CreateWithAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch)
@@ -217,7 +264,7 @@ func (s apiServer) SsoCallback(ctx context.Context, req api.SsoCallbackRequestOb
 		done.sess, err = s.sessions.CreateWithMFAAuthority(ctx, result.UserID, authctx.AuthSSO, result.AppAuthEpoch, result.MFAVerifiedAt, "sso_mfa")
 	}
 	if err != nil {
-		return nil, err
+		return unavailable("session", err)
 	}
 	done.setCookie = true
 	done.location = ssoSuccessURL(portalURL, next)
@@ -241,6 +288,11 @@ func (s apiServer) ssoCallbackPortalURL(ctx context.Context, pinned string) stri
 // SSO-SEC-1 D9: every code the service refuses a person with is here, and the login page has a sentence
 // for each (apps/web/src/pages/Login.tsx). Before, the service said sso_link_required and this list did
 // not have it, so the person read the generic failure.
+//
+// SSO-UX-1 D11 adds the provider's own refusal and the failures that read "Single sign-on failed." for
+// want of a code on this list. None of them is decided by whether an account exists: the provider
+// refused, the answer could not be verified, or the configuration changed, all before any account is
+// looked up.
 var ssoRejectCodes = map[string]bool{
 	"sso_link_required":       true,
 	"sso_membership_required": true,
@@ -251,6 +303,77 @@ var ssoRejectCodes = map[string]bool{
 	"edition_required":        true,
 	"invalid_state":           true,
 	"sso_consent_denied":      true,
+	"sso_provider_refused":    true,
+	"sso_verification_failed": true,
+	"sso_not_configured":      true,
+	"sso_test_stale":          true,
+	"sso_discovery_failed":    true,
+	// SSO-UX-1 D18: set by the callback itself when the session could not be made after a verified
+	// sign-in. Listed so the page has one place that names every code it can be sent.
+	"sso_unavailable": true,
+}
+
+// logSSOUnavailable records why a verified sign-in could not be finished (SSO-UX-1 D18). The person
+// reads "not available right now"; this line is how an operator finds out what was not.
+func logSSOUnavailable(ctx context.Context, flow, step string, userID uuid.UUID, cause error) {
+	slog.ErrorContext(ctx, "sso_sign_in_unavailable",
+		slog.String("flow", flow), slog.String("step", step), slog.String("user_id", userID.String()),
+		slog.String("error", applog.SafeText(cause.Error())))
+}
+
+// providerCallbackError is the provider's `error` callback parameter, trimmed; empty when there is none.
+func providerCallbackError(param *string) string {
+	if param == nil {
+		return ""
+	}
+	return strings.TrimSpace(*param)
+}
+
+// providerRefusal is SSO-UX-1 D11 for both callbacks. The service answers a browser-bound flow that came
+// back without a code with sso_consent_denied. When the provider said why and the reason is not the
+// person's own cancellation (`access_denied`), the answer becomes sso_provider_refused: the provider
+// would not sign this person in, typically because they are not assigned to the application there.
+//
+// Only that one answer is replaced. A state that is unknown, used or another browser's stays
+// invalid_state whatever `error` says, so the parameter cannot be used to probe a flow.
+//
+// The Google and Microsoft service decides this itself (sso.WithProviderError), after it has verified
+// the state, so that a test sign-in is audited under the code the browser gets; its answer is then
+// already sso_provider_refused and only the log line is added here. The connections service still
+// answers sso_consent_denied and is mapped here.
+//
+// What the provider said is written to the server log, bounded and without control characters. It is
+// never part of the answer: it can name the person, the tenant and the application.
+func providerRefusal(ctx context.Context, flow, providerError string, description *string, err error) error {
+	if providerError == "" {
+		return err
+	}
+	var refusal *apierr.Error
+	if !errors.As(err, &refusal) || (refusal.Code != "sso_consent_denied" && refusal.Code != "sso_provider_refused") {
+		return err
+	}
+	detail := ""
+	if description != nil {
+		detail = *description
+	}
+	slog.WarnContext(ctx, "sso_provider_returned_error",
+		slog.String("flow", flow),
+		slog.String("error", providerLogText(providerError, 200)),
+		slog.String("error_description", providerLogText(detail, 500)))
+	if providerError == "access_denied" || refusal.Code == "sso_provider_refused" {
+		return err
+	}
+	return apierr.New(http.StatusForbidden, "sso_provider_refused", "the identity provider refused this sign-in")
+}
+
+// providerLogText makes a provider-supplied string safe to log: trimmed, at most limit characters, no
+// control characters.
+func providerLogText(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if runes := []rune(value); len(runes) > limit {
+		value = string(runes[:limit])
+	}
+	return strings.TrimSpace(applog.SafeText(value))
 }
 
 func ssoErrorCode(err error) string {
@@ -266,7 +389,8 @@ func ssoLinkErrorCode(err error) string {
 	var ae *apierr.Error
 	if errors.As(err, &ae) {
 		switch ae.Code {
-		case "sso_link_required", "sso_domain_not_allowed", "idp_email_unverified", "sso_test_stale", "sso_verification_failed", "sso_consent_denied", "forbidden":
+		case "sso_link_required", "sso_domain_not_allowed", "idp_email_unverified", "sso_test_stale", "sso_verification_failed", "sso_consent_denied", "forbidden",
+			"sso_provider_refused", "sso_not_configured", "sso_discovery_failed": // SSO-UX-1 D11
 			return ae.Code
 		}
 	}
@@ -332,9 +456,6 @@ func (s apiServer) SetSsoConfig(ctx context.Context, req api.SetSsoConfigRequest
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body is required")
 	}
-	if err := s.requireSSOAdmin(); err != nil {
-		return nil, err
-	}
 	if s.sso == nil {
 		return nil, editionRequired()
 	}
@@ -347,7 +468,26 @@ func (s apiServer) SetSsoConfig(ctx context.Context, req api.SetSsoConfigRequest
 	if req.Body.AllowedDomains != nil {
 		allowedDomains = *req.Body.AllowedDomains
 	}
-	if err := s.sso.SetConfig(ctx, p.UserID, req.OrgId, req.Provider, req.Body.ClientId, req.Body.ClientSecret, tenantID, req.Body.Enabled, allowedDomains); err != nil {
+	if gated := s.requireSSOAdmin(); gated != nil {
+		// SSO-UX-1 D21: without the licence a save may do exactly one thing, turn sign-in off.
+		// Everything else a save can do grants something, and is refused as before.
+		if !s.onlyDisablesSSO(ctx, req, tenantID, allowedDomains) {
+			return nil, gated
+		}
+		if err := s.sso.DisableConfig(ctx, p.UserID, req.OrgId, req.Provider); err != nil {
+			return nil, err
+		}
+		return api.SetSsoConfig204Response{
+			Headers: api.SetSsoConfig204ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
+		}, nil
+	}
+	// SSO-UX-1 D6: no secret in the request means "keep the stored one". The service keeps it, or
+	// refuses a first save (sso_secret_required).
+	clientSecret := ""
+	if req.Body.ClientSecret != nil {
+		clientSecret = *req.Body.ClientSecret
+	}
+	if err := s.sso.SetConfig(ctx, p.UserID, req.OrgId, req.Provider, req.Body.ClientId, clientSecret, tenantID, req.Body.Enabled, allowedDomains); err != nil {
 		return nil, err
 	}
 	return api.SetSsoConfig204Response{
@@ -363,9 +503,8 @@ func (s apiServer) GetSsoConfig(ctx context.Context, req api.GetSsoConfigRequest
 	if _, err := authorize(ctx, req.OrgId, rbac.PermOrgView); err != nil {
 		return nil, err
 	}
-	if err := s.requireSSOAdmin(); err != nil {
-		return nil, err
-	}
+	// SSO-UX-1 D21: reading is not licence-gated. With a lapsed licence the console must still be
+	// able to show what is configured, or nobody could turn it off.
 	if s.sso == nil {
 		return nil, editionRequired()
 	}
@@ -388,6 +527,94 @@ func (s apiServer) GetSsoConfig(ctx context.Context, req api.GetSsoConfigRequest
 	return api.GetSsoConfig200JSONResponse{
 		Body:    body,
 		Headers: api.GetSsoConfig200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
+	}, nil
+}
+
+// onlyDisablesSSO reports whether a save does nothing but turn a provider's sign-in off (SSO-UX-1 D21):
+// `enabled` is false, no secret is sent, and the client ID, the tenant and the allowed domains are the
+// ones stored (compared as a save would store them: trimmed, domains normalised). A provider with
+// nothing stored has nothing to turn off; saving one, even disabled, is a first save.
+//
+// It only decides. What is then written is DisableConfig, which cannot write anything but the switch,
+// so a difference this comparison missed could still not ride along.
+func (s apiServer) onlyDisablesSSO(ctx context.Context, req api.SetSsoConfigRequestObject, tenantID string, allowedDomains []string) bool {
+	if req.Body.Enabled || (req.Body.ClientSecret != nil && *req.Body.ClientSecret != "") {
+		return false
+	}
+	stored, err := s.sso.ViewConfig(ctx, req.OrgId, req.Provider)
+	if err != nil {
+		return false
+	}
+	domains, err := sso.NormalizeAllowedDomains(req.Provider, allowedDomains)
+	if err != nil {
+		return false
+	}
+	sameDomains := func(a, b []string) bool {
+		a, b = slices.Clone(a), slices.Clone(b)
+		slices.Sort(a)
+		slices.Sort(b)
+		return slices.Equal(a, b)
+	}
+	return strings.TrimSpace(req.Body.ClientId) == stored.ClientID &&
+		strings.TrimSpace(tenantID) == stored.TenantID &&
+		sameDomains(domains, stored.AllowedDomains)
+}
+
+// TestSsoProvider below is licence-gated like SetSsoConfig. The administrative handlers sit after
+// SetSsoConfig on purpose: the stretch of this file from StartSsoLogin to SetSsoConfig is the sign-in
+// path, which is never licence-gated, and a test holds it to that.
+
+// TestSsoProvider implements POST /api/v1/organizations/{orgId}/sso/{provider}/test (SSO-UX-1 D15): an
+// administrator starts a browser-bound test of the saved configuration. The permission is the one of
+// saving it (org:update), then the gates of saving and the transport check of every sign-in start. The
+// flow belongs to this browser session; the callback completes it only for the same session.
+func (s apiServer) TestSsoProvider(ctx context.Context, req api.TestSsoProviderRequestObject) (api.TestSsoProviderResponseObject, error) {
+	if _, err := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); err != nil {
+		return nil, err
+	}
+	if err := s.requireSSOAdmin(); err != nil {
+		return nil, err
+	}
+	if s.sso == nil {
+		return nil, editionRequired()
+	}
+	if err := requireSSOCallbackTransport(ctx, s.publicURL(ctx)); err != nil {
+		return nil, err
+	}
+	// The callback knows the starting session only for a browser session, so nothing else may start.
+	p, _ := authctx.PrincipalFrom(ctx)
+	if p.AuthMethod != authctx.AuthSSO && p.AuthMethod != authctx.AuthLocalPassword {
+		return nil, apierr.New(403, "forbidden", "use an authenticated browser session to test SSO")
+	}
+	binding, err := sso.RandomToken()
+	if err != nil {
+		return nil, err
+	}
+	redirect, err := s.sso.StartTest(ctx, req.OrgId, string(req.Provider), p.UserID, binding)
+	if err != nil {
+		return nil, err
+	}
+	return ssoStartResponse{redirect: redirect, binding: binding, secure: requestCookieSecure(ctx, s.cookieSecure), flowCookieName: ssoFlowCookieName(ctx), requestID: middleware.GetReqID(ctx)}, nil
+}
+
+// RemoveSsoConfig implements DELETE /api/v1/organizations/{orgId}/sso/{provider} (SSO-UX-1 D16), with the
+// permission of the PUT beside it. The service refuses an enabled configuration.
+//
+// ⛔ NOT LICENCE-GATED (SSO-UX-1 D21). Removing reduces who can sign in; a licence may stop granting, it
+// must never stop that. A deployment without the capability still answers edition_required.
+func (s apiServer) RemoveSsoConfig(ctx context.Context, req api.RemoveSsoConfigRequestObject) (api.RemoveSsoConfigResponseObject, error) {
+	if _, err := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); err != nil {
+		return nil, err
+	}
+	if s.sso == nil {
+		return nil, editionRequired()
+	}
+	p, _ := authctx.PrincipalFrom(ctx)
+	if err := s.sso.RemoveConfig(ctx, p.UserID, req.OrgId, string(req.Provider)); err != nil {
+		return nil, err
+	}
+	return api.RemoveSsoConfig204Response{
+		Headers: api.RemoveSsoConfig204ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
 	}, nil
 }
 

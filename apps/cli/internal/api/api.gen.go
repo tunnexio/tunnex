@@ -7374,6 +7374,23 @@ type IPsecTunnelStatus struct {
 // IPsecTunnelStatusStatus defines model for IPsecTunnelStatus.Status.
 type IPsecTunnelStatusStatus string
 
+// IdpDirectoryGroup defines model for IdpDirectoryGroup.
+type IdpDirectoryGroup struct {
+	// Id The directory's group ID; the idp_group_id to map.
+	Id string `json:"id"`
+
+	// Mapped This directory group is already mapped in this organization.
+	Mapped bool `json:"mapped"`
+
+	// Name The directory's name of the group (Google: its email when it has no name).
+	Name string `json:"name"`
+}
+
+// IdpDirectoryGroupList defines model for IdpDirectoryGroupList.
+type IdpDirectoryGroupList struct {
+	Groups []IdpDirectoryGroup `json:"groups"`
+}
+
 // IdpGroupMapRequest defines model for IdpGroupMapRequest.
 type IdpGroupMapRequest struct {
 	GroupId *openapi_types.UUID `json:"group_id,omitempty"`
@@ -7440,13 +7457,16 @@ type IdpSyncConfigRequest struct {
 
 // IdpSyncHealth defines model for IdpSyncHealth.
 type IdpSyncHealth struct {
-	ClientId      string                `json:"client_id"`
-	Enabled       bool                  `json:"enabled"`
-	LastSyncAt    *time.Time            `json:"last_sync_at,omitempty"`
-	LastSyncError *string               `json:"last_sync_error,omitempty"`
-	LastSyncOk    bool                  `json:"last_sync_ok"`
-	OktaOrgUrl    *string               `json:"okta_org_url,omitempty"`
-	Provider      IdpSyncHealthProvider `json:"provider"`
+	ClientId string `json:"client_id"`
+
+	// CredentialCheckFailed True when the most recent sync stopped at the credential check (SSO-UX-1 D9): the directory refused the credential or could not be reached, and last_sync_error is the sentence to show. False for a good sync, a sync that failed later, and a configuration that has not synced.
+	CredentialCheckFailed *bool                 `json:"credential_check_failed,omitempty"`
+	Enabled               bool                  `json:"enabled"`
+	LastSyncAt            *time.Time            `json:"last_sync_at,omitempty"`
+	LastSyncError         *string               `json:"last_sync_error,omitempty"`
+	LastSyncOk            bool                  `json:"last_sync_ok"`
+	OktaOrgUrl            *string               `json:"okta_org_url,omitempty"`
+	Provider              IdpSyncHealthProvider `json:"provider"`
 
 	// ProvisioningAllowed New directory accounts and grants require an unexpired entitled licence; revocations continue when false.
 	ProvisioningAllowed bool                `json:"provisioning_allowed"`
@@ -9984,11 +10004,15 @@ type SiteSubnetStatus string
 type SsoConfigRequest struct {
 	// AllowedDomains Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one of these domains. Empty or omitted: only people who are already members sign in, nobody new is added. Refused for Microsoft, whose boundary is the pinned tenant.
 	AllowedDomains *[]string `json:"allowed_domains,omitempty"`
-	ClientId       string    `json:"client_id"`
-	ClientSecret   string    `json:"client_secret"`
-	Enabled        bool      `json:"enabled"`
 
-	// TenantId Required for Microsoft (the org's Entra tenant ID); unused by Google.
+	// ClientId Stored without surrounding spaces.
+	ClientId string `json:"client_id"`
+
+	// ClientSecret SSO-UX-1 D6. Omit it, or send it empty, to keep the stored secret: enabling, disabling and changing the other fields do not need it. Required the first time a provider is configured; a first save without it is refused with 400 sso_secret_required.
+	ClientSecret *string `json:"client_secret,omitempty"`
+	Enabled      bool    `json:"enabled"`
+
+	// TenantId Required for Microsoft (the org's Entra tenant ID); unused by Google. SSO-UX-1 D5: a Microsoft configuration saved as enabled with no tenant is refused with 400 sso_tenant_required. Saved as disabled, the tenant may be left out, so a configuration stored before this rule can be turned off. `common`, `organizations` and `consumers` are refused whenever they are sent, enabled or not.
 	TenantId *string `json:"tenant_id,omitempty"`
 }
 
@@ -10055,6 +10079,15 @@ type SsoConnectionRequestProvider string
 type SsoConnectionTestRequest struct {
 	// LinkAccount Explicitly link the tested identity to the initiating account after verification.
 	LinkAccount bool `json:"link_account"`
+}
+
+// SsoConnectionUsage defines model for SsoConnectionUsage.
+type SsoConnectionUsage struct {
+	// LinkedPeople People who sign in through this connection.
+	LinkedPeople int64 `json:"linked_people"`
+
+	// WithoutPassword Of those, people with no password. They need an invitation or a password reset after the connection is removed.
+	WithoutPassword int64 `json:"without_password"`
 }
 
 // SsoProviderLink defines model for SsoProviderLink.
@@ -10591,10 +10624,15 @@ type ChangePasswordJSONBody struct {
 
 // SsoConnectionCallbackParams defines parameters for SsoConnectionCallback.
 type SsoConnectionCallbackParams struct {
-	Code        *string `form:"code,omitempty" json:"code,omitempty"`
-	State       string  `form:"state" json:"state"`
-	Error       *string `form:"error,omitempty" json:"error,omitempty"`
-	TnxOidcFlow *string `form:"tnx_oidc_flow,omitempty" json:"tnx_oidc_flow,omitempty"`
+	Code  *string `form:"code,omitempty" json:"code,omitempty"`
+	State string  `form:"state" json:"state"`
+
+	// Error The provider's OAuth error (SSO-UX-1 D11): `access_denied` returns as sso_consent_denied, any other value as sso_provider_refused. Logged, never forwarded.
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+
+	// ErrorDescription The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded.
+	ErrorDescription *string `form:"error_description,omitempty" json:"error_description,omitempty"`
+	TnxOidcFlow      *string `form:"tnx_oidc_flow,omitempty" json:"tnx_oidc_flow,omitempty"`
 }
 
 // StartSsoConnectionParams defines parameters for StartSsoConnection.
@@ -10608,7 +10646,12 @@ type SsoCallbackParams struct {
 	// Code Absent when the person cancelled at the provider; the callback then returns to the login page.
 	Code  *string `form:"code,omitempty" json:"code,omitempty"`
 	State string  `form:"state" json:"state"`
+
+	// Error The provider's OAuth error (SSO-UX-1 D11). `access_denied` returns to the login page as sso_consent_denied; any other value as sso_provider_refused. The value is logged, never forwarded.
 	Error *string `form:"error,omitempty" json:"error,omitempty"`
+
+	// ErrorDescription The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded.
+	ErrorDescription *string `form:"error_description,omitempty" json:"error_description,omitempty"`
 }
 
 // SsoCallbackParamsProvider defines parameters for SsoCallback.
@@ -11062,6 +11105,12 @@ type TestDeviceAccessParams struct {
 
 // TestDeviceAccessParamsProtocol defines parameters for TestDeviceAccess.
 type TestDeviceAccessParamsProtocol string
+
+// ListIdpDirectoryGroupsParams defines parameters for ListIdpDirectoryGroups.
+type ListIdpDirectoryGroupsParams struct {
+	// Q The start of the group name.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+}
 
 // ListIPsecConnectionsParams defines parameters for ListIPsecConnections.
 type ListIPsecConnectionsParams struct {
@@ -13350,10 +13399,16 @@ type ClientInterface interface {
 	// GetHubSet request
 	GetHubSet(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// RemoveIdpSyncConfig request
+	RemoveIdpSyncConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// PutIdpSyncConfigWithBody request with any body
 	PutIdpSyncConfigWithBody(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	PutIdpSyncConfig(ctx context.Context, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListIdpDirectoryGroups request
+	ListIdpDirectoryGroups(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// MapIdpGroupWithBody request with any body
 	MapIdpGroupWithBody(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -14080,6 +14135,9 @@ type ClientInterface interface {
 	// ListAvailableSsoConnections request
 	ListAvailableSsoConnections(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// RemoveSsoConnection request
+	RemoveSsoConnection(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SaveSsoConnectionWithBody request with any body
 	SaveSsoConnectionWithBody(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -14098,8 +14156,14 @@ type ClientInterface interface {
 
 	TestSsoConnection(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, body TestSsoConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetSsoConnectionUsage request
+	GetSsoConnectionUsage(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListSsoProviderLinks request
 	ListSsoProviderLinks(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RemoveSsoConfig request
+	RemoveSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetSsoConfig request
 	GetSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -14111,6 +14175,9 @@ type ClientInterface interface {
 
 	// LinkSsoProvider request
 	LinkSsoProvider(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TestSsoProvider request
+	TestSsoProvider(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListVaultEntries request
 	ListVaultEntries(ctx context.Context, orgId openapi_types.UUID, params *ListVaultEntriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19778,6 +19845,18 @@ func (c *Client) GetHubSet(ctx context.Context, orgId openapi_types.UUID, reqEdi
 	return c.Client.Do(req)
 }
 
+func (c *Client) RemoveIdpSyncConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveIdpSyncConfigRequest(c.Server, orgId, provider)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) PutIdpSyncConfigWithBody(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPutIdpSyncConfigRequestWithBody(c.Server, orgId, provider, contentType, body)
 	if err != nil {
@@ -19792,6 +19871,18 @@ func (c *Client) PutIdpSyncConfigWithBody(ctx context.Context, orgId openapi_typ
 
 func (c *Client) PutIdpSyncConfig(ctx context.Context, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPutIdpSyncConfigRequest(c.Server, orgId, provider, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListIdpDirectoryGroups(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListIdpDirectoryGroupsRequest(c.Server, orgId, provider, params)
 	if err != nil {
 		return nil, err
 	}
@@ -23054,6 +23145,18 @@ func (c *Client) ListAvailableSsoConnections(ctx context.Context, orgId openapi_
 	return c.Client.Do(req)
 }
 
+func (c *Client) RemoveSsoConnection(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveSsoConnectionRequest(c.Server, orgId, connectionId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) SaveSsoConnectionWithBody(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSaveSsoConnectionRequestWithBody(c.Server, orgId, connectionId, contentType, body)
 	if err != nil {
@@ -23138,8 +23241,32 @@ func (c *Client) TestSsoConnection(ctx context.Context, orgId openapi_types.UUID
 	return c.Client.Do(req)
 }
 
+func (c *Client) GetSsoConnectionUsage(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSsoConnectionUsageRequest(c.Server, orgId, connectionId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) ListSsoProviderLinks(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListSsoProviderLinksRequest(c.Server, orgId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RemoveSsoConfig(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveSsoConfigRequest(c.Server, orgId, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -23188,6 +23315,18 @@ func (c *Client) SetSsoConfig(ctx context.Context, orgId openapi_types.UUID, pro
 
 func (c *Client) LinkSsoProvider(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewLinkSsoProviderRequest(c.Server, orgId, provider)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TestSsoProvider(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTestSsoProviderRequest(c.Server, orgId, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -26331,6 +26470,22 @@ func NewSsoConnectionCallbackRequest(server string, params *SsoConnectionCallbac
 
 		}
 
+		if params.ErrorDescription != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error_description", runtime.ParamLocationQuery, *params.ErrorDescription); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -26475,6 +26630,22 @@ func NewSsoCallbackRequest(server string, provider SsoCallbackParamsProvider, pa
 		if params.Error != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error", runtime.ParamLocationQuery, *params.Error); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.ErrorDescription != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "error_description", runtime.ParamLocationQuery, *params.ErrorDescription); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -39920,6 +40091,47 @@ func NewGetHubSetRequest(server string, orgId openapi_types.UUID) (*http.Request
 	return req, nil
 }
 
+// NewRemoveIdpSyncConfigRequest generates requests for RemoveIdpSyncConfig
+func NewRemoveIdpSyncConfigRequest(server string, orgId openapi_types.UUID, provider string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "provider", runtime.ParamLocationPath, provider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/idp-sync/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewPutIdpSyncConfigRequest calls the generic PutIdpSyncConfig builder with application/json body
 func NewPutIdpSyncConfigRequest(server string, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -39970,6 +40182,69 @@ func NewPutIdpSyncConfigRequestWithBody(server string, orgId openapi_types.UUID,
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListIdpDirectoryGroupsRequest generates requests for ListIdpDirectoryGroups
+func NewListIdpDirectoryGroupsRequest(server string, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "provider", runtime.ParamLocationPath, provider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/idp-sync/%s/directory-groups", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "q", runtime.ParamLocationQuery, *params.Q); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -48628,6 +48903,47 @@ func NewListAvailableSsoConnectionsRequest(server string, orgId openapi_types.UU
 	return req, nil
 }
 
+// NewRemoveSsoConnectionRequest generates requests for RemoveSsoConnection
+func NewRemoveSsoConnectionRequest(server string, orgId openapi_types.UUID, connectionId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "connectionId", runtime.ParamLocationPath, connectionId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso-connections/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewSaveSsoConnectionRequest calls the generic SaveSsoConnection builder with application/json body
 func NewSaveSsoConnectionRequest(server string, orgId openapi_types.UUID, connectionId openapi_types.UUID, body SaveSsoConnectionJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -48831,6 +49147,47 @@ func NewTestSsoConnectionRequestWithBody(server string, orgId openapi_types.UUID
 	return req, nil
 }
 
+// NewGetSsoConnectionUsageRequest generates requests for GetSsoConnectionUsage
+func NewGetSsoConnectionUsageRequest(server string, orgId openapi_types.UUID, connectionId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "connectionId", runtime.ParamLocationPath, connectionId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso-connections/%s/usage", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListSsoProviderLinksRequest generates requests for ListSsoProviderLinks
 func NewListSsoProviderLinksRequest(server string, orgId openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -48858,6 +49215,47 @@ func NewListSsoProviderLinksRequest(server string, orgId openapi_types.UUID) (*h
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRemoveSsoConfigRequest generates requests for RemoveSsoConfig
+func NewRemoveSsoConfigRequest(server string, orgId openapi_types.UUID, provider string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "provider", runtime.ParamLocationPath, provider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -48984,6 +49382,47 @@ func NewLinkSsoProviderRequest(server string, orgId openapi_types.UUID, provider
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso/%s/link", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTestSsoProviderRequest generates requests for TestSsoProvider
+func NewTestSsoProviderRequest(server string, orgId openapi_types.UUID, provider string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "provider", runtime.ParamLocationPath, provider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/sso/%s/test", pathParam0, pathParam1)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -51367,10 +51806,16 @@ type ClientWithResponsesInterface interface {
 	// GetHubSetWithResponse request
 	GetHubSetWithResponse(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetHubSetResponse, error)
 
+	// RemoveIdpSyncConfigWithResponse request
+	RemoveIdpSyncConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*RemoveIdpSyncConfigResponse, error)
+
 	// PutIdpSyncConfigWithBodyWithResponse request with any body
 	PutIdpSyncConfigWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutIdpSyncConfigResponse, error)
 
 	PutIdpSyncConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, body PutIdpSyncConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*PutIdpSyncConfigResponse, error)
+
+	// ListIdpDirectoryGroupsWithResponse request
+	ListIdpDirectoryGroupsWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*ListIdpDirectoryGroupsResponse, error)
 
 	// MapIdpGroupWithBodyWithResponse request with any body
 	MapIdpGroupWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MapIdpGroupResponse, error)
@@ -52097,6 +52542,9 @@ type ClientWithResponsesInterface interface {
 	// ListAvailableSsoConnectionsWithResponse request
 	ListAvailableSsoConnectionsWithResponse(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListAvailableSsoConnectionsResponse, error)
 
+	// RemoveSsoConnectionWithResponse request
+	RemoveSsoConnectionWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RemoveSsoConnectionResponse, error)
+
 	// SaveSsoConnectionWithBodyWithResponse request with any body
 	SaveSsoConnectionWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveSsoConnectionResponse, error)
 
@@ -52115,8 +52563,14 @@ type ClientWithResponsesInterface interface {
 
 	TestSsoConnectionWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, body TestSsoConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*TestSsoConnectionResponse, error)
 
+	// GetSsoConnectionUsageWithResponse request
+	GetSsoConnectionUsageWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetSsoConnectionUsageResponse, error)
+
 	// ListSsoProviderLinksWithResponse request
 	ListSsoProviderLinksWithResponse(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListSsoProviderLinksResponse, error)
+
+	// RemoveSsoConfigWithResponse request
+	RemoveSsoConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*RemoveSsoConfigResponse, error)
 
 	// GetSsoConfigWithResponse request
 	GetSsoConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*GetSsoConfigResponse, error)
@@ -52128,6 +52582,9 @@ type ClientWithResponsesInterface interface {
 
 	// LinkSsoProviderWithResponse request
 	LinkSsoProviderWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*LinkSsoProviderResponse, error)
+
+	// TestSsoProviderWithResponse request
+	TestSsoProviderWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*TestSsoProviderResponse, error)
 
 	// ListVaultEntriesWithResponse request
 	ListVaultEntriesWithResponse(ctx context.Context, orgId openapi_types.UUID, params *ListVaultEntriesParams, reqEditors ...RequestEditorFn) (*ListVaultEntriesResponse, error)
@@ -59536,6 +59993,28 @@ func (r GetHubSetResponse) StatusCode() int {
 	return 0
 }
 
+type RemoveIdpSyncConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveIdpSyncConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveIdpSyncConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type PutIdpSyncConfigResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -59553,6 +60032,30 @@ func (r PutIdpSyncConfigResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r PutIdpSyncConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListIdpDirectoryGroupsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IdpDirectoryGroupList
+	JSON429      *Error
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r ListIdpDirectoryGroupsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListIdpDirectoryGroupsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -63744,6 +64247,28 @@ func (r ListAvailableSsoConnectionsResponse) StatusCode() int {
 	return 0
 }
 
+type RemoveSsoConnectionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveSsoConnectionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveSsoConnectionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type SaveSsoConnectionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -63836,6 +64361,29 @@ func (r TestSsoConnectionResponse) StatusCode() int {
 	return 0
 }
 
+type GetSsoConnectionUsageResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *SsoConnectionUsage
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSsoConnectionUsageResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSsoConnectionUsageResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type ListSsoProviderLinksResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -63853,6 +64401,28 @@ func (r ListSsoProviderLinksResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ListSsoProviderLinksResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type RemoveSsoConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveSsoConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveSsoConfigResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -63921,6 +64491,29 @@ func (r LinkSsoProviderResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r LinkSsoProviderResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type TestSsoProviderResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *SsoRedirect
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r TestSsoProviderResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TestSsoProviderResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -68484,6 +69077,15 @@ func (c *ClientWithResponses) GetHubSetWithResponse(ctx context.Context, orgId o
 	return ParseGetHubSetResponse(rsp)
 }
 
+// RemoveIdpSyncConfigWithResponse request returning *RemoveIdpSyncConfigResponse
+func (c *ClientWithResponses) RemoveIdpSyncConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*RemoveIdpSyncConfigResponse, error) {
+	rsp, err := c.RemoveIdpSyncConfig(ctx, orgId, provider, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveIdpSyncConfigResponse(rsp)
+}
+
 // PutIdpSyncConfigWithBodyWithResponse request with arbitrary body returning *PutIdpSyncConfigResponse
 func (c *ClientWithResponses) PutIdpSyncConfigWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutIdpSyncConfigResponse, error) {
 	rsp, err := c.PutIdpSyncConfigWithBody(ctx, orgId, provider, contentType, body, reqEditors...)
@@ -68499,6 +69101,15 @@ func (c *ClientWithResponses) PutIdpSyncConfigWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParsePutIdpSyncConfigResponse(rsp)
+}
+
+// ListIdpDirectoryGroupsWithResponse request returning *ListIdpDirectoryGroupsResponse
+func (c *ClientWithResponses) ListIdpDirectoryGroupsWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, params *ListIdpDirectoryGroupsParams, reqEditors ...RequestEditorFn) (*ListIdpDirectoryGroupsResponse, error) {
+	rsp, err := c.ListIdpDirectoryGroups(ctx, orgId, provider, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListIdpDirectoryGroupsResponse(rsp)
 }
 
 // MapIdpGroupWithBodyWithResponse request with arbitrary body returning *MapIdpGroupResponse
@@ -70852,6 +71463,15 @@ func (c *ClientWithResponses) ListAvailableSsoConnectionsWithResponse(ctx contex
 	return ParseListAvailableSsoConnectionsResponse(rsp)
 }
 
+// RemoveSsoConnectionWithResponse request returning *RemoveSsoConnectionResponse
+func (c *ClientWithResponses) RemoveSsoConnectionWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RemoveSsoConnectionResponse, error) {
+	rsp, err := c.RemoveSsoConnection(ctx, orgId, connectionId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveSsoConnectionResponse(rsp)
+}
+
 // SaveSsoConnectionWithBodyWithResponse request with arbitrary body returning *SaveSsoConnectionResponse
 func (c *ClientWithResponses) SaveSsoConnectionWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveSsoConnectionResponse, error) {
 	rsp, err := c.SaveSsoConnectionWithBody(ctx, orgId, connectionId, contentType, body, reqEditors...)
@@ -70912,6 +71532,15 @@ func (c *ClientWithResponses) TestSsoConnectionWithResponse(ctx context.Context,
 	return ParseTestSsoConnectionResponse(rsp)
 }
 
+// GetSsoConnectionUsageWithResponse request returning *GetSsoConnectionUsageResponse
+func (c *ClientWithResponses) GetSsoConnectionUsageWithResponse(ctx context.Context, orgId openapi_types.UUID, connectionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetSsoConnectionUsageResponse, error) {
+	rsp, err := c.GetSsoConnectionUsage(ctx, orgId, connectionId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSsoConnectionUsageResponse(rsp)
+}
+
 // ListSsoProviderLinksWithResponse request returning *ListSsoProviderLinksResponse
 func (c *ClientWithResponses) ListSsoProviderLinksWithResponse(ctx context.Context, orgId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ListSsoProviderLinksResponse, error) {
 	rsp, err := c.ListSsoProviderLinks(ctx, orgId, reqEditors...)
@@ -70919,6 +71548,15 @@ func (c *ClientWithResponses) ListSsoProviderLinksWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseListSsoProviderLinksResponse(rsp)
+}
+
+// RemoveSsoConfigWithResponse request returning *RemoveSsoConfigResponse
+func (c *ClientWithResponses) RemoveSsoConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*RemoveSsoConfigResponse, error) {
+	rsp, err := c.RemoveSsoConfig(ctx, orgId, provider, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveSsoConfigResponse(rsp)
 }
 
 // GetSsoConfigWithResponse request returning *GetSsoConfigResponse
@@ -70954,6 +71592,15 @@ func (c *ClientWithResponses) LinkSsoProviderWithResponse(ctx context.Context, o
 		return nil, err
 	}
 	return ParseLinkSsoProviderResponse(rsp)
+}
+
+// TestSsoProviderWithResponse request returning *TestSsoProviderResponse
+func (c *ClientWithResponses) TestSsoProviderWithResponse(ctx context.Context, orgId openapi_types.UUID, provider string, reqEditors ...RequestEditorFn) (*TestSsoProviderResponse, error) {
+	rsp, err := c.TestSsoProvider(ctx, orgId, provider, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTestSsoProviderResponse(rsp)
 }
 
 // ListVaultEntriesWithResponse request returning *ListVaultEntriesResponse
@@ -81612,6 +82259,32 @@ func ParseGetHubSetResponse(rsp *http.Response) (*GetHubSetResponse, error) {
 	return response, nil
 }
 
+// ParseRemoveIdpSyncConfigResponse parses an HTTP response from a RemoveIdpSyncConfigWithResponse call
+func ParseRemoveIdpSyncConfigResponse(rsp *http.Response) (*RemoveIdpSyncConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveIdpSyncConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParsePutIdpSyncConfigResponse parses an HTTP response from a PutIdpSyncConfigWithResponse call
 func ParsePutIdpSyncConfigResponse(rsp *http.Response) (*PutIdpSyncConfigResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -81632,6 +82305,46 @@ func ParsePutIdpSyncConfigResponse(rsp *http.Response) (*PutIdpSyncConfigRespons
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListIdpDirectoryGroupsResponse parses an HTTP response from a ListIdpDirectoryGroupsWithResponse call
+func ParseListIdpDirectoryGroupsResponse(rsp *http.Response) (*ListIdpDirectoryGroupsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListIdpDirectoryGroupsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IdpDirectoryGroupList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
@@ -87492,6 +88205,32 @@ func ParseListAvailableSsoConnectionsResponse(rsp *http.Response) (*ListAvailabl
 	return response, nil
 }
 
+// ParseRemoveSsoConnectionResponse parses an HTTP response from a RemoveSsoConnectionWithResponse call
+func ParseRemoveSsoConnectionResponse(rsp *http.Response) (*RemoveSsoConnectionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveSsoConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseSaveSsoConnectionResponse parses an HTTP response from a SaveSsoConnectionWithResponse call
 func ParseSaveSsoConnectionResponse(rsp *http.Response) (*SaveSsoConnectionResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -87624,6 +88363,39 @@ func ParseTestSsoConnectionResponse(rsp *http.Response) (*TestSsoConnectionRespo
 	return response, nil
 }
 
+// ParseGetSsoConnectionUsageResponse parses an HTTP response from a GetSsoConnectionUsageWithResponse call
+func ParseGetSsoConnectionUsageResponse(rsp *http.Response) (*GetSsoConnectionUsageResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSsoConnectionUsageResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SsoConnectionUsage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListSsoProviderLinksResponse parses an HTTP response from a ListSsoProviderLinksWithResponse call
 func ParseListSsoProviderLinksResponse(rsp *http.Response) (*ListSsoProviderLinksResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -87645,6 +88417,32 @@ func ParseListSsoProviderLinksResponse(rsp *http.Response) (*ListSsoProviderLink
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRemoveSsoConfigResponse parses an HTTP response from a RemoveSsoConfigWithResponse call
+func ParseRemoveSsoConfigResponse(rsp *http.Response) (*RemoveSsoConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveSsoConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -87725,6 +88523,39 @@ func ParseLinkSsoProviderResponse(rsp *http.Response) (*LinkSsoProviderResponse,
 	}
 
 	response := &LinkSsoProviderResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SsoRedirect
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTestSsoProviderResponse parses an HTTP response from a TestSsoProviderWithResponse call
+func ParseTestSsoProviderResponse(rsp *http.Response) (*TestSsoProviderResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TestSsoProviderResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

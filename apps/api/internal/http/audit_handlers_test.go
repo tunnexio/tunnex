@@ -105,9 +105,10 @@ func TestAuditLogAIRolesCannotReadOtherActors(t *testing.T) {
 // would become visible, so the display asserts it too.
 func TestToAuditLogEntrySecretFreeRender(t *testing.T) {
 	actor := uuid.New()
-	// Exactly what SetConfig writes: provider/client_id/enabled + the 12-hex keyed
-	// fingerprint. No secret, no sealed bytes.
-	meta := []byte(`{"provider":"google","client_id":"gid-123","enabled":true,"secret_fingerprint":"a1b2c3d4e5f6"}`)
+	// Exactly what SetConfig writes: provider/client_id/tenant_id/enabled, the 12-hex keyed
+	// fingerprint, and whether the save replaced the secret (a boolean; SSO-UX-1). No secret, no
+	// sealed bytes.
+	meta := []byte(`{"provider":"google","client_id":"gid-123","tenant_id":"","enabled":true,"secret_fingerprint":"a1b2c3d4e5f6","secret_replaced":false,"allowed_domains":[]}`)
 	e := toAuditLogEntry(sqlc.AuditLog{
 		ID:          uuid.New(),
 		Action:      "sso.config_updated",
@@ -124,13 +125,17 @@ func TestToAuditLogEntrySecretFreeRender(t *testing.T) {
 		t.Fatalf("details must surface the 12-hex fingerprint, got %q", fp)
 	}
 	// No secret material: no client_secret / sealed key, and no key mentioning
-	// "secret" other than the (safe) keyed fingerprint.
+	// "secret" other than the (safe) keyed fingerprint and the secret_replaced flag,
+	// which must be a boolean and nothing else.
 	if _, ok := e.Details["client_secret"]; ok {
 		t.Fatal("details leaked a client_secret key")
 	}
+	if replaced, ok := e.Details["secret_replaced"].(bool); !ok || replaced {
+		t.Fatalf("secret_replaced must surface as the boolean that was written, got %v", e.Details["secret_replaced"])
+	}
 	for k, v := range e.Details {
 		lk := strings.ToLower(k)
-		if (strings.Contains(lk, "secret") && lk != "secret_fingerprint") || strings.Contains(lk, "sealed") {
+		if (strings.Contains(lk, "secret") && lk != "secret_fingerprint" && lk != "secret_replaced") || strings.Contains(lk, "sealed") {
 			t.Fatalf("details carries a secret-looking key %q=%v", k, v)
 		}
 	}

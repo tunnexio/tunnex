@@ -8,7 +8,7 @@ function fakeClient() {
  return {
  GET: vi.fn(async (path: string) => path.endsWith("sso-connections") ? { data: { items: [{ id: health.sso_connection_id, name: "Workforce", issuer_url: health.okta_org_url, provider: "okta", enabled: true }] } } : path.endsWith("/health") ? { data: health } : { data: [] }),
  PUT: vi.fn(async (_path: string, _req: any): Promise<any> => ({ data: health })),
- POST: vi.fn(), DELETE: vi.fn(),
+ POST: vi.fn(async (_path: string, _req?: any): Promise<any> => ({ data: health })), DELETE: vi.fn(),
  };
 }
 async function open(client: ReturnType<typeof fakeClient>) {
@@ -23,6 +23,9 @@ it("preserves enabled state during signing-key rotation", async () => {
  fireEvent.click(screen.getByRole("button", { name: "Save credential" }));
  await waitFor(() => expect(client.PUT).toHaveBeenCalledOnce());
  expect(client.PUT.mock.calls[0][1].body).toMatchObject({ enabled: true, client_id: "client", sso_connection_id: health.sso_connection_id });
+ // SSO-UX-1 D9: the new key is checked straight away, by the trigger.
+ await waitFor(() => expect(client.POST).toHaveBeenCalledOnce());
+ expect(client.POST.mock.calls[0][0]).toMatch(/\/trigger$/);
 });
 it("serializes pause and rotation through the health refresh", async () => {
  const client = fakeClient(); let release!: (v: any) => void;

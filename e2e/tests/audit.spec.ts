@@ -78,8 +78,11 @@ test("the feed renders actions + resolved actors + secret-free details across bo
     details: {
       provider: "google",
       client_id: "gid-123",
+      // SSO-UX-1 D19: the tenant as stored (empty for Google) and whether this save carried a secret.
+      tenant_id: "",
       enabled: true,
       secret_fingerprint: "a1b2c3d4e5f6",
+      secret_replaced: false,
     } as Record<string, unknown>,
   } as (typeof all)[number];
 

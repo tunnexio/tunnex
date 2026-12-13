@@ -64,6 +64,12 @@ const transport: SsoConnectionTransport = {
     items = items.map((v) => (v.id === c.id ? next : v));
     return next;
   },
+  async usage() {
+    return { linked_people: 12, without_password: 3 };
+  },
+  async remove(_, id) {
+    items = items.filter((c) => c.id !== id);
+  },
 };
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

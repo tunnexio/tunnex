@@ -2534,11 +2534,44 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Read an SSO provider's config (enterprise) — never returns the secret */
+        /**
+         * Read an SSO provider's config (enterprise) — never returns the secret
+         * @description Not licence-gated (SSO-UX-1 D21), so what is configured can be shown and turned off after a licence lapses.
+         */
         get: operations["getSsoConfig"];
-        /** Configure an SSO provider for an organization (enterprise) */
+        /**
+         * Configure an SSO provider for an organization (enterprise)
+         * @description Saving is licence-gated (403 edition_required without the entitlement), with one exception (SSO-UX-1 D21): a save that only turns sign-in off. It must carry `enabled: false`, no client_secret, and the client_id, tenant_id and allowed_domains that are stored; then only the switch is written. Anything else without the entitlement is 403 edition_required and changes nothing, including a save for a provider that has nothing stored.
+         */
         put: operations["setSsoConfig"];
         post?: never;
+        /**
+         * Remove an SSO provider's configuration and its stored secret (enterprise)
+         * @description SSO-UX-1 D16. Permission of saving the configuration (org:update). Not licence-gated (D21): a lapsed licence does not stop an administrator from removing sign-in. Only a disabled configuration is removed: 409 sso_enabled ("Disable sign-in before removing it.") while it is enabled; 404 sso_not_configured when nothing is saved. The links between people and their provider accounts are kept, so configuring the same tenant again lets the same people sign in. Afterwards a save is a first save and needs a secret. Audited as sso.config_removed.
+         */
+        delete: operations["removeSsoConfig"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/sso/{provider}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "google" | "microsoft";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a test sign-in with a saved Google or Microsoft configuration (enterprise)
+         * @description SSO-UX-1 D15. Permission and gates of saving the configuration (org:update), from a signed-in browser session. Works for a saved configuration whether or not it is enabled; 404 sso_not_configured when nothing is saved; 400 sso_tenant_required and 400 sso_discovery_failed as at sign-in. The answer is the provider's address, as for a link. The callback (/api/v1/auth/sso/{provider}/callback) verifies the provider's answer exactly as a sign-in does and stops: nobody is signed in, no session changes, no account, membership or link is created. It returns to /settings?section=authentication&sso_flow=test&sso_test=<result>&sso_org=<orgId>&sso_provider=<provider>, where <result> is `verified` or a failure code; `sso_flow=test` tells it from a link's result, which has no such parameter. Nothing about the identity the provider returned is in that address. Audited as sso.config_tested with the outcome.
+         */
+        post: operations["testSsoProvider"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2594,6 +2627,7 @@ export interface paths {
             };
             cookie?: never;
         };
+        /** @description Not licence-gated (SSO-UX-1 D21), so the connections can be shown and turned off after a licence lapses. */
         get: operations["listSsoConnections"];
         put?: never;
         post?: never;
@@ -2616,6 +2650,33 @@ export interface paths {
         get?: never;
         put: operations["saveSsoConnection"];
         post?: never;
+        /**
+         * Remove an Okta or OpenID Connect connection and its links
+         * @description SSO-UX-1 D16. Permission of saving a connection (org:update). Not licence-gated (D21). 409 connection_enabled ("Disable the connection before removing it.") while it is enabled; 409 connection_in_use ("Directory sync uses this connection. Remove directory sync for Okta first.") while directory sync is bound to it; 404 sso_not_configured for an unknown connection. The connection and the links of people to it are deleted in one transaction. People are not deleted or deactivated; those without a password need an invitation or a password reset afterwards. Audited as sso.connection_removed.
+         */
+        delete: operations["removeSsoConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/sso-connections/{connectionId}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * How many people sign in through a connection, for the confirmation of removing it
+         * @description SSO-UX-1 D16. Permission of saving a connection (org:update). Not licence-gated (D21). 404 sso_not_configured for an unknown connection.
+         */
+        get: operations["getSsoConnectionUsage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2634,6 +2695,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Enabling is licence-gated (403 edition_required without the entitlement) and needs a successful test of this revision. Disabling is not licence-gated (SSO-UX-1 D21); it changes only the switch. */
         post: operations["activateSsoConnection"];
         delete?: never;
         options?: never;
@@ -4465,7 +4527,11 @@ export interface paths {
         /** Connect / update a directory-sync provider credential (enterprise) */
         put: operations["putIdpSyncConfig"];
         post?: never;
-        delete?: never;
+        /**
+         * Remove a directory-sync configuration and its stored credential (enterprise)
+         * @description SSO-UX-1 D16. Permission and gates of saving the credential (policy:manage). 409 groups_mapped ("Un-map every group before removing directory sync.") while any group is mapped to this provider; 404 idp_sync_not_configured when nothing is saved. Only the configuration and its sealed credential are deleted: no group, membership, account or sign-in link. For Okta this also releases the binding of the directory to its sign-in connection. Audited as idp_sync.config_removed. Open build → 403 edition_required.
+         */
+        delete: operations["removeIdpSyncConfig"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4525,6 +4591,29 @@ export interface paths {
         put?: never;
         /** Map a directory group to a Tunnex group — new or an EMPTY manual group (enterprise) */
         post: operations["mapIdpGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/idp-sync/{provider}/directory-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "microsoft" | "google" | "okta";
+            };
+            cookie?: never;
+        };
+        /**
+         * List the directory's groups, to choose one to map (enterprise)
+         * @description SSO-UX-1 D10. Reads up to 100 groups from the directory with the stored directory credential, sorted by name, filtered by the start of the name when `q` is given. `mapped` marks a group that is already mapped in this organization. Manage-level, as mapping. 404 idp_sync_not_configured when the provider has no credential; 502 directory_unavailable, with a sentence for the administrator, when the directory refuses, cannot be reached, or does not answer within 15 seconds. At most 30 listings a minute per organization and provider; past that, 429 rate_limited with Retry-After.
+         */
+        get: operations["listIdpDirectoryGroups"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -11683,6 +11772,8 @@ export interface components {
             /** Format: date-time */
             last_sync_at?: string;
             last_sync_error?: string;
+            /** @description True when the most recent sync stopped at the credential check (SSO-UX-1 D9): the directory refused the credential or could not be reached, and last_sync_error is the sentence to show. False for a good sync, a sync that failed later, and a configuration that has not synced. */
+            credential_check_failed?: boolean;
         };
         IdpGroupMapRequest: {
             /** @description The external directory group id. */
@@ -11690,6 +11781,17 @@ export interface components {
             name?: string;
             /** Format: uuid */
             group_id?: string;
+        };
+        IdpDirectoryGroup: {
+            /** @description The directory's group ID; the idp_group_id to map. */
+            id: string;
+            /** @description The directory's name of the group (Google: its email when it has no name). */
+            name: string;
+            /** @description This directory group is already mapped in this organization. */
+            mapped: boolean;
+        };
+        IdpDirectoryGroupList: {
+            groups: components["schemas"]["IdpDirectoryGroup"][];
         };
         GroupRequest: {
             name: string;
@@ -14740,10 +14842,24 @@ export interface components {
         SsoConnectionList: {
             items: components["schemas"]["SsoConnection"][];
         };
+        SsoConnectionUsage: {
+            /**
+             * Format: int64
+             * @description People who sign in through this connection.
+             */
+            linked_people: number;
+            /**
+             * Format: int64
+             * @description Of those, people with no password. They need an invitation or a password reset after the connection is removed.
+             */
+            without_password: number;
+        };
         SsoConfigRequest: {
+            /** @description Stored without surrounding spaces. */
             client_id: string;
-            client_secret: string;
-            /** @description Required for Microsoft (the org's Entra tenant ID); unused by Google. */
+            /** @description SSO-UX-1 D6. Omit it, or send it empty, to keep the stored secret: enabling, disabling and changing the other fields do not need it. Required the first time a provider is configured; a first save without it is refused with 400 sso_secret_required. */
+            client_secret?: string;
+            /** @description Required for Microsoft (the org's Entra tenant ID); unused by Google. SSO-UX-1 D5: a Microsoft configuration saved as enabled with no tenant is refused with 400 sso_tenant_required. Saved as disabled, the tenant may be left out, so a configuration stored before this rule can be turned off. `common`, `organizations` and `consumers` are refused whenever they are sent, enabled or not. */
             tenant_id?: string;
             enabled: boolean;
             /** @description Google only (SSO-SEC-1 D7). Not empty: every Google sign-in must have a verified email in one of these domains. Empty or omitted: only people who are already members sign in, nobody new is added. Refused for Microsoft, whose boundary is the pinned tenant. */
@@ -19788,7 +19904,10 @@ export interface operations {
                 /** @description Absent when the person cancelled at the provider; the callback then returns to the login page. */
                 code?: string;
                 state: string;
+                /** @description The provider's OAuth error (SSO-UX-1 D11). `access_denied` returns to the login page as sso_consent_denied; any other value as sso_provider_refused. The value is logged, never forwarded. */
                 error?: string;
+                /** @description The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded. */
+                error_description?: string;
             };
             header?: never;
             path: {
@@ -19857,6 +19976,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeSsoConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "google" | "microsoft";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    testSsoProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "google" | "microsoft";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider redirect for a browser-bound test flow. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoRedirect"];
+                };
             };
             default: components["responses"]["Error"];
         };
@@ -19955,6 +20121,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SsoConnection"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeSsoConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSsoConnectionUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The people linked to this connection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoConnectionUsage"];
                 };
             };
             default: components["responses"]["Error"];
@@ -20094,7 +20306,10 @@ export interface operations {
             query: {
                 code?: string;
                 state: string;
+                /** @description The provider's OAuth error (SSO-UX-1 D11): `access_denied` returns as sso_consent_denied, any other value as sso_provider_refused. Logged, never forwarded. */
                 error?: string;
+                /** @description The provider's explanation of `error`. Logged in a bounded, sanitised form; never forwarded. */
+                error_description?: string;
             };
             header?: never;
             path?: never;
@@ -22711,6 +22926,29 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    removeIdpSyncConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "microsoft" | "google" | "okta";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getIdpSyncHealth: {
         parameters: {
             query?: never;
@@ -22785,6 +23023,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserGroup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listIdpDirectoryGroups: {
+        parameters: {
+            query?: {
+                /** @description The start of the group name. */
+                q?: string;
+            };
+            header?: never;
+            path: {
+                orgId: string;
+                provider: "microsoft" | "google" | "okta";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The directory's groups. Open build → 403 edition_required. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdpDirectoryGroupList"];
+                };
+            };
+            /** @description rate_limited: more than 30 listings in a minute for this organization and provider. The directory was not asked. */
+            429: {
+                headers: {
+                    /** @description Seconds until the next listing is accepted. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             default: components["responses"]["Error"];
