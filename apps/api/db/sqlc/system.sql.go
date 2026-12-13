@@ -35,6 +35,88 @@ func (q *Queries) GetSystemSetting(ctx context.Context, key string) (string, err
 	return value, err
 }
 
+const recordBackupRestore = `-- name: RecordBackupRestore :one
+WITH saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_restore_recorded', $1::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    WHERE system_settings.value <> EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_system, action, target_type, target_id, metadata)
+    SELECT 'backup-restore', 'backup.restored', 'control_plane_backup', 'deployment',
+           jsonb_strip_nulls(jsonb_build_object('restored_at', saved.value, 'dump', NULLIF($2::text, '')))
+    FROM saved
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM audited)::bigint AS audited
+`
+
+type RecordBackupRestoreParams struct {
+	RestoredAt string `json:"restored_at"`
+	Dump       string `json:"dump"`
+}
+
+// BKP-UX-1 D14: the host's index says when the database was last restored; the restored database
+// cannot know. The time the control plane has recorded is kept in system_settings, and the audit
+// row is written in the same statement only when the index names a different time, so a restore is
+// recorded once, across API replicas and restarts. The comparison is "different", not "newer": the
+// database may itself be a restored one that remembers an older restore. The dump's name is left
+// out when the host could not give one.
+func (q *Queries) RecordBackupRestore(ctx context.Context, arg RecordBackupRestoreParams) (int64, error) {
+	row := q.db.QueryRow(ctx, recordBackupRestore, arg.RestoredAt, arg.Dump)
+	var audited int64
+	err := row.Scan(&audited)
+	return audited, err
+}
+
+const setBackupSchedule = `-- name: SetBackupSchedule :one
+WITH previous AS (
+    SELECT COALESCE((SELECT value FROM system_settings WHERE key = 'backup_schedule'), 'daily:7') AS value
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_schedule', $1::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT $2::uuid, 'control_plane.backup_schedule_updated', 'control_plane_backup', 'deployment',
+           jsonb_build_object(
+               'previous_schedule', split_part(previous.value, ':', 1),
+               'previous_keep', CASE WHEN previous.value ~ '^[a-z]+:[0-9]{1,2}$' THEN split_part(previous.value, ':', 2)::int END,
+               'schedule', $3::text, 'keep', $4::int)
+    FROM previous
+    WHERE previous.value <> $1::text
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved
+`
+
+type SetBackupScheduleParams struct {
+	Value       string    `json:"value"`
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+	Schedule    string    `json:"schedule"`
+	Keep        int32     `json:"keep"`
+}
+
+type SetBackupScheduleRow struct {
+	Value   string `json:"value"`
+	Audited int64  `json:"audited"`
+}
+
+// BKP-UX-1 D9: the scheduled-backup setting and its deployment audit row are one statement. The
+// value is `<schedule>:<keep>`; an install with no row has `daily:7`, so saving what is already in
+// effect writes no audit row. org_id is NULL: the setting belongs to the deployment.
+func (q *Queries) SetBackupSchedule(ctx context.Context, arg SetBackupScheduleParams) (SetBackupScheduleRow, error) {
+	row := q.db.QueryRow(ctx, setBackupSchedule,
+		arg.Value,
+		arg.ActorUserID,
+		arg.Schedule,
+		arg.Keep,
+	)
+	var i SetBackupScheduleRow
+	err := row.Scan(&i.Value, &i.Audited)
+	return i, err
+}
+
 const setGatewayControlURL = `-- name: SetGatewayControlURL :one
 WITH previous AS (
     SELECT value FROM system_settings WHERE key = 'gateway_control_url'

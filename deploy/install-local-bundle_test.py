@@ -180,6 +180,20 @@ else:raise SystemExit('Unexpected Docker command')
         self.assertIn("Mac client:", result.stdout)
         self.assertTrue((self.root / "installed/local-bundle/client/Tunnex-local.pkg").is_file())
         self.assertNotEqual(subprocess.run(["sh", str(self.root / "installed/upgrade.sh")], capture_output=True).returncode, 0)
+        # BKP-UX-1 D9: a local bundle has no update channel and schedules nothing,
+        # but its backup commands work; the kept helper does nothing else.
+        self.assertIn("./upgrade.sh --backup takes a verified backup", result.stdout)
+        self.assertIn("(none is scheduled on this host)", result.stdout)
+        self.assertIn("./upgrade.sh --export-key /root/tunnex-master.key", result.stdout)
+        helper = self.root / "installed/tunnex-backup-helper.sh"
+        self.assertTrue(helper.is_file())
+        delegated = subprocess.run(["sh", str(self.root / "installed/upgrade.sh"), "--backup", "--directory", str(self.root / "absent")], capture_output=True, text=True)
+        self.assertEqual(delegated.returncode, 2)
+        self.assertIn("is not a directory", delegated.stderr)
+        for arguments in ([], ["--apply"], ["--manifest", "release.json"]):
+            refused = subprocess.run(["sh", str(helper)] + arguments, capture_output=True, text=True, env=dict(self.env, TUNNEX_RELEASE_PUBLIC_KEY="any"))
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertIn("no published update channel", refused.stderr)
         again = subprocess.run(["sh", str(self.payload / "deploy/install.sh"), "--yes"], env=self.env, cwd=self.root, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("fresh installation", again.stderr)

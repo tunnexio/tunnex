@@ -305,8 +305,10 @@ daemon, database or root is used.
   the runner; `--export-key` (mode 0600, existing file, symlink, five spellings
   of a path inside the backups directory); `--restore` (dry run, key mismatch
   exit 2, wrong installation, App Access and Local Sharing refusals, external
-  database, order of stop, restore, start, health; a failed restore; a stopped
-  API on a new server). Each run checks that neither the key nor its
+  database, order of safety backup, stop, restore, start, health; a failed
+  restore; a stopped API on a new server; the safety backup of D13 taken
+  first, its five failure cases refusing with nothing changed,
+  `--no-safety-backup`; the restore record of D14 and the `pre_restore` kind). Each run checks that neither the key nor its
   fingerprint reaches output, the index or the backups directory.
 - `deploy/upgrade_runner_contract_test.sh`: the backup request is refused for
   any extra key, any value outside the character set, a wrong or repeated key,
@@ -324,29 +326,126 @@ daemon, database or root is used.
 - `deploy/app-access/tests/test_restore.py`: the named refusal, and that no
   text the runner did not write is ever printed.
 
-Not done on a real stack, and owed before release: install, enroll a gateway,
+Review fixes (H1 to H9), each held by `deploy/upgrade_backup_contract_test.sh`
+unless another file is named: the restore goes into a new database and swaps
+names in one transaction, with every failure before the swap leaving the
+database list unchanged (H1); the restore record is written at the swap and is
+there after exit 14 and after an interrupt (H2); the dump name is recorded only
+as a plain name of at most 128 bytes (H3); an unreadable setting takes the
+backup, deletes nothing and leaves `schedule`/`keep` in the index alone (H4);
+`flock` on `backups/.lock` where it exists, a lock directory with pid and boot
+id elsewhere, takeover by rename, and a skipped scheduled run still refreshes
+the index (H5); the index is refreshed during a long dump, old staging files
+are removed, and an interrupt between dump and manifest keeps no dump (H6); a
+root command-line upgrade refreshes the root copies and adopts the units
+(`upgrade_apply_contract_test.sh`), `--install-backup-units` refuses without
+root and refreshes the copies first, and the index says `bridge=` (H7); a
+stopped or restarting API is checked in a one-off container, and "could not run
+the check" is told apart from "does not verify" (H8); quoted paths, physical
+paths on both sides of a symbolic link, and the upgrade request's regular-file
+check (`upgrade_runner_contract_test.sh`) (H9).
+
+Not done on a real stack, and owed before release: restoring a dump from an
+OLDER release onto a newer one (the API must migrate the restored schema
+forward at start; the stubs cannot show that), the `CREATE DATABASE ... \gexec`
+and the two-rename transaction against a real PostgreSQL, `flock` from
+busybox; install, enroll a gateway,
 back up, export the key, restore on a second host with the key, gateway
 reconnects; one timer run on a systemd host; `backupctl schedule` against the
 real API image; the Kubernetes commands in `docs/backup-restore.md`.
 
-### Console (D8, D12)
+### Console (D8, D9, D12, D13, D14)
 
-Console (D8, D12): `apps/web/test/bkpux1.test.tsx` and two wiring tests in
-`apps/web/test/settingswiring.test.tsx`. They cover each state of the status
-line (fresh, older than 48 hours, never taken, failed with each reason,
-timer off, no runner, nothing written yet, unreadable with Retry), the list
-(kind labels, size, age, newest first, not verified), "Back up now" (accepted
+`apps/web/test/bkpux1.test.tsx`, two wiring tests in
+`apps/web/test/settingswiring.test.tsx` and the backup titles in
+`apps/web/test/obssec1audit.test.tsx` (D8, D9, D12, D13, D14). They cover
+each state of the status line (fresh; older than 2, 9 and 33 days for Daily,
+Weekly and Monthly; never taken; failed with each reason and the journal
+command for both units, `journalctl -u tunnex-backup -u tunnex-upgrade-runner
+-n 200`; schedule off; schedule set with the server's timer off or missing;
+unreadable with Retry), the record of a restore ("Restored from FILE on 10
+December 2026, 08:00 UTC.", in UTC whatever the browser's zone, "from a
+backup" when the host recorded no name, a plain line, absent when there was
+none), the schedule setting (the saved values, Save disabled until something
+changed, the Off warning before saving, a number outside 1 to 90 never sent,
+every 400 read as bad values whether the code is `invalid_request` or
+`validation_failed`, 503 `host_backup_unavailable`, other refusals said in
+place, an unsaved choice kept while a backup is followed), the list (the four
+kind labels, size, age, newest first, not verified), "Back up now" (accepted
 and followed to the new item, runner that starts late, runner that never
 starts, failure said once in the status line, 409 `backup_running`, 409
 `upgrade_running`, 429 without a Retry button, 503, API unreachable, disabled
-during a backup and during an upgrade), the section without the host bridge,
-the master key note and its command, no restore button and no download link,
-the section hidden from and never read for anyone who is not a deployment
-administrator, and the finished upgrade's Details with the directory, without
-it when the backups call fails, and no backups read while Details is closed.
-Run under `en_US.UTF-8` with `tsc --noEmit` clean. Not yet seen in a browser
-against a real host: that is part of the walk above.
+during a backup and during an upgrade, the limit said under the button), a
+long backup (with `updated_at` the section passes no verdict of its own and
+follows the API's state to success or to the failure the API reports; it asks
+less often after two minutes; without `updated_at` it says after 15 minutes
+that the backup did not finish, keeps asking, and a late result replaces the
+sentence), the section where `available` is false (a Compose server without
+the request watcher: no button, the note with `sudo ./upgrade.sh
+--install-backup-units`, and still the status line, the restore line, the
+directory, the keep line, the list and the schedule form that saves; a server
+that reports neither a directory nor a list: the commands named as a Docker
+Compose server's, Kubernetes sent to the guide, no form and no list), the master key note
+and the exact export command, the restore sentence with its safety backup, no
+restore button and no download link, the section hidden from and never read
+for anyone who is not a deployment administrator, the finished upgrade's
+Details with the directory, without it when the backups call fails, and no
+backups read while Details is closed, the upgrade card's sentence for
+`disk_space_low`, and the audit titles ("Backup requested", "Backup schedule
+changed · Daily, keep 7 → Weekly, keep 4", "Database restored from a backup"
+with the dump's name when there is one). Run under `en_US.UTF-8` with `tsc
+--noEmit` clean. Not yet seen in a browser against a real host: that is part
+of the walk above.
 
-### API (D5, D11)
+### API (D5, D9, D11, D14)
 
-To be filled in by its owner (`apps/api/cmd/backupctl` and the API handlers).
+The setting is one row in the existing `system_settings` table
+(`backup_schedule`, value `<schedule>:<keep>`); there is no migration, and an
+install with no row reads as daily, keep 7. Both bridge files are siblings of
+the upgrade bridge's files in the directories the API already mounts, so
+`deploy/tunnex.yml` is unchanged.
+
+- `apps/api/cmd/backupctl/manifest_test.go` (D5): no manifest and nothing on
+  stdout for an unreachable database, a missing address, a dirty schema, a
+  version of 0, and an empty or missing `schema_migrations`; the refusal never
+  carries the database address; a clean schema writes a manifest that verifies.
+- `apps/api/cmd/backupctl/schedule_test.go` (D9): exactly `schedule=` and
+  `keep=`; daily/7 with no row; a stored value that is not understood prints
+  the default and never reaches the host's shell; an unreadable database is an
+  error with nothing on stdout.
+- `apps/api/internal/backupschedule`: the allowed values, the stored form, the
+  default.
+- `apps/api/internal/hostupgrade/backups_test.go` (D11): the index as the host
+  writes it, including its empty values; every malformed line dropped (paths,
+  unknown kinds, bad times, sizes, alphabet); at most 20 items; an oversized
+  or unreadable index refused without echoing it; the request file holds three
+  fields, never replaces a pending one, is audited only once it is the
+  published request and is withdrawn when the audit row cannot be written; the
+  refusals for a running backup and each active upgrade state; a request the
+  host never read, and a staging file, removed after 15 minutes and not
+  before; a running backup whose `updated_at` stopped for 15 minutes read as
+  failed and no longer blocking; the `bridge` key; a restore with another
+  suffix or no dump name.
+- `apps/api/internal/session/host_backup_limit_test.go`: one request in ten
+  minutes for the deployment, given back when nothing reached the host.
+- `apps/api/internal/http/host_backup_handlers_test.go`: deployment
+  administrator only for the three operations, tokens refused for the POST;
+  the exact JSON of the GET; no bridge and no index; 409, 429 with
+  `Retry-After`, 503; conflicts that do not spend the budget; the minute after
+  a 202 in which the runner has taken the request and not yet written
+  `running`; the schedule from the database and never from the index; the PUT
+  stored, read back and audited once per change with the previous value; a
+  restore audited once, again for a different restore, on a database that
+  remembers another restore or none, and without a dump name (D14); a dead
+  backup reported as failed with the POST accepted; `available` false and 503
+  when the host says its request unit is off, with the backups still listed;
+  the PUT answering 200 with the saved setting when the index is unreadable.
+
+`gofmt`, `GOOS=linux go vet ./...` with and without `-tags enterprise`, and
+`go test -count=1 -p 1` in both editions for `internal/hostupgrade`,
+`internal/backupschedule`, `internal/session`, `internal/http`,
+`cmd/backupctl`, `cmd/server`, `internal/api` and `db/sqlc`, against a
+throwaway PostgreSQL 16. The built `backupctl` was run by hand for `manifest`
+and `schedule` against a reachable and an unreachable database (exit codes and
+empty stdout). Not done: the endpoints against a real host runner; that is
+part of the walk above.

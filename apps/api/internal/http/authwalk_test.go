@@ -83,6 +83,7 @@ var walkBodies = map[string]string{
 	"adminsetorgrole":          `{"role":"member"}`,
 	"adminsetcpadmin":          `{"granted":true}`,
 	"updategatewayendpoint":    `{"url":"https://agent.example.com:8443"}`,
+	"updatehostbackupschedule": `{"schedule":"daily","keep":7}`,
 	"createorganization":       `{"name":"Walk","slug":"walk-test"}`,
 	"updateorganization":       `{"name":"Walk"}`,
 	"setssoconfig":             `{"client_id":"x","client_secret":"y","enabled":true}`,

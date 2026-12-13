@@ -485,7 +485,8 @@ func main() {
 	}
 
 	systemQueries := sqlc.New(pool)
-	hostUpgradeSvc := hostupgrade.New(cfg.HostUpgradeRequestPath, cfg.HostUpgradeStatusPath, hostupgrade.SQLAudit(systemQueries))
+	hostUpgradeSvc := hostupgrade.New(cfg.HostUpgradeRequestPath, cfg.HostUpgradeStatusPath, hostupgrade.SQLAudit(systemQueries)).
+		WithBackupAudit(hostupgrade.SQLBackupAudit(systemQueries))
 	if hostUpgradeSvc.Available() {
 		if releaseStatus != nil {
 			releaseStatus.ApprovalMode = "host_updater"

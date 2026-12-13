@@ -78,6 +78,7 @@ type Service struct {
 	requestPath string
 	statusPath  string
 	audit       AuditFunc
+	backupAudit BackupAuditFunc
 	now         func() time.Time
 }
 

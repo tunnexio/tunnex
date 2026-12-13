@@ -2,6 +2,21 @@
 # Tunnex host-side upgrade gate. No mutation occurs without --apply.
 set -eu
 
+# BKP-UX-1: --directory names the installation for --backup, --export-key and
+# --restore. It is read first because every default below derives from it.
+_bk_prev=
+for _bk_arg in "$@"; do
+  case "$_bk_prev" in
+    --directory)
+      TUNNEX_DIR=$(CDPATH= cd -- "$_bk_arg" 2>/dev/null && pwd -P) || {
+        echo "error: --directory $_bk_arg is not a directory" >&2; exit 2; }
+      unset TUNNEX_ENV_FILE TUNNEX_COMPOSE_FILE
+      _bk_prev=; continue ;;
+    --manifest|--public-key|--airgap|--expected-source-sha|--expected-sequence|--note|--export-key|--restore|--manifest-file)
+      _bk_prev=; continue ;;
+  esac
+  _bk_prev=$_bk_arg
+done
 # The installer places this helper next to tunnex.yml and .env. Resolve defaults
 # from that installation directory so the customer command stays portable.
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -369,22 +384,1150 @@ CURRENT_STAGE=
 TERMINAL_STATUS=false
 AI_SNAPSHOT_STOPPED=false
 ACCEPT_INSTALLED_UNKNOWN=false
-usage() { echo "usage: upgrade.sh [--manifest FILE] [--public-key KEY] [--apply] [--airgap DIR] [--expected-source-sha SHA] [--expected-sequence N] [--accept-installed-unknown]" >&2; exit 2; }
+MODE=
+BACKUP_SCHEDULED=false
+BACKUP_NOTE=
+EXPORT_KEY_FILE=
+RESTORE_DUMP=
+RESTORE_MANIFEST=
+RESTORE_API_RUNNING=false
+RESTORE_SAFETY_BACKUP=true
+UPGRADE_OPTION=false
+MODE_OPTION=false
+usage() {
+  {
+    echo "usage: upgrade.sh [--manifest FILE] [--public-key KEY] [--apply] [--airgap DIR] [--expected-source-sha SHA] [--expected-sequence N] [--accept-installed-unknown]"
+    echo "       upgrade.sh --backup [--note TEXT] [--directory DIR]"
+    echo "       upgrade.sh --export-key FILE [--directory DIR]"
+    echo "       upgrade.sh --restore DUMP --manifest-file MANIFEST [--apply] [--no-safety-backup] [--directory DIR]"
+  } >&2
+  exit 2
+}
+set_mode() { [ -z "$MODE" ] || usage; MODE=$1; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --manifest) MANIFEST=${2:-}; MANIFEST_EXPLICIT=true; shift 2;;
-    --public-key) PUBLIC_KEY=${2:-}; shift 2;;
-    --airgap) AIRGAP=${2:-}; shift 2;;
-    --expected-source-sha) EXPECTED_SOURCE_SHA=${2:-}; shift 2;;
-    --expected-sequence) EXPECTED_SEQUENCE=${2:-}; shift 2;;
+    --manifest) MANIFEST=${2:-}; MANIFEST_EXPLICIT=true; UPGRADE_OPTION=true; shift 2;;
+    --public-key) PUBLIC_KEY=${2:-}; UPGRADE_OPTION=true; shift 2;;
+    --airgap) AIRGAP=${2:-}; UPGRADE_OPTION=true; shift 2;;
+    --expected-source-sha) EXPECTED_SOURCE_SHA=${2:-}; UPGRADE_OPTION=true; shift 2;;
+    --expected-sequence) EXPECTED_SEQUENCE=${2:-}; UPGRADE_OPTION=true; shift 2;;
     --apply) APPLY=true; shift;;
-    --accept-installed-unknown) ACCEPT_INSTALLED_UNKNOWN=true; shift;;
+    --accept-installed-unknown) ACCEPT_INSTALLED_UNKNOWN=true; UPGRADE_OPTION=true; shift;;
+    # BKP-UX-1
+    --backup) set_mode backup; shift;;
+    --scheduled) BACKUP_SCHEDULED=true; MODE_OPTION=true; shift;;
+    --note) [ "$#" -ge 2 ] || usage; BACKUP_NOTE=$2; MODE_OPTION=true; shift 2;;
+    --export-key) [ "$#" -ge 2 ] || usage; set_mode export-key; EXPORT_KEY_FILE=$2; shift 2;;
+    --restore) [ "$#" -ge 2 ] || usage; set_mode restore; RESTORE_DUMP=$2; shift 2;;
+    --manifest-file) [ "$#" -ge 2 ] || usage; RESTORE_MANIFEST=$2; MODE_OPTION=true; shift 2;;
+    --no-safety-backup) RESTORE_SAFETY_BACKUP=false; MODE_OPTION=true; shift;;
+    --directory) [ "$#" -ge 2 ] || usage; MODE_OPTION=true; shift 2;;
+    --install-backup-units) set_mode install-backup-units; shift;;
     *) usage;;
   esac
 done
+# The backup modes take none of the upgrade's options, and the reverse.
+if [ -z "$MODE" ]; then
+  [ "$MODE_OPTION" = false ] || usage
+else
+  [ "$UPGRADE_OPTION" = false ] && [ "${TUNNEX_UPGRADE_HANDOFF:-}" != 1 ] || usage
+  [ "$APPLY" = false ] || [ "$MODE" = restore ] || usage
+  [ "$MODE" = backup ] || { [ "$BACKUP_SCHEDULED" = false ] && [ -z "$BACKUP_NOTE" ]; } || usage
+  [ "$MODE" = restore ] || { [ -z "$RESTORE_MANIFEST" ] && [ "$RESTORE_SAFETY_BACKUP" = true ]; } || usage
+fi
 case "$EXPECTED_SOURCE_SHA" in ''|*[!0-9a-f]*) [ -z "$EXPECTED_SOURCE_SHA" ] || usage ;; esac
 [ -z "$EXPECTED_SOURCE_SHA" ] || [ "${#EXPECTED_SOURCE_SHA}" -eq 40 ] || usage
 case "$EXPECTED_SEQUENCE" in ''|*[!0-9]*) [ -z "$EXPECTED_SEQUENCE" ] || usage ;; esac
+base_profile() {
+  case "$(dotenv_value TUNNEX_DATABASE_MODE)" in external) printf external-db ;; *) printf bundled-db ;; esac
+}
+compose() {
+  COMPOSE_PROFILES=$(base_profile)
+  if [ "$LS_COMPOSE_ACTIVE" = true ]; then
+    [ "$LS_PROFILE_ON" != true ] || COMPOSE_PROFILES="$COMPOSE_PROFILES,beam"
+    set -- -f "$LS_OVERLAY" "$@"
+  fi
+  if [ "$AA_COMPOSE_ACTIVE" = true ]; then
+    [ "$AA_PROFILE_ON" != true ] || COMPOSE_PROFILES="$COMPOSE_PROFILES,app-access"
+    set -- -f "$COMPOSE" -f "$AA_OVERLAY" "$@"
+  else
+    set -- -f "$COMPOSE" "$@"
+  fi
+  export COMPOSE_PROFILES
+  if [ -n "$PROJECT" ]; then
+    docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" "$@"
+  else
+    docker compose --env-file "$ENV_FILE" "$@"
+  fi
+}
+compose_up() {
+  if [ "$(dotenv_value TUNNEX_GATEWAY_PLACEMENT)" = separate ]; then
+    compose up "$@" --scale node-agent=0
+    return
+  fi
+  case "$(dotenv_value TUNNEX_PORTABLE_CONTROL_PLANE)" in
+    true) compose up "$@" --scale node-agent=0 ;;
+    *) compose up "$@" ;;
+  esac
+}
+healthcheck() {
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if compose exec -T api wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 2
+  done
+  return 1
+}
+# BEGIN BKP-UX-1 BACKUP, KEY EXPORT AND RESTORE
+# Shared by the upgrade (the pre-upgrade backup) and by the --backup,
+# --export-key and --restore modes. Those modes run in the installed helper:
+# they verify no release, pull nothing and never hand off.
+BACKUP_DIR=${TUNNEX_UPGRADE_BACKUP_DIR:-$DIR/backups}
+# D11: the index lives in the status directory the API mounts read-only. The
+# API never sees the backups directory itself.
+BACKUP_INDEX=${TUNNEX_BACKUP_INDEX_FILE:-$DIR/upgrade-state/status/backups}
+BACKUP_LOCK="$BACKUP_DIR/.lock"
+BACKUP_LOCK_HELD=false # false | flock | dir
+BACKUP_LOCK_OWNER=
+BACKUP_REASON=
+BACKUP_ERROR=
+MASTER_KEY_PATH=/var/lib/tunnex/secrets/master.key
+SYSTEMD_UNIT_DIR=${TUNNEX_SYSTEMD_DIR:-/etc/systemd/system}
+
+# The index alphabet (D11). Anything else is written as an empty value.
+backup_safe() {
+  case "$1" in *[!A-Za-z0-9:_.+/-]*) return 1 ;; esac
+}
+backup_now() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+backup_index_value() {
+  _bv=$(sed -n "s/^$1=//p" "$BACKUP_INDEX" 2>/dev/null | head -1)
+  backup_safe "$_bv" || _bv=
+  printf '%s' "$_bv"
+}
+# The schedule (off, daily, weekly, monthly) and how many scheduled backups to
+# keep (1 to 90) are a setting of the control plane, chosen in Settings,
+# Backups. A scheduled run reads it; these hold what that run read.
+BACKUP_SET_SCHEDULE=
+BACKUP_SET_KEEP=
+# D14: set by a successful restore; every later index write carries them on.
+BACKUP_SET_RESTORE_AT=
+BACKUP_SET_RESTORE_DUMP=
+# backup_read_setting: ask the control plane. Exactly two lines are accepted,
+# "schedule=off|daily|weekly|monthly" and "keep=1..90"; anything else (the API
+# is down, an older image, other output) is unreadable and returns 1.
+backup_read_setting() {
+  _rs_out=$(compose exec -T api backupctl schedule 2>/dev/null) || return 1
+  [ "$(printf '%s\n' "$_rs_out" | wc -l | tr -d ' ')" -eq 2 ] || return 1
+  _rs_schedule=$(printf '%s\n' "$_rs_out" | sed -n '1s/^schedule=//p')
+  _rs_keep=$(printf '%s\n' "$_rs_out" | sed -n '2s/^keep=//p')
+  case "$_rs_schedule" in off|daily|weekly|monthly) ;; *) return 1 ;; esac
+  case "$_rs_keep" in ''|*[!0-9]*|0*|???*) return 1 ;; esac
+  [ "$_rs_keep" -ge 1 ] && [ "$_rs_keep" -le 90 ] || return 1
+  BACKUP_SET_SCHEDULE=$_rs_schedule
+  BACKUP_SET_KEEP=$_rs_keep
+}
+# Days between the UTC date of the newest verified scheduled backup and today.
+# Prints nothing when there is none. Whole days are compared, because the
+# timer fires at a different minute every day.
+backup_verified_scheduled_names() {
+  for _ad_file in "$BACKUP_DIR"/tunnex-*-scheduled*.dump; do
+    [ -f "$_ad_file" ] && [ ! -L "$_ad_file" ] && [ -s "${_ad_file%.dump}.manifest.json" ] || continue
+    _ad_name=${_ad_file##*/}
+    case "$_ad_name" in
+      *[!A-Za-z0-9_.-]*) continue ;;
+      tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-scheduled.dump) ;;
+      tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-scheduled-[0-9]*.dump) ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "$_ad_name"
+  done
+}
+backup_scheduled_age_days() {
+  _ad_newest=$(backup_verified_scheduled_names | LC_ALL=C sort -r | head -1)
+  [ -n "$_ad_newest" ] || return 0
+  _ad_then=${_ad_newest#tunnex-}
+  awk -v a="$(printf '%s' "$_ad_then" | cut -c1-8)" -v b="$(date -u '+%Y%m%d')" '
+    function days(d,  y, m, n) {
+      y = substr(d, 1, 4) + 0; m = substr(d, 5, 2) + 0; n = substr(d, 7, 2) + 0
+      if (m <= 2) { y--; m += 12 }
+      return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + n
+    }
+    BEGIN { print days(b) - days(a) }'
+}
+# The state of a unit of THIS installation directory: on (installed and
+# enabled), off (installed, disabled), unavailable (no systemd, no unit, or a
+# unit that belongs to another installation on the same host).
+backup_unit_state() {
+  command -v systemctl >/dev/null 2>&1 || { printf unavailable; return 0; }
+  case "$1" in
+    timer)
+      _us_unit=tunnex-backup.timer
+      [ -f "$SYSTEMD_UNIT_DIR/$_us_unit" ] && [ -f "$SYSTEMD_UNIT_DIR/tunnex-backup.service" ] || { printf unavailable; return 0; }
+      _us_dir=$(sed -n 's/^Environment="TUNNEX_DIR=\(.*\)"$/\1/p' "$SYSTEMD_UNIT_DIR/tunnex-backup.service" | head -1) ;;
+    *)
+      _us_unit=tunnex-backup-request.path
+      [ -f "$SYSTEMD_UNIT_DIR/$_us_unit" ] || { printf unavailable; return 0; }
+      _us_dir=$(sed -n 's|^PathExists=\(.*\)/upgrade-state/requests/backup-request$|\1|p' "$SYSTEMD_UNIT_DIR/$_us_unit" | head -1) ;;
+  esac
+  _us_dir=$(CDPATH= cd -- "$_us_dir" 2>/dev/null && pwd -P) || _us_dir=
+  [ -n "$_us_dir" ] && [ "$_us_dir" = "$(CDPATH= cd -- "$DIR" && pwd -P)" ] || { printf unavailable; return 0; }
+  case "$(systemctl is-enabled "$_us_unit" 2>/dev/null || true)" in
+    enabled|enabled-runtime) printf on ;;
+    *) printf off ;;
+  esac
+}
+# One "item=" line per dump, newest first, at most 20. Only names this helper
+# writes are listed; a file an operator dropped in the directory is ignored.
+backup_index_items() {
+  [ -d "$BACKUP_DIR" ] || return 0
+  for _bi_file in "$BACKUP_DIR"/tunnex-*.dump; do
+    [ -f "$_bi_file" ] && [ ! -L "$_bi_file" ] || continue
+    printf '%s\n' "${_bi_file##*/}"
+  done | LC_ALL=C sort -r | while IFS= read -r _bi_name; do
+    case "$_bi_name" in
+      *[!A-Za-z0-9_.-]*) continue ;;
+      tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-?*.dump) ;;
+      *) continue ;;
+    esac
+    _bi_rest=${_bi_name#tunnex-????????T??????Z-}
+    _bi_rest=${_bi_rest%.dump}
+    case "$_bi_rest" in
+      manual|manual-[0-9]*) _bi_kind=manual ;;
+      prerestore|prerestore-[0-9]*) _bi_kind=pre_restore ;;
+      scheduled|scheduled-[0-9]*) _bi_kind=scheduled ;;
+      *) _bi_kind=pre_upgrade ;;
+    esac
+    _bi_at=$(printf '%s\n' "$_bi_name" | sed 's/^tunnex-\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z-.*$/\1-\2-\3T\4:\5:\6Z/')
+    _bi_size=$(wc -c <"$BACKUP_DIR/$_bi_name" 2>/dev/null | tr -d ' ')
+    case "$_bi_size" in ''|*[!0-9]*) continue ;; esac
+    # The manifest is moved into place only after backupctl verify passed.
+    if [ -s "$BACKUP_DIR/${_bi_name%.dump}.manifest.json" ]; then _bi_ok=verified; else _bi_ok=unverified; fi
+    printf 'item=%s|%s|%s|%s|%s\n' "$_bi_name" "$_bi_kind" "$_bi_at" "$_bi_size" "$_bi_ok"
+  done | head -20
+}
+# write_backup_index STATE [REASON] [success]. Written after every backup
+# attempt, prune and restore. It carries no path but "dir", no host name, no
+# secret and no key fingerprint. A host without the status directory (no
+# dashboard runner) has no index; the backup itself is unaffected.
+write_backup_index() {
+  [ -d "${BACKUP_INDEX%/*}" ] || return 0
+  _wi_state=$1 _wi_reason=${2:-} _wi_now=$(backup_now)
+  _wi_success=$(backup_index_value last_success_at)
+  _wi_fail_at=$(backup_index_value last_failure_at)
+  _wi_fail_reason=$(backup_index_value last_failure_reason)
+  [ "${3:-}" != success ] || _wi_success=$_wi_now
+  if [ "$_wi_state" = keep ]; then
+    # A prune, restore or unit install re-lists the files; the last result stays.
+    _wi_state=$(backup_index_value state)
+    _wi_reason=$(backup_index_value reason_code)
+    case "$_wi_state" in
+      failed) ;;
+      # Someone else's run is in progress: this refresh does not end it.
+      running) [ "$BACKUP_LOCK_HELD" = false ] || _wi_state=idle; _wi_reason= ;;
+      *) _wi_state=idle _wi_reason= ;;
+    esac
+  elif [ "$_wi_state" = failed ]; then
+    _wi_fail_at=$_wi_now
+    _wi_fail_reason=$_wi_reason
+  else
+    _wi_reason=
+  fi
+  _wi_dir=$(CDPATH= cd -- "$BACKUP_DIR" 2>/dev/null && pwd -P) || _wi_dir=$BACKUP_DIR
+  backup_safe "$_wi_dir" || _wi_dir=
+  # schedule and keep are what the last scheduled run read from the setting.
+  _wi_schedule=${BACKUP_SET_SCHEDULE:-$(backup_index_value schedule)}
+  case "$_wi_schedule" in off|daily|weekly|monthly) ;; *) _wi_schedule= ;; esac
+  _wi_keep=${BACKUP_SET_KEEP:-$(backup_index_value keep)}
+  case "$_wi_keep" in ''|*[!0-9]*|0*|???*) _wi_keep=7 ;; esac
+  [ "$_wi_keep" -le 90 ] || _wi_keep=7
+  _wi_restore_at=${BACKUP_SET_RESTORE_AT:-$(backup_index_value last_restore_at)}
+  _wi_restore_dump=${BACKUP_SET_RESTORE_DUMP:-$(backup_index_value last_restore_dump)}
+  # A file name only, never a path; at most 128 bytes, or nothing.
+  case "$_wi_restore_dump" in *[!A-Za-z0-9_.-]*|.*) _wi_restore_dump= ;; esac
+  [ "${#_wi_restore_dump}" -le 128 ] || _wi_restore_dump=
+  _wi_next="${BACKUP_INDEX}.next.$$"
+  {
+    printf 'dir=%s\n' "$_wi_dir"
+    printf 'timer=%s\n' "$(backup_unit_state timer)"
+    printf 'bridge=%s\n' "$(backup_unit_state bridge)"
+    printf 'schedule=%s\n' "$_wi_schedule"
+    printf 'keep=%s\n' "$_wi_keep"
+    printf 'state=%s\n' "$_wi_state"
+    printf 'reason_code=%s\n' "$_wi_reason"
+    printf 'updated_at=%s\n' "$_wi_now"
+    printf 'last_success_at=%s\n' "$_wi_success"
+    printf 'last_failure_at=%s\n' "$_wi_fail_at"
+    printf 'last_failure_reason=%s\n' "$_wi_fail_reason"
+    printf 'last_restore_at=%s\n' "$_wi_restore_at"
+    printf 'last_restore_dump=%s\n' "$_wi_restore_dump"
+    backup_index_items
+  } >"$_wi_next" 2>/dev/null &&
+    chmod 0644 "$_wi_next" 2>/dev/null &&
+    mv "$_wi_next" "$BACKUP_INDEX" 2>/dev/null || {
+      rm -f "$_wi_next" 2>/dev/null || true
+      echo "warning: the backup list for the dashboard could not be updated ($BACKUP_INDEX)" >&2
+    }
+}
+# One upgrade, backup or restore at a time, in the private backups directory.
+# With flock (util-linux and busybox ship it) the kernel holds the lock on an
+# open descriptor: it cannot outlive its process or a reboot. Without flock,
+# or with TUNNEX_BACKUP_LOCK=dir for a filesystem where flock does not work,
+# a lock directory records the pid and the boot id of its holder.
+backup_dir_ready() {
+  umask 077
+  mkdir -p "$BACKUP_DIR" 2>/dev/null && chmod 0700 "$BACKUP_DIR" 2>/dev/null && [ -w "$BACKUP_DIR" ]
+}
+backup_boot_id() {
+  cat "${TUNNEX_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null | head -1 || true
+}
+backup_lock_mode() {
+  if [ "${TUNNEX_BACKUP_LOCK:-}" != dir ] && command -v flock >/dev/null 2>&1; then printf flock; else printf dir; fi
+}
+backup_lock_acquire() {
+  BACKUP_LOCK_OWNER=
+  if [ "$(backup_lock_mode)" = flock ]; then
+    exec 9>>"$BACKUP_LOCK" || { BACKUP_LOCK_OWNER=unknown; return 1; }
+    if flock -n 9; then
+      printf '%s\n' "$1" >"$BACKUP_LOCK.kind"
+      BACKUP_LOCK_HELD=flock
+      return 0
+    fi
+    exec 9>&-
+    BACKUP_LOCK_OWNER=$(cat "$BACKUP_LOCK.kind" 2>/dev/null || true)
+    return 1
+  fi
+  _bl_try=0
+  while [ "$_bl_try" -lt 3 ]; do
+    if mkdir "$BACKUP_LOCK.d" 2>/dev/null; then
+      backup_boot_id >"$BACKUP_LOCK.d/boot"
+      printf '%s\n' "$1" >"$BACKUP_LOCK.d/kind"
+      printf '%s\n' "$$" >"$BACKUP_LOCK.d/pid"
+      BACKUP_LOCK_HELD=dir
+      return 0
+    fi
+    _bl_pid=$(cat "$BACKUP_LOCK.d/pid" 2>/dev/null || true)
+    if [ -z "$_bl_pid" ]; then
+      # The holder may be between mkdir and writing its pid.
+      sleep 1
+      _bl_pid=$(cat "$BACKUP_LOCK.d/pid" 2>/dev/null || true)
+    fi
+    _bl_boot=$(cat "$BACKUP_LOCK.d/boot" 2>/dev/null || true)
+    _bl_now=$(backup_boot_id)
+    _bl_live=false
+    case "$_bl_pid" in
+      ''|*[!0-9]*) ;;
+      *) # A pid from before the last boot is another process now.
+         if { [ -z "$_bl_now" ] || [ -z "$_bl_boot" ] || [ "$_bl_boot" = "$_bl_now" ]; } && kill -0 "$_bl_pid" 2>/dev/null; then
+           _bl_live=true
+         fi ;;
+    esac
+    if [ "$_bl_live" = true ]; then
+      BACKUP_LOCK_OWNER=$(cat "$BACKUP_LOCK.d/kind" 2>/dev/null || true)
+      return 1
+    fi
+    # Take a stale lock over by renaming it: of two processes that see it,
+    # one rename succeeds, and both then compete for a fresh mkdir.
+    _bl_stale="$BACKUP_LOCK.stale.$$"
+    if mv "$BACKUP_LOCK.d" "$_bl_stale" 2>/dev/null; then
+      rm -rf "${_bl_stale:?}"
+    fi
+    _bl_try=$((_bl_try + 1))
+  done
+  BACKUP_LOCK_OWNER=unknown
+  return 1
+}
+backup_lock_release() {
+  case "$BACKUP_LOCK_HELD" in
+    flock) rm -f "${BACKUP_LOCK:?}.kind"; exec 9>&- ;;
+    dir) rm -rf "${BACKUP_LOCK:?}.d" ;;
+  esac
+  BACKUP_LOCK_HELD=false
+}
+# H6: while a dump runs, the index is refreshed about once a minute, so the
+# control plane can tell a long backup from a dead one.
+BACKUP_HEARTBEAT_PID=
+backup_heartbeat_start() {
+  [ -d "${BACKUP_INDEX%/*}" ] || return 0
+  (
+    # Not a holder of the lock, and gone as soon as it is told or orphaned.
+    [ "$BACKUP_LOCK_HELD" != flock ] || exec 9>&-
+    _hb_sleep=
+    trap 'kill "$_hb_sleep" 2>/dev/null; exit 0' TERM INT
+    while :; do
+      sleep 60 &
+      _hb_sleep=$!
+      wait "$_hb_sleep" || exit 0
+      kill -0 "$$" 2>/dev/null || exit 0
+      write_backup_index running
+    done
+  ) &
+  BACKUP_HEARTBEAT_PID=$!
+}
+backup_heartbeat_stop() {
+  [ -n "$BACKUP_HEARTBEAT_PID" ] || return 0
+  kill "$BACKUP_HEARTBEAT_PID" 2>/dev/null || true
+  wait "$BACKUP_HEARTBEAT_PID" 2>/dev/null || true
+  BACKUP_HEARTBEAT_PID=
+}
+# Staging files of a run that died are removed after a day. Only this helper's
+# own names, only regular files, only in the backups directory itself.
+backup_remove_leftovers() {
+  find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'tunnex-*.dump.next' -o -name 'tunnex-*.manifest.json.next' \) -mtime +0 2>/dev/null |
+    while IFS= read -r _lo_file; do
+      _lo_name=${_lo_file##*/}
+      case "$_lo_name" in
+        *[!A-Za-z0-9_.-]*) continue ;;
+        tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-?*.dump.next) ;;
+        tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-?*.manifest.json.next) ;;
+        *) continue ;;
+      esac
+      [ -f "$BACKUP_DIR/$_lo_name" ] && [ ! -L "$BACKUP_DIR/$_lo_name" ] || continue
+      rm -f "${BACKUP_DIR:?}/${_lo_name:?}"
+    done
+}
+# D10: refuse before dumping when the backups filesystem has less free space
+# than twice the newest dump, or 256 MB when there is none yet.
+backup_space_ok() {
+  _sp_free=$(df -Pk "$BACKUP_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  case "$_sp_free" in ''|*[!0-9]*) return 0 ;; esac
+  _sp_newest=$(for _sp_file in "$BACKUP_DIR"/tunnex-*.dump; do
+    [ -f "$_sp_file" ] && printf '%s\n' "${_sp_file##*/}"
+  done | LC_ALL=C sort -r | head -1)
+  BACKUP_NEED_KB=262144
+  if [ -n "$_sp_newest" ]; then
+    _sp_bytes=$(wc -c <"$BACKUP_DIR/$_sp_newest" 2>/dev/null | tr -d ' ')
+    case "$_sp_bytes" in ''|*[!0-9]*) _sp_bytes=0 ;; esac
+    BACKUP_NEED_KB=$(((_sp_bytes + 1023) / 1024 * 2))
+  fi
+  [ "$_sp_free" -ge "$BACKUP_NEED_KB" ]
+}
+database_dump() {
+  if [ "$(dotenv_value TUNNEX_DATABASE_MODE)" = external ]; then
+    compose exec -T api preflight --database-dump
+  else
+    compose exec -T postgres sh -c 'pg_dump --format=custom --no-owner --username "$POSTGRES_USER" "$POSTGRES_DB"'
+  fi
+}
+database_verify_archive() {
+  if [ "$(dotenv_value TUNNEX_DATABASE_MODE)" = external ]; then
+    compose exec -T api preflight --database-verify-archive <"$1"
+  else
+    # Validate with the same container/version that produced the dump; hosts
+    # need not ship PostgreSQL client tools.
+    compose exec -T postgres pg_restore --list <"$1"
+  fi
+}
+# Only the bundled database can be probed from here; an external one is
+# reached through the API, whose failed dump is reported as backup_failed.
+database_reachable() {
+  [ "$(dotenv_value TUNNEX_DATABASE_MODE)" != external ] || return 0
+  compose exec -T postgres sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1
+}
+# backup_prepare NAME: choose the file names. NAME is the third field of the
+# name: "manual", "scheduled", "prerestore" or the upgrade request id.
+backup_prepare() {
+  backup_dir_ready || return 1
+  backup_remove_leftovers
+  BACKUP_STAMP=$(date -u '+%Y%m%dT%H%M%SZ')
+  BACKUP_BASE="tunnex-${BACKUP_STAMP}-$1"
+  _backup_base=$BACKUP_BASE
+  _backup_suffix=0
+  while [ -e "$BACKUP_DIR/${BACKUP_BASE}.dump" ] || [ -e "$BACKUP_DIR/${BACKUP_BASE}.ai.tar.gz" ]; do
+    _backup_suffix=$((_backup_suffix + 1))
+    BACKUP_BASE="${_backup_base}-${_backup_suffix}"
+  done
+  BACKUP_DUMP="$BACKUP_DIR/${BACKUP_BASE}.dump"
+  BACKUP_MANIFEST="$BACKUP_DIR/${BACKUP_BASE}.manifest.json"
+}
+# backup_run NOTE: dump, refuse an empty dump, check the archive, hash it,
+# write the key-bound manifest and verify it. On failure BACKUP_REASON is the
+# reason code and BACKUP_ERROR the sentence; nothing is printed here.
+BACKUP_INCOMPLETE=false
+backup_run() {
+  backup_heartbeat_start
+  _br_status=0
+  backup_run_steps "$@" || _br_status=$?
+  backup_heartbeat_stop
+  return "$_br_status"
+}
+backup_run_steps() {
+  BACKUP_REASON= BACKUP_ERROR=
+  umask 077
+  backup_space_ok || {
+    BACKUP_REASON=disk_space_low
+    BACKUP_ERROR="not enough free disk space for a backup in $BACKUP_DIR (about $(((BACKUP_NEED_KB + 1023) / 1024)) MB must be free)"
+    return 1
+  }
+  database_dump >"${BACKUP_DUMP}.next" || {
+    rm -f "${BACKUP_DUMP}.next"
+    if database_reachable; then
+      BACKUP_REASON=backup_failed BACKUP_ERROR='database backup failed'
+    else
+      BACKUP_REASON=database_unreachable BACKUP_ERROR='database backup failed; the database could not be reached'
+    fi
+    return 1
+  }
+  [ -s "${BACKUP_DUMP}.next" ] || {
+    rm -f "${BACKUP_DUMP}.next"
+    BACKUP_REASON=backup_empty BACKUP_ERROR='database backup was empty'
+    return 1
+  }
+  # From here until the manifest is in place the dump is not yet a backup.
+  BACKUP_INCOMPLETE=true
+  mv "${BACKUP_DUMP}.next" "$BACKUP_DUMP"
+  database_verify_archive "$BACKUP_DUMP" >/dev/null 2>&1 || {
+    BACKUP_REASON=backup_verification_failed BACKUP_ERROR='database backup is not a valid PostgreSQL archive'
+    return 1
+  }
+  DUMP_SHA256=$(file_sha256 "$BACKUP_DUMP")
+  compose exec -T -e TUNNEX_BACKUP_DUMP_SHA256="$DUMP_SHA256" api backupctl manifest "$1" >"${BACKUP_MANIFEST}.next" || {
+    rm -f "${BACKUP_MANIFEST}.next"
+    BACKUP_REASON=backup_failed BACKUP_ERROR='backup manifest creation failed'
+    return 1
+  }
+  # backupctl verify prints the key fingerprint; it is never shown or stored.
+  compose exec -T api backupctl verify --dump-sha256 "$DUMP_SHA256" <"${BACKUP_MANIFEST}.next" >/dev/null 2>&1 || {
+    rm -f "${BACKUP_MANIFEST}.next"
+    BACKUP_REASON=backup_verification_failed BACKUP_ERROR='backup manifest verification failed'
+    return 1
+  }
+  mv "${BACKUP_MANIFEST}.next" "$BACKUP_MANIFEST"
+  BACKUP_INCOMPLETE=false
+}
+# D10: after a successful scheduled backup keep the newest "keep" scheduled
+# backups. "keep" is the setting this run read; a run that could not read it
+# deletes nothing. Manual, pre-upgrade and pre-restore backups are never deleted.
+backup_prune() {
+  _bp_keep=$BACKUP_SET_KEEP
+  case "$_bp_keep" in ''|*[!0-9]*|0*) return 0 ;; esac
+  for _bp_file in "$BACKUP_DIR"/tunnex-*-scheduled*.dump; do
+    [ -f "$_bp_file" ] && [ ! -L "$_bp_file" ] || continue
+    printf '%s\n' "${_bp_file##*/}"
+  done | LC_ALL=C sort -r | {
+    _bp_seen=0
+    while IFS= read -r _bp_name; do
+      case "$_bp_name" in
+        *[!A-Za-z0-9_.-]*) continue ;;
+        tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-scheduled.dump) ;;
+        tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-scheduled-?*.dump)
+          _bp_n=${_bp_name#tunnex-????????T??????Z-scheduled-}
+          case "${_bp_n%.dump}" in *[!0-9]*) continue ;; esac ;;
+        *) continue ;;
+      esac
+      _bp_seen=$((_bp_seen + 1))
+      [ "$_bp_seen" -gt "$_bp_keep" ] || continue
+      _bp_base=${_bp_name%.dump}
+      rm -f "${BACKUP_DIR:?}/${_bp_base:?}.dump" "${BACKUP_DIR:?}/${_bp_base:?}.manifest.json"
+    done
+  }
+}
+backup_human_size() {
+  awk -v b="$1" 'BEGIN {
+    if (b >= 1073741824) printf "%.1f GB", b / 1073741824
+    else if (b >= 1048576) printf "%.1f MB", b / 1048576
+    else if (b >= 1024) printf "%.1f kB", b / 1024
+    else printf "%d bytes", b }'
+}
+mode_compose_prefix() {
+  _mc="docker compose"
+  [ -z "$PROJECT" ] || _mc="$_mc --project-name $PROJECT"
+  printf '%s --env-file %s -f %s' "$_mc" "$ENV_FILE" "$COMPOSE"
+}
+master_key_reminder() {
+  echo 'The master key is not in this backup, and the backup cannot be restored without it.'
+  echo '  It lives in the tunnex_secrets Docker volume of this server. Copy it out once'
+  echo '  and keep it somewhere the backups are not:'
+  echo "    $DIR/upgrade.sh --export-key /root/tunnex-master.key"
+}
+mode_require_install() {
+  [ -f "$COMPOSE" ] && [ -f "$ENV_FILE" ] || {
+    echo "error: $DIR does not hold a Tunnex installation (.env and tunnex.yml). Run this from the installation directory or pass --directory." >&2
+    exit 1
+  }
+}
+
+# --- ./upgrade.sh --backup [--scheduled] [--note TEXT] (D1, D9, D10) -------
+BACKUP_MODE_DONE=false
+backup_mode_exit() {
+  _bm_status=$?
+  trap - EXIT
+  backup_heartbeat_stop
+  if [ "$BACKUP_LOCK_HELD" != false ] && [ "$BACKUP_MODE_DONE" = false ]; then
+    # Interrupted: a dump without its manifest is not a backup, so none is kept.
+    [ "$BACKUP_INCOMPLETE" != true ] || rm -f "${BACKUP_DUMP:?}" 2>/dev/null || true
+    rm -f "${BACKUP_DUMP:+${BACKUP_DUMP}.next}" "${BACKUP_MANIFEST:+${BACKUP_MANIFEST}.next}" 2>/dev/null || true
+    write_backup_index failed backup_failed
+  fi
+  backup_lock_release
+  exit "$_bm_status"
+}
+backup_mode() {
+  mode_require_install
+  _bm_kind=manual
+  [ "$BACKUP_SCHEDULED" != true ] || _bm_kind=scheduled
+  _bm_note=${BACKUP_NOTE:-$_bm_kind}
+  _bm_note_bytes=$(printf '%s' "$_bm_note" | wc -c | tr -d ' ')
+  [ "$(printf '%s' "$_bm_note" | LC_ALL=C tr -d '\001-\037\177' | wc -c | tr -d ' ')" -eq "$_bm_note_bytes" ] ||
+    { echo 'error: --note must be one line of plain text' >&2; exit 2; }
+  [ "$_bm_note_bytes" -le 200 ] || { echo 'error: --note is limited to 200 bytes' >&2; exit 2; }
+  backup_dir_ready || {
+    echo "error: backup failed; the backups directory $BACKUP_DIR cannot be created or written. Run this command as the user that owns it (usually root)." >&2
+    exit 13
+  }
+  if ! backup_lock_acquire backup; then
+    case "$BACKUP_LOCK_OWNER" in
+      upgrade) _bm_busy='an upgrade is running' ;;
+      restore) _bm_busy='a restore is running' ;;
+      *) _bm_busy='another backup is running' ;;
+    esac
+    if [ "$BACKUP_SCHEDULED" = true ]; then
+      # The index still says that this server looked: timer, bridge, time.
+      write_backup_index keep
+      echo "scheduled backup skipped: $_bm_busy"
+      exit 0
+    fi
+    [ "$BACKUP_LOCK_OWNER" != upgrade ] || write_backup_index failed upgrade_running
+    echo "error: backup refused; $_bm_busy. Nothing was changed." >&2
+    exit 13
+  fi
+  trap backup_mode_exit EXIT
+  trap 'exit 130' INT TERM
+  if [ "$BACKUP_SCHEDULED" = true ]; then
+    # D9: the administrator chooses the schedule in Settings, Backups. If it
+    # cannot be read, the backup is taken: the failure that matters is having none.
+    if backup_read_setting; then
+      _bm_age=$(backup_scheduled_age_days)
+      _bm_every=
+      case "$BACKUP_SET_SCHEDULE" in weekly) _bm_every=7 ;; monthly) _bm_every=30 ;; esac
+      if [ "$BACKUP_SET_SCHEDULE" = off ]; then
+        write_backup_index keep
+        BACKUP_MODE_DONE=true
+        echo 'scheduled backups are turned off in Settings, Backups; no backup was taken'
+        exit 0
+      elif [ -n "$_bm_every" ] && [ -n "$_bm_age" ] && [ "$_bm_age" -ge 0 ] && [ "$_bm_age" -lt "$_bm_every" ]; then
+        write_backup_index keep
+        BACKUP_MODE_DONE=true
+        echo "scheduled backup not due: the schedule is $BACKUP_SET_SCHEDULE and the newest scheduled backup is $_bm_age days old"
+        exit 0
+      fi
+    else
+      # H4: without the setting nothing is pruned and the index keeps the
+      # schedule and keep it had: a guess must not delete backups.
+      echo 'the backup schedule could not be read from the control plane; taking the backup and deleting none'
+    fi
+  fi
+  backup_prepare "$_bm_kind"
+  write_backup_index running
+  echo "backing up the database to $BACKUP_DIR"
+  if ! backup_run "$_bm_note"; then
+    # A dump that did not verify is not a backup; do not leave it behind.
+    rm -f "${BACKUP_DUMP:?}" "${BACKUP_DUMP:?}.next" "${BACKUP_MANIFEST:?}.next"
+    write_backup_index failed "$BACKUP_REASON"
+    BACKUP_MODE_DONE=true
+    echo "error: backup failed; $BACKUP_ERROR. No backup was kept." >&2
+    exit 13
+  fi
+  if [ "$BACKUP_SCHEDULED" = true ]; then
+    backup_prune
+  fi
+  write_backup_index idle '' success
+  BACKUP_MODE_DONE=true
+  _bm_bytes=$(wc -c <"$BACKUP_DUMP" | tr -d ' ')
+  echo 'backup complete and verified'
+  echo "  dump:     $BACKUP_DUMP ($(backup_human_size "$_bm_bytes"))"
+  echo "  manifest: $BACKUP_MANIFEST"
+  if [ "$BACKUP_SCHEDULED" = true ]; then
+    if [ -n "$BACKUP_SET_KEEP" ]; then
+      echo "  scheduled backups kept: $BACKUP_SET_KEEP; manual and pre-upgrade backups are never deleted"
+    else
+      echo '  no scheduled backup was deleted in this run, because the setting could not be read'
+    fi
+  fi
+  master_key_reminder
+  exit 0
+}
+
+# --- ./upgrade.sh --export-key FILE (D3) ------------------------------------
+export_key_mode() {
+  mode_require_install
+  [ -n "$EXPORT_KEY_FILE" ] || usage
+  _ek_parent=$(CDPATH= cd -- "$(dirname -- "$EXPORT_KEY_FILE")" 2>/dev/null && pwd -P) || {
+    echo "error: key export refused; the directory of $EXPORT_KEY_FILE does not exist. Nothing was written." >&2
+    exit 1
+  }
+  _ek_name=$(basename -- "$EXPORT_KEY_FILE")
+  case "$_ek_name" in ''|.|..|/) echo 'error: key export refused; give a file name, not a directory. Nothing was written.' >&2; exit 1 ;; esac
+  _ek_target="${_ek_parent%/}/$_ek_name"
+  if [ -e "$_ek_target" ] || [ -L "$_ek_target" ]; then
+    echo "error: key export refused; $_ek_target already exists. Choose a new file name. Nothing was written." >&2
+    exit 1
+  fi
+  # The key must never sit beside the backups it unlocks, nor in the directory
+  # the control plane exchanges files with the host.
+  _ek_backups=$(CDPATH= cd -- "$BACKUP_DIR" 2>/dev/null && pwd -P) ||
+    _ek_backups="$(CDPATH= cd -- "$(dirname -- "$BACKUP_DIR")" 2>/dev/null && pwd -P)/$(basename -- "$BACKUP_DIR")"
+  _ek_state="$(CDPATH= cd -- "$DIR" && pwd -P)/upgrade-state"
+  case "$_ek_target" in
+    "$_ek_backups"|"$_ek_backups"/*)
+      echo "error: key export refused; $_ek_target is inside the backups directory. A backup and its key must not be kept together. Nothing was written." >&2
+      exit 1 ;;
+    "$_ek_state"|"$_ek_state"/*)
+      echo "error: key export refused; $_ek_target is inside upgrade-state. Choose a private location. Nothing was written." >&2
+      exit 1 ;;
+  esac
+  umask 077
+  _ek_tmp=$(mktemp "$_ek_parent/.tunnex-key.XXXXXX") || {
+    echo "error: key export refused; $_ek_parent is not writable. Nothing was written." >&2
+    exit 1
+  }
+  trap 'rm -f "${_ek_tmp:?}"' EXIT
+  trap 'exit 130' INT TERM
+  if ! compose exec -T api cat "$MASTER_KEY_PATH" >"$_ek_tmp" 2>/dev/null || [ ! -s "$_ek_tmp" ]; then
+    echo "error: key export failed; the master key could not be read from the running API container. Start the control plane first ($(mode_compose_prefix) up -d). Nothing was written." >&2
+    exit 1
+  fi
+  # noclobber: never replace a file that appeared since the check above.
+  if ! (set -C; cat "$_ek_tmp" >"$_ek_target") 2>/dev/null; then
+    echo "error: key export refused; $_ek_target could not be created or already exists. Nothing was written." >&2
+    exit 1
+  fi
+  chmod 0600 "$_ek_target"
+  echo "master key written to $_ek_target (mode 0600)"
+  echo '  Move it off this server and keep it somewhere the backups are not.'
+  echo '  Anyone who has this file and a backup can read every sealed secret.'
+  echo '  The key does not change between backups; one copy is enough.'
+  exit 0
+}
+
+# --- ./upgrade.sh --restore DUMP --manifest-file MANIFEST [--apply] (D4) ----
+restore_refuse() {
+  echo "error: restore refused; $*. Nothing was changed." >&2
+  exit 13
+}
+# Single-quote a path for a command the operator will copy.
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+# H1: the dump is restored into a new database, which then takes the place of
+# the live one. Only POSTGRES_DB and POSTGRES_USER from .env, checked against
+# [A-Za-z0-9_], are ever written into SQL.
+RESTORE_DB=
+RESTORE_USER=
+RESTORE_NEW_DB=
+RESTORE_OLD_DB=
+RESTORE_STAGE=
+RESTORE_UNDO=
+restore_psql() {
+  compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 --username "$RESTORE_USER" --dbname postgres "$@"
+}
+restore_database_exists() {
+  [ "$(restore_psql -At -c "SELECT 1 FROM pg_database WHERE datname = '$1'" 2>/dev/null)" = 1 ]
+}
+restore_drop_database() {
+  restore_psql -c "DROP DATABASE IF EXISTS \"$1\"" >/dev/null 2>&1
+}
+# Renaming is the commit point. Both renames are one transaction: either the
+# restored database is live, or nothing changed.
+restore_swap() {
+  restore_psql --single-transaction -f - >/dev/null 2>&1 <<SQL
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+ WHERE datname IN ('$RESTORE_DB', '$RESTORE_NEW_DB') AND pid <> pg_backend_pid();
+ALTER DATABASE "$RESTORE_DB" RENAME TO "$RESTORE_OLD_DB";
+ALTER DATABASE "$RESTORE_NEW_DB" RENAME TO "$RESTORE_DB";
+SQL
+}
+restore_committed() {
+  BACKUP_SET_RESTORE_AT=$(backup_now)
+  BACKUP_SET_RESTORE_DUMP=$(printf '%s' "${RESTORE_DUMP##*/}" | cut -c1-200)
+  RESTORE_STAGE=committed
+  # H2: the record is written at the commit, not after the health check.
+  write_backup_index keep
+}
+restore_swap_back_help() {
+  {
+    echo "  The database from before the restore is kept as \"$RESTORE_OLD_DB\". To put it back:"
+    echo "    $(mode_compose_prefix) stop api"
+    echo "    $(mode_compose_prefix) exec -T postgres psql --username $RESTORE_USER --dbname postgres -c 'ALTER DATABASE \"$RESTORE_DB\" RENAME TO \"${RESTORE_DB}_failed_restore_${RESTORE_STAMP}\"'"
+    echo "    $(mode_compose_prefix) exec -T postgres psql --username $RESTORE_USER --dbname postgres -c 'ALTER DATABASE \"$RESTORE_OLD_DB\" RENAME TO \"$RESTORE_DB\"'"
+    echo "    $(mode_compose_prefix) up -d"
+    [ -z "$RESTORE_UNDO" ] || echo "  The safety backup file restores the same state: $RESTORE_UNDO"
+  } >&2
+}
+restore_mode_exit() {
+  _rm_status=$?
+  trap - EXIT
+  # A signal can arrive inside a command whose output is discarded; what this
+  # handler says must still reach the operator.
+  exec 1>&7 2>&8
+  backup_heartbeat_stop
+  if [ "$RESTORE_STAGE" = safety ]; then
+    # An interrupted safety backup is not a backup and not "running".
+    [ "${BACKUP_INCOMPLETE:-false}" != true ] || rm -f "${BACKUP_DUMP:?}" 2>/dev/null || true
+    rm -f "${BACKUP_DUMP:+${BACKUP_DUMP}.next}" "${BACKUP_MANIFEST:+${BACKUP_MANIFEST}.next}" 2>/dev/null || true
+    write_backup_index failed backup_failed
+  fi
+  if [ "$RESTORE_STAGE" = swapping ]; then
+    # Interrupted at the commit point: ask the database which side it is on.
+    if restore_database_exists "$RESTORE_OLD_DB"; then
+      restore_committed
+      echo 'The restore was committed before it was interrupted. Start the control plane:' >&2
+      echo "  $(mode_compose_prefix) up -d" >&2
+      restore_swap_back_help
+    else
+      RESTORE_STAGE=created
+    fi
+  fi
+  if [ "$RESTORE_STAGE" = created ]; then
+    restore_drop_database "$RESTORE_NEW_DB" ||
+      echo "warning: the unused database \"$RESTORE_NEW_DB\" could not be removed; drop it when the database is reachable" >&2
+    RESTORE_STAGE=stopped
+  fi
+  if [ "$_rm_status" -ne 0 ] && [ "$RESTORE_STAGE" = stopped ] && [ "$RESTORE_API_RUNNING" = true ]; then
+    compose start api >/dev/null 2>&1 || true
+  fi
+  backup_lock_release
+  exit "$_rm_status"
+}
+# H8: backupctl runs in the API container when that works, and in a one-off
+# container otherwise (API stopped or restarting). Sets RESTORE_VERIFY to
+# ok, wrong_key, refused (the manifest does not verify) or unavailable (the
+# check could not run at all), and RESTORE_API_EXEC when the API answered.
+restore_verify() {
+  RESTORE_API_EXEC=false
+  _rv_status=1
+  if [ "$RESTORE_API_RUNNING" = true ]; then
+    _rv_status=0
+    compose exec -T api backupctl verify --dump-sha256 "$1" <"$RESTORE_MANIFEST" >/dev/null 2>&1 || _rv_status=$?
+    case "$_rv_status" in 0|2) RESTORE_API_EXEC=true ;; esac
+  fi
+  case "$_rv_status" in
+    0|2) ;;
+    *) _rv_status=0
+       compose run --rm --no-deps --pull never -T --entrypoint backupctl api verify --dump-sha256 "$1" \
+         <"$RESTORE_MANIFEST" >/dev/null 2>&1 || _rv_status=$? ;;
+  esac
+  case "$_rv_status" in
+    0) RESTORE_VERIFY=ok ;;
+    2) RESTORE_VERIFY=wrong_key ;;
+    *) # Could backupctl run at all? Without arguments it prints its usage and exits 64.
+       _rv_probe=0
+       compose run --rm --no-deps --pull never -T --entrypoint backupctl api </dev/null >/dev/null 2>&1 || _rv_probe=$?
+       if [ "$_rv_probe" -eq 64 ]; then RESTORE_VERIFY=refused; else RESTORE_VERIFY=unavailable; fi ;;
+  esac
+}
+restore_mode() {
+  [ -n "$RESTORE_DUMP" ] && [ -n "$RESTORE_MANIFEST" ] || usage
+  # 1. This directory is the installation, and it is the one that is running.
+  [ "$ENV_FILE" = "$DIR/.env" ] && [ "$COMPOSE" = "$DIR/tunnex.yml" ] && [ -f "$ENV_FILE" ] && [ -f "$COMPOSE" ] ||
+    restore_refuse "$DIR does not hold this installation's .env and tunnex.yml; run this from the installation directory or pass --directory"
+  for _rs_file in "$RESTORE_DUMP" "$RESTORE_MANIFEST"; do
+    [ -f "$_rs_file" ] && [ -r "$_rs_file" ] && [ -s "$_rs_file" ] ||
+      restore_refuse "$_rs_file is missing, empty or not readable"
+  done
+  _rs_dir=$(CDPATH= cd -- "$DIR" && pwd -P)
+  _rs_api=$(compose ps -a -q api 2>/dev/null | head -1) || _rs_api=
+  [ -n "$_rs_api" ] ||
+    restore_refuse "no control plane of this installation exists on this server (no api container for $DIR). Install or start it first"
+  _rs_labels=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{.State.Running}}|{{range .Mounts}}{{if eq .Destination "/var/lib/tunnex/app-restore"}}barrier{{end}}{{end}}' "$_rs_api" 2>/dev/null) ||
+    restore_refuse 'the control plane container could not be inspected'
+  _rs_project=${_rs_labels%%|*}; _rs_rest=${_rs_labels#*|}
+  _rs_found_dir=${_rs_rest%%|*}; _rs_rest=${_rs_rest#*|}
+  _rs_running=${_rs_rest%%|*}; _rs_barrier=${_rs_rest#*|}
+  # H9: an installation reached through a symbolic link is compared by its
+  # physical path on both sides.
+  _rs_found_real=$(CDPATH= cd -- "$_rs_found_dir" 2>/dev/null && pwd -P) || _rs_found_real=$_rs_found_dir
+  [ "$_rs_found_real" = "$_rs_dir" ] && { [ -z "$PROJECT" ] || [ "$_rs_project" = "$PROJECT" ]; } ||
+    restore_refuse "the control plane on this server belongs to another installation (Compose project $_rs_project), not to $DIR"
+  # App Access and Local Sharing keep a restore barrier. The API container
+  # itself says whether it mounts one, whatever path its labels carry.
+  classify_existing_app_access "$PROJECT" "$_rs_dir" || restore_refuse 'the running installation could not be inspected'
+  if [ "$AA_API_COUNT" -gt 0 ] || [ "$AA_PROXY_COUNT" -gt 0 ] || [ -f "$AA_OVERLAY" ] || [ "$LS_PROXY_COUNT" -gt 0 ] ||
+     [ "$LS_INIT_COUNT" -gt 0 ] || [ "$LS_IN_COMPOSITION" = true ] || [ -f "$LS_OVERLAY" ] || [ -n "$_rs_barrier" ]; then
+    if [ "$AA_PROXY_COUNT" -eq 0 ] && [ ! -f "$AA_OVERLAY" ] &&
+       { [ "$LS_PROXY_COUNT" -gt 0 ] || [ "$LS_INIT_COUNT" -gt 0 ] || [ "$LS_IN_COMPOSITION" = true ] || [ -f "$LS_OVERLAY" ]; }; then
+      restore_refuse 'Local Sharing is installed, and its proxy credential must be revoked and issued again around a restore. Follow "Returning to the previous release" in deploy/beam/README.md'
+    fi
+    {
+      echo 'error: restore refused; App Access is installed. Nothing was changed.'
+      echo '  An App Access installation is restored with its own runner, which also renews browser authority.'
+      echo '  Review the dry run, then add --apply:'
+      echo "    python3 $(shell_quote "$DIR/app-access-restore.py") --docker-socket /run/docker.sock --project ${AA_PROJECT_FOUND:-${PROJECT:-${_rs_project:-tunnex}}} --directory $(shell_quote "$DIR") --compose-file $(shell_quote "$COMPOSE") --compose-file $(shell_quote "$AA_OVERLAY") --dump $(shell_quote "$RESTORE_DUMP") --manifest $(shell_quote "$RESTORE_MANIFEST") --operator NAME"
+    } >&2
+    exit 13
+  fi
+  RESTORE_API_RUNNING=false
+  [ "$_rs_running" != true ] || RESTORE_API_RUNNING=true
+  # 2. Verify before anything is written. Key mismatch is exit 2.
+  _rs_sha=$(file_sha256 "$RESTORE_DUMP")
+  restore_verify "$_rs_sha"
+  case "$RESTORE_VERIFY" in
+    ok) ;;
+    wrong_key)
+      echo 'error: restore refused; this control plane does not hold the master key this backup was made with. Put the master key that belongs to the backup in place first (docs/backup-restore.md, "Restore on a new server"). Nothing was changed.' >&2
+      exit 2 ;;
+    refused) restore_refuse 'the manifest does not verify: it does not belong to this dump, it is damaged, or its schema is newer than this release' ;;
+    *) restore_refuse "the check could not run: backupctl did not start in the API container or in a one-off container of its image. Look at $(mode_compose_prefix) ps and the API log" ;;
+  esac
+  _rs_external=false
+  [ "$(dotenv_value TUNNEX_DATABASE_MODE)" != external ] || _rs_external=true
+  if [ "$_rs_external" = false ]; then
+    RESTORE_DB=$(dotenv_value POSTGRES_DB); RESTORE_DB=${RESTORE_DB:-tunnex}
+    RESTORE_USER=$(dotenv_value POSTGRES_USER); RESTORE_USER=${RESTORE_USER:-tunnex}
+    for _rs_id in "$RESTORE_DB" "$RESTORE_USER"; do
+      case "$_rs_id" in
+        *[!A-Za-z0-9_]*) restore_refuse 'POSTGRES_DB and POSTGRES_USER in .env may contain only letters, digits and underscores for this command' ;;
+      esac
+      [ "${#_rs_id}" -le 30 ] || restore_refuse 'POSTGRES_DB and POSTGRES_USER in .env are longer than 30 characters, which this command does not support'
+    done
+    database_verify_archive "$RESTORE_DUMP" >/dev/null 2>&1 ||
+      restore_refuse "$RESTORE_DUMP is not a PostgreSQL archive this database can read, or the database is not running"
+    restore_database_exists "$RESTORE_DB" ||
+      restore_refuse "the database $RESTORE_DB (POSTGRES_DB in .env) was not found in the postgres service"
+  fi
+  echo 'backup verified: the manifest matches this dump and this control plane holds its master key'
+  if [ "$APPLY" != true ]; then
+    echo 'dry run: nothing was changed.'
+    echo "  A restore replaces the whole database of the control plane in $DIR with this backup."
+    echo '  Everything changed after the backup was taken is lost. The control plane is stopped while it runs.'
+    echo '  With --apply the current database is backed up first, so the restore can be undone.'
+    echo '  To restore, run the same command with --apply:'
+    echo "    $(shell_quote "$DIR/upgrade.sh") --restore $(shell_quote "$RESTORE_DUMP") --manifest-file $(shell_quote "$RESTORE_MANIFEST") --apply"
+    exit 0
+  fi
+  [ "$_rs_external" = false ] ||
+    restore_refuse 'this installation uses an external database (TUNNEX_DATABASE_MODE=external), which this command does not write to. Restore the dump with your database tools; the verification above has passed (docs/backup-restore.md, "External database")'
+  backup_dir_ready || restore_refuse "the backups directory $BACKUP_DIR cannot be created or written; run this command as the user that owns it (usually root)"
+  if ! backup_lock_acquire restore; then
+    case "$BACKUP_LOCK_OWNER" in
+      upgrade) restore_refuse 'an upgrade is running' ;;
+      restore) restore_refuse 'another restore is running' ;;
+      *) restore_refuse 'a backup is running; try again when it has finished' ;;
+    esac
+  fi
+  _rs_after='The API is being started again.'
+  [ "$RESTORE_API_RUNNING" = true ] || _rs_after='The API stays stopped, as it was.'
+  exec 7>&1 8>&2
+  trap restore_mode_exit EXIT
+  trap 'exit 130' INT TERM
+  # D13: a restore can be undone. Before anything is stopped or written, the
+  # current database is backed up and verified like any other backup.
+  if [ "$RESTORE_SAFETY_BACKUP" = true ]; then
+    [ "$RESTORE_API_EXEC" = true ] ||
+      restore_refuse 'the API is not running (it is stopped or restarting), so the current database cannot be backed up first: the backup manifest is written by the running API. If the API can be started, start it and run this again. If it cannot, or the current database is not worth keeping (a new server), --no-safety-backup is the way; no way back is kept then'
+    echo 'backing up the current database first, so this restore can be undone'
+    RESTORE_STAGE=safety
+    backup_prepare prerestore
+    write_backup_index running
+    if ! backup_run pre-restore; then
+      rm -f "${BACKUP_DUMP:?}" "${BACKUP_DUMP:?}.next" "${BACKUP_MANIFEST:?}.next"
+      write_backup_index failed "$BACKUP_REASON"
+      RESTORE_STAGE=
+      restore_refuse "the safety backup of the current database failed ($BACKUP_ERROR). If that database is broken and cannot be backed up at all, add --no-safety-backup; no way back is kept then"
+    fi
+    write_backup_index idle '' success
+    RESTORE_STAGE=
+    RESTORE_UNDO="$(shell_quote "$DIR/upgrade.sh") --restore $(shell_quote "$BACKUP_DUMP") --manifest-file $(shell_quote "$BACKUP_MANIFEST") --apply"
+    echo "  safety backup: $BACKUP_DUMP"
+    echo '  To put the current state back after this restore:'
+    echo "    $RESTORE_UNDO"
+  else
+    echo 'no safety backup was taken (--no-safety-backup): no way back to the current database is kept'
+  fi
+  RESTORE_STAMP=$(date -u '+%Y%m%dt%H%M%Sz')
+  RESTORE_NEW_DB="${RESTORE_DB}_restore_${RESTORE_STAMP}"
+  RESTORE_OLD_DB="${RESTORE_DB}_before_restore_${RESTORE_STAMP}"
+  # 3. Stop the only service that writes the database. The stage is set first,
+  # so a stop that half fails is undone too.
+  echo 'stopping the control plane API'
+  RESTORE_STAGE=stopped
+  compose stop api
+  [ "$(file_sha256 "$RESTORE_DUMP")" = "$_rs_sha" ] || {
+    echo "error: restore stopped; the dump changed after it was verified. The database was not changed. $_rs_after" >&2
+    exit 13
+  }
+  # 4. Restore into a new, empty database with the live one's owner, encoding
+  # and locale. The live database is not touched: a dump older than the
+  # running schema restores cleanly, because nothing of the newer schema is there.
+  echo "restoring into a new database ($RESTORE_NEW_DB)"
+  RESTORE_STAGE=created
+  if ! restore_psql -f - >/dev/null 2>&1 <<SQL
+SELECT format('CREATE DATABASE %I OWNER %I TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L',
+              '$RESTORE_NEW_DB', pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate, datctype)
+  FROM pg_database WHERE datname = '$RESTORE_DB' \gexec
+SQL
+  then
+    echo "error: restore failed; the new database could not be created. The database was not changed. $_rs_after" >&2
+    exit 13
+  fi
+  if ! compose exec -T postgres pg_restore --no-owner --single-transaction --exit-on-error \
+       --username "$RESTORE_USER" --dbname "$RESTORE_NEW_DB" <"$RESTORE_DUMP" >/dev/null; then
+    echo "error: restore failed; the dump could not be restored into the new database, which is being removed. The database was not changed. $_rs_after" >&2
+    exit 13
+  fi
+  # 5. The commit: the restored database takes the live name.
+  RESTORE_STAGE=swapping
+  if ! restore_swap && ! restore_database_exists "$RESTORE_OLD_DB"; then
+    RESTORE_STAGE=created
+    echo "error: restore failed; the restored database could not take the place of the live one (is something else connected to it?). The database was not changed. $_rs_after" >&2
+    exit 13
+  fi
+  restore_committed
+  # 6. Start the stack. The API migrates the restored schema forward when it starts.
+  echo 'the restored database is live; starting the control plane'
+  if ! compose_up -d --wait --wait-timeout 900 || ! healthcheck; then
+    echo "error: the database was restored, but the control plane did not become healthy. Look at its log: $(mode_compose_prefix) logs --tail 100 api" >&2
+    restore_swap_back_help
+    exit 14
+  fi
+  if restore_drop_database "$RESTORE_OLD_DB"; then
+    _rs_old_note="The database from before the restore was removed from the server."
+  else
+    _rs_old_note="The database from before the restore could not be removed; it is \"$RESTORE_OLD_DB\" in the postgres service."
+    echo "warning: $_rs_old_note Drop it when you no longer need it." >&2
+  fi
+  echo 'restore complete; the control plane is healthy'
+  echo 'Check next:'
+  echo '  1. Sign in to the dashboard. Everyone signs in again.'
+  echo '  2. Open Gateways. Each gateway reconnects on its own within a few minutes.'
+  echo '  3. Keep the dump, its manifest and the master key until you have checked both.'
+  echo "$_rs_old_note"
+  if [ -n "$RESTORE_UNDO" ]; then
+    echo 'The safety backup file is the way back. To undo this restore:'
+    echo "  $RESTORE_UNDO"
+  else
+    echo 'No safety backup was taken; this restore cannot be undone.'
+  fi
+  exit 0
+}
+
+# --- backup units: daily timer and the "Back up now" request path (D9, D11) --
+# refresh_root_helpers ROOT_UPGRADE_DIR: the units start the root-owned copies
+# of this helper and of the runner, so those must be this release's. The
+# helper copies itself; the runner comes from the running API image, which
+# carries the release's host files.
+refresh_root_helpers() {
+  _rh_root=$1
+  if [ "$(id -u)" = 0 ]; then set -- -o root -g root; else set --; fi
+  install -d "$@" -m 0755 "$_rh_root" || return 1
+  if ! cmp -s "$SCRIPT_DIR/upgrade.sh" "$_rh_root/upgrade.sh"; then
+    install -m 0755 "$@" "$SCRIPT_DIR/upgrade.sh" "$_rh_root/upgrade.sh.next" &&
+      mv -f "$_rh_root/upgrade.sh.next" "$_rh_root/upgrade.sh" || return 1
+  fi
+  # A runner that knows the backup request is current enough.
+  if ! grep -Fq 'backup-request' "$_rh_root/upgrade-runner.sh" 2>/dev/null; then
+    rm -f "$_rh_root/upgrade-runner.sh.next"
+    compose cp "api:/usr/share/tunnex/host/upgrade-runner.sh" "$_rh_root/upgrade-runner.sh.next" >/dev/null 2>&1 &&
+      sh -n "$_rh_root/upgrade-runner.sh.next" && grep -Fq 'backup-request' "$_rh_root/upgrade-runner.sh.next" || {
+        rm -f "$_rh_root/upgrade-runner.sh.next"
+        return 2
+      }
+    chmod 0755 "$_rh_root/upgrade-runner.sh.next" &&
+      { [ "$(id -u)" != 0 ] || chown root:root "$_rh_root/upgrade-runner.sh.next"; } &&
+      mv -f "$_rh_root/upgrade-runner.sh.next" "$_rh_root/upgrade-runner.sh" || return 1
+  fi
+}
+# install_backup_units ROOT_UPGRADE_DIR. Run as root by install.sh, by an
+# upgrade run as root, and by --install-backup-units. The timer is enabled
+# only when it is first installed, so an operator who disabled it stays in charge.
+install_backup_units() {
+  _iu_root=$1
+  command -v systemctl >/dev/null 2>&1 || return 1
+  # The request path unit starts the upgrade runner, which must already exist.
+  [ -f "$SYSTEMD_UNIT_DIR/tunnex-upgrade-runner.service" ] && [ -d "$DIR/upgrade-state/requests" ] || return 1
+  case "$DIR" in *'%'*|*'"'*|*'
+'*) return 1 ;; esac
+  _iu_first=true
+  [ ! -f "$SYSTEMD_UNIT_DIR/tunnex-backup.timer" ] || _iu_first=false
+  umask 022
+  cat >"$SYSTEMD_UNIT_DIR/tunnex-backup.service.next" <<UNIT || return 1
+[Unit]
+Description=Tunnex verified control-plane backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=${DIR}
+Environment="TUNNEX_DIR=${DIR}"
+ExecStart=${_iu_root}/upgrade.sh --backup --scheduled
+PrivateTmp=true
+NoNewPrivileges=true
+UNIT
+  cat >"$SYSTEMD_UNIT_DIR/tunnex-backup.timer.next" <<UNIT || return 1
+[Unit]
+Description=Daily Tunnex control-plane backup
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=3h
+Persistent=true
+Unit=tunnex-backup.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+  cat >"$SYSTEMD_UNIT_DIR/tunnex-backup-request.path.next" <<UNIT || return 1
+[Unit]
+Description=Watch for a Tunnex backup requested from the dashboard
+
+[Path]
+PathExists=${DIR}/upgrade-state/requests/backup-request
+Unit=tunnex-upgrade-runner.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  for _iu_unit in tunnex-backup.service tunnex-backup.timer tunnex-backup-request.path; do
+    chmod 0644 "$SYSTEMD_UNIT_DIR/$_iu_unit.next" &&
+      mv -f "$SYSTEMD_UNIT_DIR/$_iu_unit.next" "$SYSTEMD_UNIT_DIR/$_iu_unit" || return 1
+  done
+  systemctl daemon-reload || return 1
+  systemctl enable --now tunnex-backup-request.path >/dev/null 2>&1 || return 1
+  if [ "$_iu_first" = true ]; then
+    systemctl enable --now tunnex-backup.timer >/dev/null 2>&1 || return 1
+  fi
+}
+install_units_mode() {
+  # install.sh runs this before it writes .env; only the directory matters.
+  [ "$(id -u)" = 0 ] || { echo 'error: --install-backup-units must run as root (sudo ./upgrade.sh --install-backup-units)' >&2; exit 1; }
+  _im_root=${TUNNEX_ROOT_UPGRADE_DIR:-/usr/local/lib/tunnex}
+  [ -f "$SYSTEMD_UNIT_DIR/tunnex-upgrade-runner.service" ] && [ -d "$DIR/upgrade-state/requests" ] || {
+    echo 'error: this server has no dashboard upgrade runner (no systemd, or it was installed without one), so there is nothing to attach the backup timer to. ./upgrade.sh --backup works; run it from your own scheduler.' >&2
+    exit 1
+  }
+  _im_status=0
+  refresh_root_helpers "$_im_root" || _im_status=$?
+  case "$_im_status" in
+    0) ;;
+    2) echo "error: the upgrade runner in $_im_root is from an older release and the current one could not be copied out of the running API container. Start the control plane ($(mode_compose_prefix) up -d) and run this again." >&2
+       exit 1 ;;
+    *) echo "error: the helpers in $_im_root could not be updated" >&2; exit 1 ;;
+  esac
+  install_backup_units "$_im_root" || {
+    echo 'error: the backup timer could not be installed on this host' >&2
+    exit 1
+  }
+  write_backup_index keep
+  echo 'backup timer installed: it runs once a day and follows the schedule set in Settings, Backups'
+  exit 0
+}
+
+case "$MODE" in
+  backup) backup_mode ;;
+  export-key) export_key_mode ;;
+  restore) restore_mode ;;
+  install-backup-units) install_units_mode ;;
+esac
+# A private local bundle keeps this file as tunnex-backup-helper.sh for the
+# modes above. It has no update channel, so under that name nothing else runs.
+if [ "${0##*/}" = tunnex-backup-helper.sh ]; then
+  echo 'This private local bundle has no published update channel. Keep its signed provenance and use a separately reviewed upgrade package.' >&2
+  exit 1
+fi
+# END BKP-UX-1 BACKUP, KEY EXPORT AND RESTORE
 [ -n "$PUBLIC_KEY" ] || { echo "error: trusted release public key is not configured in the deployment environment" >&2; exit 1; }
 [ -f "$COMPOSE" ] && [ -f "$ENV_FILE" ] || { echo "error: deployment files not found" >&2; exit 1; }
 TARGET_SOURCE_SHA=$EXPECTED_SOURCE_SHA
@@ -617,6 +1760,8 @@ finish_upgrade() {
     aa_rollback_guidance
   fi
   rm -rf "$TMPDIR"
+  backup_heartbeat_stop
+  backup_lock_release
   [ -z "${TUNNEX_UPGRADE_HANDOFF_DIR:-}" ] || rm -rf "$TUNNEX_UPGRADE_HANDOFF_DIR"
   if [ "$_status" -ne 0 ] && [ "$APPLY" = true ] && [ "$TERMINAL_STATUS" = false ]; then
     case "$CURRENT_STAGE" in
@@ -688,28 +1833,6 @@ verify_release_env() {
       sh "$PUBLIC_KEY" < "$MANIFEST"
   fi || fail_verification
 }
-base_profile() {
-  case "$(dotenv_value TUNNEX_DATABASE_MODE)" in external) printf external-db ;; *) printf bundled-db ;; esac
-}
-compose() {
-  COMPOSE_PROFILES=$(base_profile)
-  if [ "$LS_COMPOSE_ACTIVE" = true ]; then
-    [ "$LS_PROFILE_ON" != true ] || COMPOSE_PROFILES="$COMPOSE_PROFILES,beam"
-    set -- -f "$LS_OVERLAY" "$@"
-  fi
-  if [ "$AA_COMPOSE_ACTIVE" = true ]; then
-    [ "$AA_PROFILE_ON" != true ] || COMPOSE_PROFILES="$COMPOSE_PROFILES,app-access"
-    set -- -f "$COMPOSE" -f "$AA_OVERLAY" "$@"
-  else
-    set -- -f "$COMPOSE" "$@"
-  fi
-  export COMPOSE_PROFILES
-  if [ -n "$PROJECT" ]; then
-    docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" "$@"
-  else
-    docker compose --env-file "$ENV_FILE" "$@"
-  fi
-}
 # Offline, read-only authority admission. backupctl takes the shared restore
 # lock in the marker directory, which serving containers mount read-only, so a
 # one-off helper gets only that exact named volume writable; ports, other mounts
@@ -746,27 +1869,6 @@ aa_authority() {
   case "$_aa_generation" in ''|00000000-0000-0000-0000-000000000000) return 1 ;; esac
   [ -n "$_aa_schema" ] && [ "$_aa_schema" = "$_aa_ceiling" ] && [ -n "$_aa_version" ] || return 1
   printf '%s %s %s\n' "$_aa_generation" "$_aa_version" "$_aa_schema"
-}
-compose_up() {
-  if [ "$(dotenv_value TUNNEX_GATEWAY_PLACEMENT)" = separate ]; then
-    compose up "$@" --scale node-agent=0
-    return
-  fi
-  case "$(dotenv_value TUNNEX_PORTABLE_CONTROL_PLANE)" in
-    true) compose up "$@" --scale node-agent=0 ;;
-    *) compose up "$@" ;;
-  esac
-}
-healthcheck() {
-  i=0
-  while [ "$i" -lt 30 ]; do
-    if compose exec -T api wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 2
-  done
-  return 1
 }
 [ -z "$COMPOSE_SHA256" ] || {
   [ "$(file_sha256 "$COMPOSE")" = "$COMPOSE_SHA256" ] || {
@@ -859,69 +1961,38 @@ if [ "$AA_PRESENT" = true ]; then
     aa_refuse 'authority preflight refused: a restore marker is pending, the schema is dirty or not this release, or installation authority is incomplete. Finish or inspect the restore with the App Access restore runner (deploy/app-access/restore.py of the installed release)'
   }
 fi
-BACKUP_DIR=${TUNNEX_UPGRADE_BACKUP_DIR:-$DIR/backups}
-umask 077
-mkdir -p "$BACKUP_DIR"
-chmod 0700 "$BACKUP_DIR"
-BACKUP_STAMP=$(date -u '+%Y%m%dT%H%M%SZ')
-BACKUP_BASE="tunnex-${BACKUP_STAMP}-${REQUEST_ID}"
-_backup_base=$BACKUP_BASE
-_backup_suffix=0
-while [ -e "$BACKUP_DIR/${BACKUP_BASE}.dump" ] || [ -e "$BACKUP_DIR/${BACKUP_BASE}.ai.tar.gz" ]; do
-  _backup_suffix=$((_backup_suffix + 1))
-  BACKUP_BASE="${_backup_base}-${_backup_suffix}"
+# BKP-UX-1: the pre-upgrade backup is the same verified backup --backup takes.
+# One upgrade, backup or restore at a time; a backup already running is waited for.
+backup_dir_ready || {
+  write_status failed backup_failed
+  echo "error: upgrade blocked; the backups directory $BACKUP_DIR cannot be created or written" >&2
+  exit 13
+}
+_lock_wait=0
+until backup_lock_acquire upgrade; do
+  _lock_wait=$((_lock_wait + 1))
+  if [ "$BACKUP_LOCK_OWNER" = upgrade ] || [ "$BACKUP_LOCK_OWNER" = restore ] || [ "$_lock_wait" -gt 180 ]; then
+    write_status failed backup_failed
+    echo "error: upgrade blocked; another upgrade, backup or restore is running on this server. Nothing was changed." >&2
+    exit 13
+  fi
+  [ "$_lock_wait" -gt 1 ] || echo 'a backup is running; the upgrade continues when it has finished'
+  sleep 5
 done
-BACKUP_DUMP="$BACKUP_DIR/${BACKUP_BASE}.dump"
-BACKUP_MANIFEST="$BACKUP_DIR/${BACKUP_BASE}.manifest.json"
+backup_prepare "$REQUEST_ID"
 write_status backing_up
-database_dump() {
-  if [ "$(dotenv_value TUNNEX_DATABASE_MODE)" = external ]; then
-    compose exec -T api preflight --database-dump
-  else
-    compose exec -T postgres sh -c 'pg_dump --format=custom --no-owner --username "$POSTGRES_USER" "$POSTGRES_DB"'
-  fi
-}
-database_verify_archive() {
-  if [ "$(dotenv_value TUNNEX_DATABASE_MODE)" = external ]; then
-    compose exec -T api preflight --database-verify-archive <"$BACKUP_DUMP"
-  else
-    # Validate with the same container/version that produced the dump; hosts
-    # need not ship PostgreSQL client tools.
-    compose exec -T postgres pg_restore --list <"$BACKUP_DUMP"
-  fi
-}
-database_dump >"${BACKUP_DUMP}.next" || {
-  rm -f "${BACKUP_DUMP}.next"
-  write_status failed backup_failed
-  echo "error: upgrade blocked; database backup failed" >&2
+write_backup_index running
+if ! backup_run pre-upgrade; then
+  write_backup_index failed "$BACKUP_REASON"
+  # The upgrade status keeps its existing reason codes.
+  case "$BACKUP_REASON" in
+    backup_empty|database_unreachable) write_status failed backup_failed ;;
+    *) write_status failed "$BACKUP_REASON" ;;
+  esac
+  echo "error: upgrade blocked; $BACKUP_ERROR" >&2
   exit 13
-}
-[ -s "${BACKUP_DUMP}.next" ] || {
-  rm -f "${BACKUP_DUMP}.next"
-  write_status failed backup_failed
-  echo "error: upgrade blocked; database backup was empty" >&2
-  exit 13
-}
-mv "${BACKUP_DUMP}.next" "$BACKUP_DUMP"
-database_verify_archive >/dev/null 2>&1 || {
-  write_status failed backup_verification_failed
-  echo "error: upgrade blocked; database backup is not a valid PostgreSQL archive" >&2
-  exit 13
-}
-DUMP_SHA256=$(file_sha256 "$BACKUP_DUMP")
-compose exec -T -e TUNNEX_BACKUP_DUMP_SHA256="$DUMP_SHA256" api backupctl manifest pre-upgrade >"${BACKUP_MANIFEST}.next" || {
-  rm -f "${BACKUP_MANIFEST}.next"
-  write_status failed backup_failed
-  echo "error: upgrade blocked; backup manifest creation failed" >&2
-  exit 13
-}
-compose exec -T api backupctl verify --dump-sha256 "$DUMP_SHA256" <"${BACKUP_MANIFEST}.next" >/dev/null || {
-  rm -f "${BACKUP_MANIFEST}.next"
-  write_status failed backup_verification_failed
-  echo "error: upgrade blocked; backup manifest verification failed" >&2
-  exit 13
-}
-mv "${BACKUP_MANIFEST}.next" "$BACKUP_MANIFEST"
+fi
+write_backup_index idle '' success
 write_status preflight
 compose exec -T -e TUNNEX_PREFLIGHT_BACKUP_CONFIRMED=yes api preflight
 set_dotenv() {
@@ -1289,14 +2360,27 @@ fi
 install_host_copies() {
   install -m 0755 "$HOST_FILES/upgrade.sh" "$DIR/upgrade.sh.next" &&
     mv -f "$DIR/upgrade.sh.next" "$DIR/upgrade.sh" || return 1
-  [ "${TUNNEX_UPGRADE_PRIVILEGED:-}" = 1 ] || return 0
   ROOT_UPGRADE_DIR=${TUNNEX_ROOT_UPGRADE_DIR:-/usr/local/lib/tunnex}
+  # The dashboard runner is privileged. A command-line upgrade run as root on a
+  # host that has the runner refreshes the same root copies (BKP-UX-1 H7):
+  # the units start those, not the copy in the installation directory.
+  [ "${TUNNEX_UPGRADE_PRIVILEGED:-}" = 1 ] || { [ "$(id -u)" = 0 ] && [ -d "$ROOT_UPGRADE_DIR" ]; } || return 0
   if [ "$(id -u)" = 0 ]; then set -- -o root -g root; else set --; fi
   install -d "$@" -m 0755 "$ROOT_UPGRADE_DIR" || return 1
   for _copy in upgrade.sh upgrade-runner.sh; do
     install -m 0755 "$@" "$HOST_FILES/$_copy" "$ROOT_UPGRADE_DIR/$_copy.next" &&
       mv -f "$ROOT_UPGRADE_DIR/$_copy.next" "$ROOT_UPGRADE_DIR/$_copy" || return 1
   done
+  # BKP-UX-1 D9: an existing install gains the daily backup timer and the
+  # "Back up now" path unit here. Only the real root helper directory installs
+  # into the real unit directory.
+  if [ -n "${TUNNEX_SYSTEMD_DIR:-}" ] || { [ -z "${TUNNEX_ROOT_UPGRADE_DIR:-}" ] && [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ]; }; then
+    if install_backup_units "$ROOT_UPGRADE_DIR"; then
+      write_backup_index keep
+    else
+      echo 'warning: the upgrade succeeded, but the daily backup timer could not be installed; ./upgrade.sh --backup still works' >&2
+    fi
+  fi
 }
 # LS-UX-1 E.2: the one-step Local Sharing command is always available on the host.
 if install -m 0755 "$HOST_FILES/beam/tunnex-local-sharing.py" "$DIR/tunnex-local-sharing.next" 2>/dev/null; then

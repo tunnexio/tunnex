@@ -5,6 +5,7 @@ import { ACTIVE_UPGRADE_STATES, UPGRADE_JOURNAL_COMMAND, dismissedUpgradeKey, up
 import { InlineTerminalMfa } from "./InlineTerminalMfa";
 import { useAuth } from "../lib/auth";
 import { reloadConsole } from "../lib/reload";
+import { readBackups } from "../lib/backups";
 
 const activeStates = ACTIVE_UPGRADE_STATES;
 const stageLabel: Record<string, string> = {
@@ -62,6 +63,8 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
   // UPG-UX-1 D6: a dismissed finished upgrade, remembered in this browser.
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+  // BKP-UX-1 D8: where the backup is. The upgrade status carries file names only.
+  const [backupDirectory, setBackupDirectory] = useState("");
   const [copied, setCopied] = useState(false);
   // UPG-UX-4 D1: the catalog is read before the confirmation opens.
   const [preparing, setPreparing] = useState(false);
@@ -129,6 +132,16 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
     if (watchedRun.current && host?.state === "healthy") { watchedRun.current = false; reloadConsole(); }
     if (host?.state === "failed") watchedRun.current = false;
   }, [active, host?.state]);
+
+  // BKP-UX-1 D8: read when the details are opened. Without an answer the names are shown alone.
+  useEffect(() => {
+    if (!cpAdmin || !showDetails) return;
+    let current = true;
+    readBackups()
+      .then(({ data }) => { if (current && data?.directory) setBackupDirectory(data.directory); })
+      .catch(() => { /* the names are still true */ });
+    return () => { current = false; };
+  }, [cpAdmin, showDetails]);
 
   useEffect(() => {
     if (wantsReadiness) void loadReadiness();
@@ -214,6 +227,7 @@ export function UpgradeCenter({ onRunningChange }: { onRunningChange?: (running:
         </div>
         {showDetails && (
           <dl className="tnx-resource-facts">
+            {backupDirectory && <div className="tnx-resource-fact-wide"><dt className="font-semibold">Backup directory on the server</dt><dd><code data-testid="upgrade-backup-directory">{backupDirectory}</code></dd></div>}
             {host.backup_dump && <div><dt className="font-semibold">Database backup taken before the upgrade</dt><dd>{host.backup_dump}</dd></div>}
             {host.backup_manifest && <div><dt className="font-semibold">Backup manifest</dt><dd>{host.backup_manifest}</dd></div>}
           </dl>

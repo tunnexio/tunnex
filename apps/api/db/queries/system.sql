@@ -27,3 +27,47 @@ WITH previous AS (
     RETURNING id
 )
 SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved;
+
+-- name: SetBackupSchedule :one
+-- BKP-UX-1 D9: the scheduled-backup setting and its deployment audit row are one statement. The
+-- value is `<schedule>:<keep>`; an install with no row has `daily:7`, so saving what is already in
+-- effect writes no audit row. org_id is NULL: the setting belongs to the deployment.
+WITH previous AS (
+    SELECT COALESCE((SELECT value FROM system_settings WHERE key = 'backup_schedule'), 'daily:7') AS value
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_schedule', sqlc.arg('value')::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT sqlc.arg('actor_user_id')::uuid, 'control_plane.backup_schedule_updated', 'control_plane_backup', 'deployment',
+           jsonb_build_object(
+               'previous_schedule', split_part(previous.value, ':', 1),
+               'previous_keep', CASE WHEN previous.value ~ '^[a-z]+:[0-9]{1,2}$' THEN split_part(previous.value, ':', 2)::int END,
+               'schedule', sqlc.arg('schedule')::text, 'keep', sqlc.arg('keep')::int)
+    FROM previous
+    WHERE previous.value <> sqlc.arg('value')::text
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved;
+
+-- name: RecordBackupRestore :one
+-- BKP-UX-1 D14: the host's index says when the database was last restored; the restored database
+-- cannot know. The time the control plane has recorded is kept in system_settings, and the audit
+-- row is written in the same statement only when the index names a different time, so a restore is
+-- recorded once, across API replicas and restarts. The comparison is "different", not "newer": the
+-- database may itself be a restored one that remembers an older restore. The dump's name is left
+-- out when the host could not give one.
+WITH saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_restore_recorded', sqlc.arg('restored_at')::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    WHERE system_settings.value <> EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_system, action, target_type, target_id, metadata)
+    SELECT 'backup-restore', 'backup.restored', 'control_plane_backup', 'deployment',
+           jsonb_strip_nulls(jsonb_build_object('restored_at', saved.value, 'dump', NULLIF(sqlc.arg('dump')::text, '')))
+    FROM saved
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM audited)::bigint AS audited;

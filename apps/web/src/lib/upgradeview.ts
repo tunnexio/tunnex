@@ -19,6 +19,7 @@ export type StageProgress = "done" | "current" | "stopped" | "waiting";
 const STOPPED_STAGE: Record<string, string> = {
   backup_failed: "backing_up",
   backup_verification_failed: "backing_up",
+  disk_space_low: "backing_up",
   preflight_failed: "preflight",
   health_check_failed: "health_check",
 };
@@ -52,6 +53,9 @@ export function upgradeStopMessage(reason: string | undefined): string {
     case "backup_failed":
     case "backup_verification_failed":
       return "The database backup could not be created or did not verify. Nothing was changed.";
+    case "disk_space_low":
+      // BKP-UX-1 D10: the backup an upgrade takes first refuses a nearly full disk.
+      return "There is not enough free disk space on the server for the backup an upgrade takes first. Nothing was changed. Free space, then try again.";
     case "health_check_failed":
       return "The new version was started and did not pass its health check.";
     case "approved_release_changed":
@@ -66,7 +70,8 @@ export function upgradeStopMessage(reason: string | undefined): string {
   }
 }
 
-function age(iso: string | undefined, now: number): string {
+/** How long ago, in words. Also the Backups section's (BKP-UX-1 D12). */
+export function age(iso: string | undefined, now: number): string {
   if (!iso) return "";
   const minutes = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000));
   if (minutes < 2) return "just now";

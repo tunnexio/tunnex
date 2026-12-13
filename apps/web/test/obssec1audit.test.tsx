@@ -1,7 +1,7 @@
 vi.mock("../src/components/TerminalReplay", () => ({ TerminalReplay: () => null }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { auditActionLabel, auditChangeLabel, resolveActor } from "../src/lib/auditview";
+import { auditActionLabel, auditChangeLabel, auditDetailText, resolveActor } from "../src/lib/auditview";
 
 // OBS-SEC-1 D2 and D3 in the console: the deployment audit feed for deployment administrators, and
 // sign-in activity in words.
@@ -99,6 +99,35 @@ describe("OBS-SEC-1 D2: the deployment audit feed", () => {
     page();
     await screen.findByText("You are not a member of any organization yet.");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("BKP-UX-1 D9, D11, D14: backup activity reads as words", () => {
+  it("labels each action", () => {
+    expect(auditActionLabel("control_plane.backup_requested")).toBe("Backup requested");
+    expect(auditActionLabel("control_plane.backup_schedule_updated")).toBe("Backup schedule changed");
+    expect(auditActionLabel("backup.restored")).toBe("Database restored from a backup");
+  });
+
+  it("says what the schedule was and what it is now", () => {
+    expect(auditChangeLabel({ action: "control_plane.backup_schedule_updated", details: { previous_schedule: "daily", previous_keep: 7, schedule: "weekly", keep: 4 } })).toBe("Backup schedule changed · Daily, keep 7 → Weekly, keep 4");
+    expect(auditChangeLabel({ action: "control_plane.backup_schedule_updated", details: { previous_schedule: "weekly", previous_keep: 4, schedule: "off", keep: 4 } })).toBe("Backup schedule changed · Weekly, keep 4 → Off, keep 4");
+    // An old or partial row keeps its title and invents nothing.
+    expect(auditChangeLabel({ action: "control_plane.backup_schedule_updated", details: { schedule: "weekly" } })).toBe("Backup schedule changed");
+    expect(auditChangeLabel({ action: "control_plane.backup_schedule_updated" })).toBe("Backup schedule changed");
+  });
+
+  it("names the dump a restore used, and the system actor", () => {
+    expect(auditChangeLabel({ action: "backup.restored", details: { restored_at: "2026-12-10T08:00:00Z", dump: "tunnex-20261209T100000Z-scheduled.dump" } })).toBe("Database restored from a backup · tunnex-20261209T100000Z-scheduled.dump");
+    expect(auditChangeLabel({ action: "backup.restored", details: {} })).toBe("Database restored from a backup");
+    expect(auditChangeLabel({ action: "control_plane.backup_requested", details: { kind: "manual" } })).toBe("Backup requested");
+    expect(resolveActor({ actor_system: "backup-restore", action: "backup.restored" }, []).label).toBe("backup-restore");
+  });
+
+  it("shows the schedule values of the detail view as the Settings page names them", () => {
+    expect(auditDetailText("schedule", "weekly", "control_plane.backup_schedule_updated")).toBe("Weekly");
+    expect(auditDetailText("previous_schedule", "off", "control_plane.backup_schedule_updated")).toBe("Off");
+    expect(auditDetailText("schedule", "weekly", "something.else")).toBeNull();
   });
 });
 

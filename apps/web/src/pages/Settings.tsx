@@ -4,6 +4,7 @@ import { BeamPolicySettings } from "../components/BeamPolicySettings";
 import { BeamDomainReadinessSettings } from "../components/BeamDomainReadinessSettings";
 import { AppAccessDomainsSettings } from "../components/AppAccessDomainsSettings";
 import { ServerAccessInstallationSettings } from "../components/ServerAccessInstallationSettings";
+import { BackupsSettings } from "../components/BackupsSettings";
 import { AppAccessFeatureSettings } from "../components/AppAccessFeatureSettings";
 import { EmailDeliverySettings } from "../components/EmailDeliverySettings";
 import { SsoSelfLink } from "../components/SsoSelfLink";
@@ -404,6 +405,11 @@ function SettingsWorkspace() {
         {serverAdmin && active === "beam-serving" && state.status === "authed" && (
           <SettingGroup id="beam-serving" title="Local Sharing domain" tabpanel>
             <BeamDomainReadinessSettings key={state.user.id} canEdit={emailVerified && !state.user.must_change_password} />
+          </SettingGroup>
+        )}
+        {serverAdmin && active === "backups" && state.status === "authed" && (
+          <SettingGroup id="backups" title="Backups" tabpanel>
+            <BackupsSettings key={state.user.id} />
           </SettingGroup>
         )}
         {org && active === "beam" && (
@@ -2132,6 +2138,7 @@ const RAIL: ReadonlyArray<{
   { id: "app-access-domains", label: "Application domains", hint: "Server-wide portal and application addresses. Only server administrators can manage them.", serverAdminOnly: true },
   { id: "server-access-installation", label: "Server Access", hint: "Turn browser SSH and RDP on or off for every organization on this server. Only server administrators can change it.", serverAdminOnly: true },
   { id: "beam-serving", label: "Local Sharing domain", hint: "Measure installation DNS and TLS readiness. Only server administrators can run checks.", serverAdminOnly: true },
+  { id: "backups", label: "Backups", hint: "Verified backups of this server's database: when the last one was taken, where they are kept and how to restore. Only server administrators can see them.", serverAdminOnly: true },
   {
     id: "danger",
     needsOrg: true,
@@ -2155,7 +2162,7 @@ const SETTINGS_GROUP_OF: Record<string, number> = {
   network: 2,
   beam: 3,
   "ai-agents": 4,
-  "email-delivery": 5, "app-access-domains": 5, "server-access-installation": 5, "beam-serving": 5, "ai-transport": 5,
+  "email-delivery": 5, "app-access-domains": 5, "server-access-installation": 5, "beam-serving": 5, "ai-transport": 5, backups: 5,
 };
 
 function SettingsRail({

@@ -45,69 +45,337 @@ This is why an earlier plan item calling for "node-agent state (WG private keys 
 backup was struck: a backup cannot carry what the control plane structurally never holds, and promising it
 would be a recovery claim the artifact could not honour.
 
-## Taking a backup
+## Where the master key is
 
-`backupctl` ships **inside the control-plane image**, because that is the only place `TUNNEX_MASTER_KEY` and
-`DATABASE_URL` are already in the environment — the manifest's whole job is to fingerprint the key this
-deployment actually holds, so it must run where that key is.
+**Docker Compose (the installer).** The control plane creates the key the first time it starts. It is the
+file `/var/lib/tunnex/secrets/master.key` inside the API container, stored in the `tunnex_secrets` Docker
+volume. Nobody chose it and nobody has a copy until you export it:
 
 ```bash
-# 1. The dump.
-pg_dump --format=custom --no-owner "$DATABASE_URL" > tunnex-$(date +%F).dump
-
-# 2. The manifest (records WHICH master key this dump is sealed under — never the key itself).
-#    Compose:
-docker compose exec -T api backupctl manifest "pre-upgrade" > tunnex-$(date +%F).manifest.json
-#    Kubernetes:
-kubectl -n tunnex exec deploy/tunnex-api -- backupctl manifest "pre-upgrade" > tunnex-$(date +%F).manifest.json
-
-# 3. The master key — stored SEPARATELY, once. It does not change between backups.
-#    In Kubernetes it is the Secret the chart requires you to create (the chart never mints one,
-#    precisely so that this is a deliberate act you can back up).
-kubectl get secret tunnex-master -o jsonpath='{.data.key}' | base64 -d > tunnex-master.key   # store offline
+cd /opt/tunnex            # your installation directory: it holds .env and tunnex.yml
+./upgrade.sh --export-key /root/tunnex-master.key
 ```
 
-The manifest is small, contains **no secret material**, and carries a *keyed fingerprint* of the master key —
-an HMAC, never the key and never reversible to it. Its only job is to answer, at restore time: *is the key
-this control plane has the key this backup was sealed under?*
+You see:
+
+```
+master key written to /root/tunnex-master.key (mode 0600)
+  Move it off this server and keep it somewhere the backups are not.
+```
+
+The command refuses a file that already exists and any path inside the backups directory. Export the key
+once. It does not change between backups.
+
+**Kubernetes (the Helm chart).** The chart never creates a key. You create the Secret before installing and
+name it in `masterKey.existingSecret`. The key inside that Secret is `master.key`. To copy it out:
+
+```bash
+kubectl -n NAMESPACE get secret SECRET_NAME -o jsonpath='{.data.master\.key}' | base64 -d > tunnex-master.key
+```
+
+## Taking a backup
+
+### Docker Compose
+
+One verified backup is taken automatically. How often is a setting: **Settings, Backups** in the console
+offers Off, Daily, Weekly and Monthly, and how many scheduled backups to keep. A new installation starts at
+Daily, keep 7. The same page lists the backups and has **Back up now**.
+
+To take one from the server:
+
+```bash
+cd /opt/tunnex
+./upgrade.sh --backup
+./upgrade.sh --backup --note "before the firewall change"    # the note is stored in the manifest
+```
+
+You see:
+
+```
+backing up the database to /opt/tunnex/backups
+backup complete and verified
+  dump:     /opt/tunnex/backups/tunnex-20261213T100000Z-manual.dump (17.4 MB)
+  manifest: /opt/tunnex/backups/tunnex-20261213T100000Z-manual.manifest.json
+The master key is not in this backup, and the backup cannot be restored without it.
+```
+
+What the command does, in order:
+
+1. Refuses if the backups filesystem has less free space than twice the newest dump (256 MB when there is
+   none yet).
+2. Dumps the database from inside the `postgres` container. The server needs no PostgreSQL tools. With an
+   external database the dump goes through the API's own connection.
+3. Refuses an empty dump and checks the archive with `pg_restore --list`.
+4. Computes the SHA256 of the dump and writes the manifest bound to it.
+5. Verifies the manifest with `backupctl verify --dump-sha256`.
+
+If any step fails, no backup is kept and the command exits 13 with the reason. It changes nothing else: no
+release is checked, no image is pulled, `.env` and the containers are untouched. It refuses while an upgrade
+or a restore is running.
+
+Files are in `backups/` under the installation directory, mode 0700, owned by the user that ran the command
+(root for scheduled and console backups, so run the command with `sudo` on such a server):
+
+| file name ends in | taken by | deleted by Tunnex |
+|---|---|---|
+| `-scheduled.dump` | the daily timer | yes, beyond the number kept in Settings |
+| `-manual.dump` | `./upgrade.sh --backup`, **Back up now**, or an upgrade run from the command line | never |
+| `-<request id>.dump` | an upgrade started from the console, before it changes anything | never |
+| `-prerestore.dump` | a restore, before it changes anything (the database as it was) | never |
+
+Each dump has a `.manifest.json` with the same name. Keep the pair together. Delete old manual and
+pre-upgrade backups yourself, both files at once.
+
+Copy backups off the server. A backup on the disk it protects does not survive that disk.
+
+### How the schedule works
+
+`install.sh` installs a systemd timer, `tunnex-backup.timer`. An upgrade to this release adds it to an
+existing server. It fires once a day at a random time between 02:00 and 05:00 and runs
+`upgrade.sh --backup --scheduled`. That run asks the control plane for the setting and then:
+
+- **Off**: takes no backup.
+- **Daily**: takes one.
+- **Weekly**: takes one when the newest scheduled backup is 7 days old or more.
+- **Monthly**: takes one when it is 30 days old or more.
+
+If the setting cannot be read, for example because the API is down, the backup is taken and no older backup
+is deleted in that run. A scheduled run is skipped while an upgrade or a restore is running.
+
+While a backup runs, the server refreshes its status about once a minute, so the console can tell a long
+backup from one that died.
+
+Change the schedule in Settings, Backups. Do not edit the timer.
+
+If the console says that nothing on the server runs the schedule, look at which case it is:
+
+- **The timer was disabled.** Turn it back on:
+
+  ```bash
+  sudo systemctl enable --now tunnex-backup.timer
+  systemctl list-timers tunnex-backup.timer      # shows the next run
+  ```
+
+- **The server has no backup timer.** This is a server that was upgraded from the command line by a user
+  other than root, or installed before this release. Install the timer and the **Back up now** watcher:
+
+  ```bash
+  cd /opt/tunnex
+  sudo ./upgrade.sh --install-backup-units
+  ```
+
+  It must run as root. It first brings the root-owned copies of the helper and the runner in
+  `/usr/local/lib/tunnex` up to date (the runner is copied out of the running API container, so the control
+  plane must be up), then writes the units. It never re-enables a timer you disabled. It refuses on a server
+  that has no dashboard upgrade runner. An upgrade run as root, from the console or with
+  `sudo ./upgrade.sh --apply`, does the same on its own.
+
+A server without systemd and a private local bundle have no timer. `./upgrade.sh --backup` works there; run
+it from your own scheduler.
+
+### Kubernetes
+
+The chart has no backup job. Run these from a machine with `kubectl`. `NAMESPACE` is where you installed the
+chart; the Deployment is `api`.
+
+```bash
+# 1. The dump, through the API's own database connection.
+kubectl -n NAMESPACE exec deploy/api -- preflight --database-dump > tunnex.dump
+SHA=$(sha256sum tunnex.dump | cut -d' ' -f1)
+# 2. The manifest, bound to that dump.
+kubectl -n NAMESPACE exec deploy/api -- env TUNNEX_BACKUP_DUMP_SHA256="$SHA" backupctl manifest manual > tunnex.manifest.json
+# 3. Verify it. This must print "ok".
+kubectl -n NAMESPACE exec -i deploy/api -- backupctl verify --dump-sha256 "$SHA" < tunnex.manifest.json
+```
+
+`backupctl manifest` exits 1 and writes no manifest when it cannot read the schema version of the database.
+
+### By hand on Compose
+
+`./upgrade.sh --backup` is these commands. Use them only if you cannot use the helper. Run them in the
+installation directory.
+
+```bash
+C="docker compose --env-file .env -f tunnex.yml"
+$C exec -T postgres sh -c 'pg_dump --format=custom --no-owner --username "$POSTGRES_USER" "$POSTGRES_DB"' > tunnex.dump
+$C exec -T postgres pg_restore --list < tunnex.dump > /dev/null
+SHA=$(sha256sum tunnex.dump | cut -d' ' -f1)
+$C exec -T -e TUNNEX_BACKUP_DUMP_SHA256="$SHA" api backupctl manifest manual > tunnex.manifest.json
+$C exec -T api backupctl verify --dump-sha256 "$SHA" < tunnex.manifest.json
+```
+
+A manifest written without `TUNNEX_BACKUP_DUMP_SHA256` is not bound to its dump, and the restore commands
+below refuse it.
+
+The manifest is small and contains **no secret material**. It carries a *keyed fingerprint* of the master
+key: an HMAC, never the key and not reversible to it. Its job is to answer one question at restore time: is
+the key this control plane holds the key this backup was made with?
 
 ## Restoring
 
-When App Access is installed, restore through the [explicit App Access recovery runner](../deploy/app-access/README.md). It requires a custom-format PostgreSQL dump and a manifest created with `TUNNEX_BACKUP_DUMP_SHA256` set to that dump's SHA256; its dry run verifies the dump binding, master-key fingerprint and supported schema version. An unknown schema version or a dump newer than the helper binary is refused. The external restore marker must be shared by every API/proxy and retained outside either store's backups. The runner pins an explicit local Unix Docker socket, matches the helper's database, secret sources, mounts and cached image to the actual API, freezes its reviewed Compose configuration, creates the marker, stops and checks listeners, restores, rotates installation authority and verifies completion before releasing the marker. Recovery also refuses a dirty, unsupported or incomplete schema and retains the marker on failure. Listeners remain stopped for operator review.
+A restore replaces the whole database. Everything changed after the backup was taken is lost. It is run on
+the server, by a person. There is no restore button in the console.
 
-Restoring either PostgreSQL or Redis requires fresh browser authority recovery. Previous sessions, launch records, proxy credentials and serving publications are invalidated even if copied back from a snapshot. Reprovision the dedicated proxy credential, sign in again, and review/check/republish intended applications. Existing gateway enrollment trust and VPN keys are retained. A UUID inside a restored database cannot detect an unauthorized raw restore of that same database. The single-host runner does not qualify Kubernetes or HA fencing.
+### With App Access installed
 
-The following existing procedure applies to installations without App Access:
+Use the [App Access restore runner](../deploy/app-access/README.md). `./upgrade.sh --restore` refuses on such
+an installation and prints the runner's command for it. The runner also renews browser authority: previous
+sessions, launch records, proxy credentials and publications are invalid after a restore, so you provision
+the proxy credential again, sign in again, and check and republish each application. When it refuses, it
+names the reason on the first line.
+
+### With Local Sharing installed (and no App Access)
+
+`./upgrade.sh --restore` refuses. Follow "Returning to the previous release" in
+[the Local Sharing guide](../deploy/beam/README.md): the proxy credential must be revoked and issued again
+around the restore.
+
+### Docker Compose, same server
 
 ```bash
-# 1. Put the master key in place FIRST (the CP will not start without it, and will never mint one).
-# 2. Verify BEFORE writing anything — this refuses if the key does not match the backup.
-#    Run it in the control plane, against the key that control plane holds. Exit 2 = key mismatch.
-docker compose exec -T api backupctl verify < tunnex-2026-07-29.manifest.json
-#    Kubernetes: kubectl -n tunnex exec -i deploy/tunnex-api -- backupctl verify < tunnex-2026-07-29.manifest.json
-# 3. Only if step 2 passed:
-pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" tunnex-2026-07-29.dump
+cd /opt/tunnex
+./upgrade.sh --restore backups/tunnex-20261213T100000Z-manual.dump \
+  --manifest-file backups/tunnex-20261213T100000Z-manual.manifest.json
 ```
 
-**Verification runs first and refuses loudly on a mismatch, before any data is written.** This is deliberate.
-The catastrophic outcome is not a *failed* restore — it is a restore that *succeeds* with the wrong key. That
-gives you a control plane which starts, serves traffic, and cannot read its own agent CA: every enrolled
-gateway is silently orphaned, and you find out later, from the fleet, with the backup already written over
-the evidence. A restore that half-applies and then fails is worse than one that refuses, so it refuses.
+`POSTGRES_DB` and `POSTGRES_USER` in `.env` must contain only letters, digits and underscores for this
+command. The installer's values do.
 
-If the fingerprints differ, the error names both and tells you what would have happened. Restore the master
-key that belongs to that backup and retry.
+Without `--apply` this is a dry run. It checks that the directory is this installation and that the control
+plane on this server belongs to it, then verifies the manifest against the dump and against the master key
+this control plane holds. If the API is stopped or restarting, the check runs in a one-off container of the
+same image. You see:
+
+```
+backup verified: the manifest matches this dump and this control plane holds its master key
+dry run: nothing was changed.
+```
+
+Then run the same command with `--apply`. It:
+
+1. Verifies again.
+2. Takes a verified backup of the database as it is now, `backups/tunnex-<time>-prerestore.dump` and its
+   manifest. If that backup fails, the restore refuses and nothing is changed.
+3. Stops the API, the only service that writes the database.
+4. Creates a new, empty database beside the live one, with the same owner, encoding and locale, and restores
+   the dump into it (`pg_restore --no-owner --single-transaction --exit-on-error`). The live database is not
+   touched. If this fails or is interrupted, the new database is removed, nothing has changed, and the API is
+   started again.
+5. Swaps the two: the live database is renamed to `<name>_before_restore_<time>` and the restored one takes
+   its name, in one transaction. This is the point of no return. The restore is recorded here.
+6. Starts the stack. The API migrates the schema forward as it does at every start.
+7. Waits for the control plane to be healthy, removes the `_before_restore_` database, and prints what to
+   check: sign in, then Gateways.
+
+Because the dump goes into an empty database, a backup from an older release restores cleanly: tables that
+later releases added are simply not there, and the API creates them again when it starts. This is how you go
+back to a pre-upgrade backup. You get the earlier data on the installed release, not the earlier release.
+
+If the control plane does not become healthy (exit 14), the `_before_restore_` database is kept and the
+command prints the two `ALTER DATABASE ... RENAME` commands that swap it back.
+
+**A restore can be undone.** Step 2 prints where the safety backup is and the command that puts that state
+back, and the command is printed again at the end:
+
+```
+backing up the current database first, so this restore can be undone
+  safety backup: /opt/tunnex/backups/tunnex-20261213T101500Z-prerestore.dump
+  To put the current state back after this restore:
+    '/opt/tunnex/upgrade.sh' --restore '/opt/tunnex/backups/tunnex-20261213T101500Z-prerestore.dump' --manifest-file '/opt/tunnex/backups/tunnex-20261213T101500Z-prerestore.manifest.json' --apply
+```
+
+Safety backups are never deleted by Tunnex. Delete them yourself when you no longer need the way back.
+
+`--no-safety-backup` skips step 2. It is for a database that cannot be dumped at all, or one that is not
+worth keeping (a new server). You must type it, and the output says that no way back is kept. The safety
+backup needs the running API, which writes the manifest. If the API is stopped or keeps restarting, the
+command says so and names this flag as the way.
+
+The console shows the last restore in Settings, Backups: when it ran and which dump was restored.
+
+| exit | meaning |
+|---|---|
+| 0 | dry run passed, or the restore finished and the control plane is healthy |
+| 2 | this control plane does not hold the backup's master key, or the command line was wrong (the usage is printed). Nothing was written |
+| 13 | refused or failed before the database changed (this includes a failed safety backup). The line says why |
+| 14 | the database was restored but the control plane did not become healthy. The previous database is kept; the output says how to put it back |
+| 130 | interrupted. Before the swap nothing changed; at the swap the output says which side the database is on |
+
+**Verification runs first and refuses on a mismatch, before anything is written.** The dangerous outcome is
+not a failed restore. It is a restore that succeeds with the wrong key: a control plane that starts, serves,
+and cannot read its own agent CA, so every enrolled gateway is orphaned.
+
+### Restore on a new server
+
+The backup's key must be in place before the restore. A new installation has already created a key of its
+own, so you replace it.
+
+```bash
+# 1. Install the same release the backup came from, or a newer one. Then, in the installation directory:
+cd /opt/tunnex
+C="docker compose --env-file .env -f tunnex.yml"
+# 2. Stop the API and put the backup's master key in the secrets volume.
+$C stop api
+$C run --rm --no-deps -T --entrypoint sh api -c 'umask 077; cat > /var/lib/tunnex/secrets/master.key' < /root/tunnex-master.key
+# 3. Dry run, then apply. The restore starts the stack again.
+#    --no-safety-backup: the empty database of the new installation is not worth keeping, and with the
+#    API stopped it cannot be backed up.
+./upgrade.sh --restore /root/tunnex.dump --manifest-file /root/tunnex.manifest.json
+./upgrade.sh --restore /root/tunnex.dump --manifest-file /root/tunnex.manifest.json --apply --no-safety-backup
+```
+
+If step 3 exits 2, the key in the volume is not the backup's key. Nothing was written; put the right key in
+place and run it again. Afterwards delete `/root/tunnex-master.key` from the server if your copy lives
+elsewhere.
+
+The new server needs the same public address as the old one (`APP_BASE_URL` and DNS) for gateways and
+devices to find it.
+
+### External database
+
+`./upgrade.sh --restore` verifies the backup, then refuses with `--apply`: it does not write to a database it
+does not run. After the dry run passes, stop the API, restore with your own tools, and start the stack.
+
+Restore into an **empty** database when the dump is older than the running release. `pg_restore --clean`
+drops only what is in the dump, so tables added by later releases would stay and the API's migrations would
+fail on them. Create a new database, restore into it without `--clean`, and point `TUNNEX_DATABASE_URL` at
+it (or rename it into place). The command below is only right for a dump of the same release:
+
+```bash
+C="docker compose --env-file .env -f tunnex.yml"
+$C stop api
+pg_restore --clean --if-exists --no-owner --single-transaction -d "$YOUR_DATABASE_URL" tunnex.dump
+$C up -d
+```
+
+### Kubernetes
+
+```bash
+SHA=$(sha256sum tunnex.dump | cut -d' ' -f1)
+# 1. The Secret named in masterKey.existingSecret must hold the backup's key (key name: master.key).
+# 2. Verify before writing anything. Exit 2 is a key mismatch.
+kubectl -n NAMESPACE exec -i deploy/api -- backupctl verify --dump-sha256 "$SHA" < tunnex.manifest.json
+# 3. Only if step 2 passed: stop the API, restore, start it.
+#    For a dump older than the running release, restore into a new empty database without --clean
+#    instead (see "External database" above).
+kubectl -n NAMESPACE scale deploy/api --replicas=0
+pg_restore --clean --if-exists --no-owner --single-transaction -d "$YOUR_DATABASE_URL" tunnex.dump
+kubectl -n NAMESPACE scale deploy/api --replicas=1     # use your usual replica count
+```
 
 ## After a restore
 
-App Access browser sessions require the fresh authority workflow above. The retained gateway identity behavior below concerns gateway enrollment and VPN connectivity.
+Everyone signs in again.
 
-Your gateways reconnect on their own. They hold their own keys and pin the agent CA — which is in the
-restored database, sealed under the key you just verified — so no re-enrolment, no new certificates, and no
-manual step. That is the property the whole design protects, and it is the EPIC 11 box-walk's owed proof:
-restore a control plane from backup on real hardware, and an existing agent connects unchanged. Until that leg
-is recorded in `walk-artifacts/S11/`, treat this paragraph as the design's intent rather than a demonstrated
-result.
+With App Access, browser sessions need the fresh authority workflow of its runner. The paragraph below is
+about gateway enrollment and VPN connectivity.
 
-Running tunnels are not interrupted by a control-plane outage in the first place — agents reconcile against
-last-known state and keep forwarding — so a restore is a recovery of management, not of connectivity.
+Your gateways reconnect on their own. They hold their own keys and pin the agent CA, which is in the
+restored database, sealed under the key you just verified. No re-enrolment, no new certificates, no manual
+step. That is the property the design protects. Until a restore on real hardware with an enrolled gateway is
+recorded in `walk-artifacts/`, treat this paragraph as the design's intent rather than a demonstrated result.
+
+Running tunnels are not interrupted by a control-plane outage in the first place: agents keep forwarding on
+their last-known state. A restore recovers management, not connectivity.
+
+Redis is not part of a backup. It holds sessions, which signing in recreates.

@@ -5793,6 +5793,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what the host says about control-plane backups
+         * @description Requires `users.cp_admin`. BKP-UX-1 D11: the host writes a bounded index of its backups; this returns the sanitized index with the saved schedule setting (`schedule`, `keep`). The only path is the backups directory, so an operator knows where to look on the server. No dump, manifest, database content, host name, secret or key fingerprint crosses this API, and there is no download, restore or delete. `available` is false when this installation has no host runner bridge (for example Kubernetes). 503 `host_backup_state_invalid` when the index cannot be read.
+         */
+        get: operations["getHostBackups"];
+        put?: never;
+        /**
+         * Ask the host for a verified backup now
+         * @description Requires `users.cp_admin` and a human browser session. Takes no body: the request cannot name a file, a directory, a note or a command. The host runner takes the same verified backup as `./upgrade.sh --backup`. Refused with 409 `backup_running` while a backup is requested or running, 409 `upgrade_running` while an upgrade is requested or running, 429 `rate_limited` (one request in ten minutes for the installation, with `Retry-After`), and 503 `host_backup_unavailable` when `available` is false or the request cannot be accepted. A request the server has not picked up after fifteen minutes is dropped. Recorded in the deployment audit log as `control_plane.backup_requested`.
+         */
+        post: operations["requestHostBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose how often the server backs itself up and how many backups it keeps
+         * @description Requires `users.cp_admin`. BKP-UX-1 D9: saves the deployment's scheduled-backup setting. The server's daily timer reads it before each run; the API never writes host configuration. 400 `invalid_request` when `schedule` or `keep` is not allowed, 503 `host_backup_unavailable` when this installation has no host runner bridge at all. A change is recorded in the deployment audit log as `control_plane.backup_schedule_updated`; saving the setting already in effect records nothing.
+         */
+        put: operations["updateHostBackupSchedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/gateway-endpoint": {
         parameters: {
             query?: never;
@@ -15404,9 +15448,84 @@ export interface components {
             backup_dump?: string;
             /** @description Retained host filename only */
             backup_manifest?: string;
+            /** @description Set when `state` is `failed`. A bounded code from the host runner, for example `backup_failed`, `backup_verification_failed`, `disk_space_low` (the backup an upgrade takes first was refused for lack of free space; nothing was changed), `health_check_failed`, `invalid_request` or `app_access_authority_changed`. Clients must accept a code they do not know. */
             reason_code?: string;
             /** Format: date-time */
             updated_at?: string;
+        };
+        /**
+         * @description Why a backup did not finish. A reason the control plane does not know is reported as `backup_failed`.
+         * @enum {string}
+         */
+        HostBackupReasonCode: "backup_failed" | "backup_empty" | "backup_verification_failed" | "disk_space_low" | "database_unreachable" | "upgrade_running";
+        /**
+         * @description How often the server takes a verified backup by itself (the saved deployment setting; `daily` until it is changed). `off`: no backup is taken automatically.
+         * @enum {string}
+         */
+        HostBackupSchedule: "off" | "daily" | "weekly" | "monthly";
+        HostBackupScheduleInput: {
+            schedule: components["schemas"]["HostBackupSchedule"];
+            /** @description How many scheduled backups to keep. */
+            keep: number;
+        };
+        HostBackupItem: {
+            /** @description Dump file name inside `directory`. Never a path. */
+            name: string;
+            /**
+             * @description `pre_upgrade`: taken by an upgrade before it changed anything. `pre_restore`: the safety backup a restore takes of the database it is about to replace.
+             * @enum {string}
+             */
+            kind: "manual" | "scheduled" | "pre_upgrade" | "pre_restore";
+            /** Format: date-time */
+            taken_at: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description The dump was read back and its manifest verified when it was taken. */
+            verified: boolean;
+        };
+        HostBackups: {
+            /** @description Whether a backup can be requested from the console. False when this installation has no host runner bridge (only `schedule` and `keep` are then meaningful), and when the server says its request unit is not installed or not enabled; the server's backups are still listed in that case. */
+            available: boolean;
+            /** @description Absolute directory on the server that holds the backups. Absent until the host has written its index. */
+            directory?: string;
+            schedule: components["schemas"]["HostBackupSchedule"];
+            /** @description How many scheduled backups are kept (the saved setting; 7 until it is changed). */
+            keep: number;
+            /**
+             * @description The daily timer on the server that runs the schedule. `on`: it runs. `off`: it is installed and an operator disabled it. `unavailable`: scheduled backups cannot run on this server. Absent until the host has written its index.
+             * @enum {string}
+             */
+            timer?: "on" | "off" | "unavailable";
+            /**
+             * @description `running` while a backup is requested or being taken. `failed` when the latest attempt failed or stopped (`reason_code` says why) and stays until the next success.
+             * @enum {string}
+             */
+            state: "idle" | "running" | "failed";
+            reason_code?: components["schemas"]["HostBackupReasonCode"];
+            /**
+             * Format: date-time
+             * @description When the newest verified backup finished.
+             */
+            last_success_at?: string;
+            last_failure?: {
+                /** Format: date-time */
+                at: string;
+                reason_code: components["schemas"]["HostBackupReasonCode"];
+            };
+            /** @description The last time this database was restored from a backup. Absent when it never was. */
+            last_restore?: {
+                /** Format: date-time */
+                at: string;
+                /** @description File name of the dump it was restored from, when the server could name it. Never a path. */
+                dump?: string;
+            };
+            /**
+             * Format: date-time
+             * @description When the server last wrote its backup state. It is refreshed about once a minute while a backup runs. A backup that has not refreshed it for fifteen minutes is reported as `failed` with `backup_failed`, and no longer blocks a new request.
+             */
+            updated_at?: string;
+            /** @description Newest first. */
+            items: components["schemas"]["HostBackupItem"][];
         };
         SignupRequest: {
             /** Format: email */
@@ -25159,6 +25278,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpgradeCheckResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getHostBackups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup state and the newest backups. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackups"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    requestHostBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup requested. `state` is `running` until the host finishes. */
+            202: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackups"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateHostBackupSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostBackupScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description The setting was saved. The same body as the GET. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackups"];
                 };
             };
             default: components["responses"]["Error"];

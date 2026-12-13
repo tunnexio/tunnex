@@ -7084,6 +7084,84 @@ paths:
               schema: { $ref: "#/components/schemas/UpgradeCheckResult" }
         default: { $ref: "#/components/responses/Error" }
 
+  /api/v1/admin/backups:
+    get:
+      operationId: getHostBackups
+      summary: Read what the host says about control-plane backups
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-1 D11: the host writes a bounded index of
+        its backups; this returns the sanitized index with the saved schedule
+        setting (`schedule`, `keep`). The only path is the backups
+        directory, so an operator knows where to look on the server. No dump,
+        manifest, database content, host name, secret or key fingerprint crosses
+        this API, and there is no download, restore or delete. `available` is false
+        when this installation has no host runner bridge (for example Kubernetes).
+        503 `host_backup_state_invalid` when the index cannot be read.
+      tags: [admin]
+      responses:
+        "200":
+          description: Backup state and the newest backups.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: requestHostBackup
+      summary: Ask the host for a verified backup now
+      description: >-
+        Requires `users.cp_admin` and a human browser session. Takes no body: the
+        request cannot name a file, a directory, a note or a command. The host
+        runner takes the same verified backup as `./upgrade.sh --backup`. Refused
+        with 409 `backup_running` while a backup is requested or running, 409
+        `upgrade_running` while an upgrade is requested or running, 429
+        `rate_limited` (one request in ten minutes for the installation, with
+        `Retry-After`), and 503 `host_backup_unavailable` when `available` is
+        false or the request cannot be accepted. A request the
+        server has not picked up after fifteen minutes is dropped. Recorded in the deployment
+        audit log as `control_plane.backup_requested`.
+      tags: [admin]
+      responses:
+        "202":
+          description: Backup requested. `state` is `running` until the host finishes.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/schedule:
+    put:
+      operationId: updateHostBackupSchedule
+      summary: Choose how often the server backs itself up and how many backups it keeps
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-1 D9: saves the deployment's scheduled-backup setting.
+        The server's daily timer reads it before each run; the API never writes host
+        configuration. 400 `invalid_request` when `schedule` or `keep` is not allowed, 503
+        `host_backup_unavailable` when this installation has no host runner bridge at all. A change is
+        recorded in the deployment audit log as `control_plane.backup_schedule_updated`; saving
+        the setting already in effect records nothing.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupScheduleInput" }
+      responses:
+        "200":
+          description: The setting was saved. The same body as the GET.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
   /api/v1/admin/gateway-endpoint:
     get:
       operationId: getGatewayEndpoint
@@ -18348,8 +18426,121 @@ components:
         target_version: { type: string }
         backup_dump: { type: string, description: Retained host filename only, never a path or contents. }
         backup_manifest: { type: string, description: Retained host filename only, never a path or contents. }
-        reason_code: { type: string }
+        reason_code:
+          type: string
+          description: >-
+            Set when `state` is `failed`. A bounded code from the host runner, for example
+            `backup_failed`, `backup_verification_failed`, `disk_space_low` (the backup an upgrade
+            takes first was refused for lack of free space; nothing was changed),
+            `health_check_failed`, `invalid_request` or `app_access_authority_changed`. Clients
+            must accept a code they do not know.
         updated_at: { type: string, format: date-time }
+
+    HostBackupReasonCode:
+      type: string
+      enum: [backup_failed, backup_empty, backup_verification_failed, disk_space_low, database_unreachable, upgrade_running]
+      x-enum-varnames: [HostBackupReasonBackupFailed, HostBackupReasonBackupEmpty, HostBackupReasonBackupVerificationFailed, HostBackupReasonDiskSpaceLow, HostBackupReasonDatabaseUnreachable, HostBackupReasonUpgradeRunning]
+      description: Why a backup did not finish. A reason the control plane does not know is reported as `backup_failed`.
+
+    HostBackupSchedule:
+      type: string
+      enum: ["off", daily, weekly, monthly]
+      x-enum-varnames: [HostBackupScheduleOff, HostBackupScheduleDaily, HostBackupScheduleWeekly, HostBackupScheduleMonthly]
+      description: >-
+        How often the server takes a verified backup by itself (the saved deployment setting;
+        `daily` until it is changed). `off`: no backup is taken automatically.
+
+    HostBackupScheduleInput:
+      type: object
+      additionalProperties: false
+      required: [schedule, keep]
+      properties:
+        schedule: { $ref: "#/components/schemas/HostBackupSchedule" }
+        keep: { type: integer, minimum: 1, maximum: 90, description: How many scheduled backups to keep. }
+
+    HostBackupItem:
+      type: object
+      additionalProperties: false
+      required: [name, kind, taken_at, size_bytes, verified]
+      properties:
+        name: { type: string, maxLength: 128, description: "Dump file name inside `directory`. Never a path." }
+        kind:
+          type: string
+          enum: [manual, scheduled, pre_upgrade, pre_restore]
+          x-enum-varnames: [HostBackupKindManual, HostBackupKindScheduled, HostBackupKindPreUpgrade, HostBackupKindPreRestore]
+          description: >-
+            `pre_upgrade`: taken by an upgrade before it changed anything. `pre_restore`: the
+            safety backup a restore takes of the database it is about to replace.
+        taken_at: { type: string, format: date-time }
+        size_bytes: { type: integer, format: int64, minimum: 0 }
+        verified: { type: boolean, description: "The dump was read back and its manifest verified when it was taken." }
+
+    HostBackups:
+      type: object
+      additionalProperties: false
+      required: [available, schedule, keep, state, items]
+      properties:
+        available:
+          type: boolean
+          description: >-
+            Whether a backup can be requested from the console. False when this installation
+            has no host runner bridge (only `schedule` and `keep` are then meaningful), and
+            when the server says its request unit is not installed or not enabled; the server's
+            backups are still listed in that case.
+        directory:
+          type: string
+          maxLength: 255
+          description: Absolute directory on the server that holds the backups. Absent until the host has written its index.
+        schedule: { $ref: "#/components/schemas/HostBackupSchedule" }
+        keep:
+          type: integer
+          minimum: 1
+          maximum: 90
+          description: How many scheduled backups are kept (the saved setting; 7 until it is changed).
+        timer:
+          type: string
+          enum: ["on", "off", unavailable]
+          x-enum-varnames: [HostBackupTimerOn, HostBackupTimerOff, HostBackupTimerUnavailable]
+          description: >-
+            The daily timer on the server that runs the schedule. `on`: it runs. `off`: it is
+            installed and an operator disabled it. `unavailable`: scheduled backups cannot run
+            on this server. Absent until the host has written its index.
+        state:
+          type: string
+          enum: [idle, running, failed]
+          x-enum-varnames: [HostBackupStateIdle, HostBackupStateRunning, HostBackupStateFailed]
+          description: >-
+            `running` while a backup is requested or being taken. `failed` when the latest
+            attempt failed or stopped (`reason_code` says why) and stays until the next success.
+        reason_code: { $ref: "#/components/schemas/HostBackupReasonCode" }
+        last_success_at: { type: string, format: date-time, description: When the newest verified backup finished. }
+        last_failure:
+          type: object
+          additionalProperties: false
+          required: [at, reason_code]
+          properties:
+            at: { type: string, format: date-time }
+            reason_code: { $ref: "#/components/schemas/HostBackupReasonCode" }
+        last_restore:
+          type: object
+          additionalProperties: false
+          required: [at]
+          description: The last time this database was restored from a backup. Absent when it never was.
+          properties:
+            at: { type: string, format: date-time }
+            dump: { type: string, maxLength: 128, description: "File name of the dump it was restored from, when the server could name it. Never a path." }
+        updated_at:
+          type: string
+          format: date-time
+          description: >-
+            When the server last wrote its backup state. It is refreshed about once a minute
+            while a backup runs. A backup that has not refreshed it for fifteen minutes is
+            reported as `failed` with `backup_failed`, and no longer blocks a new request.
+        items:
+          type: array
+          maxItems: 20
+          description: Newest first.
+          items: { $ref: "#/components/schemas/HostBackupItem" }
 
     SignupRequest:
       type: object

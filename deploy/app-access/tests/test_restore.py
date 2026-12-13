@@ -106,6 +106,79 @@ class RestoreFlow(unittest.TestCase):
         self.assertNotIn('private-secret',output.getvalue())
         self.assertIn('retain the external marker',output.getvalue())
 
+    # BKP-UX-1 D6: the refusal is named, from this file's fixed sentences only.
+    def run_cli(self, error):
+        class FailedRunner:
+            def __init__(self,*args):pass
+            def restore(self,*args):raise error
+            def close(self):pass
+        args=['restore.py','--docker-socket','/fixture.sock','--project','owned','--directory',str(self.dir),'--compose-file',str(self.dir/'compose.yml'),'--dump',str(self.dir/'dump'),'--manifest',str(self.dir/'manifest'),'--operator','operator']
+        output=io.StringIO()
+        with patch.object(restore,'Runner',FailedRunner),patch.object(sys,'argv',args),contextlib.redirect_stderr(output):
+            with self.assertRaises(SystemExit) as caught:restore.main()
+        self.assertEqual(caught.exception.code,1)
+        return output.getvalue()
+
+    def test_cli_names_the_specific_refusal_then_the_guidance(self):
+        for reason in ['foreign project participant; restore refused',
+                       'a listener participant remains running; restore refused',
+                       'runner requires one API and at most one proxy; fence HA participants separately',
+                       'database restore failed; marker retained and listeners must remain stopped',
+                       restore.STEP_REFUSALS['verify']]:
+            text=self.run_cli(restore.RestoreError(reason))
+            self.assertEqual(text,'Restore refused: '+reason+'.\n'+restore.GUIDANCE+'\n')
+        self.assertIn('retain the external marker',restore.GUIDANCE)
+
+    def test_cli_never_prints_text_it_did_not_write(self):
+        for error in [restore.RestoreError('postgres://user:private-secret@db/tunnex'),
+                      restore.RestoreError('fingerprint 9f8e7d6c'),
+                      restore.CommandFailed('/run/secrets/master.key'),
+                      ValueError('private-secret'),KeyError('private-secret'),
+                      OSError(5,'private-secret','/etc/tunnex/private-secret'),
+                      FileNotFoundError(2,'No such file','/etc/tunnex/private-secret/master.key'),
+                      PermissionError(13,'denied','/etc/tunnex/private-secret/master.key')]:
+            text=self.run_cli(error)
+            for leaked in ['private-secret','postgres','9f8e7d6c','master.key','/etc/tunnex','/run/secrets']:
+                self.assertNotIn(leaked,text)
+            self.assertTrue(text.endswith(restore.GUIDANCE+'\n'))
+        self.assertEqual(self.run_cli(ValueError('x')),restore.GUIDANCE+'\n')
+        self.assertIn('Restore refused: a dump, manifest, compose file or directory named on the command line does not exist.',
+                      self.run_cli(FileNotFoundError(2,'No such file','/secret/path')))
+
+    def test_every_refusal_in_the_runner_is_a_fixed_sentence(self):
+        import ast
+        tree=ast.parse((Path(__file__).parents[1]/'restore.py').read_text())
+        calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and getattr(node.func,'id',None) in {'RestoreError','CommandFailed'}]
+        self.assertGreater(len(calls),20)
+        dynamic=[ast.dump(node) for node in calls
+                 if not (len(node.args)==1 and not node.keywords and isinstance(node.args[0],ast.Constant) and isinstance(node.args[0].value,str))]
+        # The one non-literal raise re-raises a sentence from STEP_REFUSALS.
+        self.assertEqual(len(dynamic),1,dynamic)
+        self.assertIn("id='step'",dynamic[0])
+        reasons=restore.known_refusals()
+        self.assertTrue(set(restore.STEP_REFUSALS.values())<=reasons)
+        for reason in reasons:
+            self.assertRegex(reason,r"^[A-Za-z][A-Za-z0-9 ,;:'-]+$")
+            for word in ['secret=','password','://','{','%s']:self.assertNotIn(word,reason)
+
+    def test_failed_helper_step_is_named_without_its_output(self):
+        runner=restore.Runner('owned',self.dir,[self.dir/'compose.yml'],'/fixture.sock')
+        runner.validate_helper=lambda:None
+        runner.frozen_directory=tempfile.TemporaryDirectory()
+        frozen=Path(runner.frozen_directory.name)/'compose.json'
+        frozen.write_text(json.dumps({'services':{'api':{'volumes':[]}}}))
+        runner.compose=runner.compose+['-f',str(frozen)]
+        def failing(args,**kwargs):
+            result=type('Result',(),{'returncode':2,'stdout':b'fingerprint 9f8e7d6c','stderr':b'REFUSING postgres://secret'})()
+            with patch.object(restore.subprocess,'run',return_value=result):return original(args,**kwargs)
+        original=restore.command
+        with patch.object(restore,'command',failing):
+            for step,expected in restore.STEP_REFUSALS.items():
+                with self.assertRaises(restore.RestoreError) as caught:runner.tool([step] if step=='verify' else [step,'--barrier',restore.BARRIER])
+                self.assertEqual(str(caught.exception),expected)
+                self.assertNotIsInstance(caught.exception,restore.CommandFailed)
+        runner.close()
+
 class Ownership(unittest.TestCase):
     def setUp(self):
         socket_patch=patch.object(restore,"local_socket",return_value="/fixture.sock");socket_patch.start();self.addCleanup(socket_patch.stop)

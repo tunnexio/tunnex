@@ -1,6 +1,6 @@
 # Mutation Operation Ledger
 
-**Evidence source:** OpenAPI operation IDs/method/path at `fe7ccf5`. This file has **136 operation rows** and now uses `operationId | method | path` order. It is not yet a completed reachability ledger: cells still saying `handler/RBAC audit`, `edition manifest`, `OpenAPI response`, `owning screen refetch`, `handler audit`, or `classified below` are evidence gaps, not verified facts. They must be replaced row-by-row from the handler, generated client and actual React call site before Phase 0 can close.
+**Evidence source:** OpenAPI operation IDs/method/path at `fe7ccf5`. This file has **138 operation rows** (136 at `fe7ccf5`, plus `requestHostBackup` and `updateHostBackupSchedule` from BKP-UX-1) and now uses `operationId | method | path` order. It is not yet a completed reachability ledger: cells still saying `handler/RBAC audit`, `edition manifest`, `OpenAPI response`, `owning screen refetch`, `handler audit`, or `classified below` are evidence gaps, not verified facts. They must be replaced row-by-row from the handler, generated client and actual React call site before Phase 0 can close.
 
 | operationId | method | path | owning section | React caller evidence | client | RBAC | edition | success | refresh | audit | disposition |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -89,6 +89,8 @@
 | adminSetOrgRole | PUT | /api/v1/admin/organizations/{orgId}/members/{userId}/role | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
 | adminSetCpAdmin | PUT | /api/v1/admin/users/{userId}/cp-admin | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
 | requestHostUpgrade | POST | /api/v1/admin/upgrade | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
+| requestHostBackup | POST | /api/v1/admin/backups | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
+| updateHostBackupSchedule | PUT | /api/v1/admin/backups/schedule | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
 | updateGatewayEndpoint | PUT | /api/v1/admin/gateway-endpoint | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
 | rekeyChallenge | POST | /api/v1/agent/rekey/challenge | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
 | rekeyAgent | POST | /api/v1/agent/rekey | mapped in section audit | exact React path match or disposition | generated OpenAPI client | handler/RBAC audit | edition manifest | OpenAPI response | owning screen refetch | handler audit | classified below |  |
@@ -148,4 +150,4 @@
 - **API-only by locked disposition (3):** `updateDeviceMode` (D-UX-04); `adminSetOrgRole`, `adminSetCpAdmin` (D-UX-05).
 - **Missing UI / named owning story (3):** `revokeCliCredential` (Personal Security/CLI Credentials); `createAgentMCPProfile`, `assignAgentMCPProfile` (first AI Agents story, D-UX-02).
 
-**Current verified total:** 136 OpenAPI mutation rows; **0 rows have complete, independently reviewed evidence in every required column**. The former 119/11/3/3 classification remains a lead list only and must not be used for planning closure.
+**Current verified total:** 138 OpenAPI mutation rows; **0 rows have complete, independently reviewed evidence in every required column**. The former 119/11/3/3 classification remains a lead list only and must not be used for planning closure.

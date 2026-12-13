@@ -183,6 +183,10 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   "idp_sync.activation_changed": "Directory sync paused or resumed",
   "group.member_synced_added": "Member added by directory sync",
   "group.member_synced_removed": "Member removed by directory sync",
+  // BKP-UX-1 D9, D11, D14: "Backup requested" alone was right; the other two were not what happened.
+  "control_plane.backup_requested": "Backup requested",
+  "control_plane.backup_schedule_updated": "Backup schedule changed",
+  "backup.restored": "Database restored from a backup",
   // OBS-UX-1 D7: "Admin reset" did not say what was reset.
   "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
@@ -203,6 +207,14 @@ const SIGN_IN_FAILURES: Record<string, string> = {
 };
 
 // OBS-UX-1 D7: the product's own spelling for the short forms action keys and target kinds use.
+const BACKUP_SCHEDULE_NAMES: Record<string, string> = { off: "Off", daily: "Daily", weekly: "Weekly", monthly: "Monthly" };
+
+/** "Daily, keep 7" from a schedule change's recorded values. null when either is missing. */
+function backupScheduleWords(row: AuditChange, scheduleKey: string, keepKey: string): string | null {
+  const schedule = BACKUP_SCHEDULE_NAMES[detailText(row, scheduleKey) ?? ""], keep = detailCount(row, keepKey);
+  return schedule && keep !== null ? `${schedule}, keep ${keep}` : null;
+}
+
 const SPELLING: Record<string, string> = {
   mcp: "MCP", ai: "AI", api: "API", cli: "CLI", sso: "SSO", mfa: "MFA", fqdn: "FQDN", ipsec: "IPsec",
   k8s: "Kubernetes", idp: "IdP", dns: "DNS", ip: "IP", tls: "TLS", url: "URL", id: "ID",
@@ -281,6 +293,8 @@ export function auditDetailText(key: string, value: unknown, action?: string): s
   // The outcome of a test of Google or Microsoft sign-in is recorded as a code.
   if (action === "sso.config_tested" && key === "outcome" && typeof value === "string")
     return ssoTestOutcomeText(value);
+  if (action === "control_plane.backup_schedule_updated" && (key === "schedule" || key === "previous_schedule") && typeof value === "string")
+    return BACKUP_SCHEDULE_NAMES[value] ?? null;
   // Directory sync: the directory by its name, and its two yes-or-no facts in words.
   if (action?.startsWith("idp_sync.")) {
     if (key === "provider" && typeof value === "string") return DIRECTORY_NAMES[value] ?? null;
@@ -417,6 +431,12 @@ export function auditChangeLabel(row: AuditChange): string {
     const reason = detailText(row, "reason"), method = detailText(row, "method");
     if (row.action === "auth.sign_in_failed" && reason && SIGN_IN_FAILURES[reason]) return `${label} · ${SIGN_IN_FAILURES[reason]}`;
     if (row.action === "auth.signed_in" && method && SIGN_IN_METHODS[method]) return `${label} · ${SIGN_IN_METHODS[method]}`;
+    if (row.action === "control_plane.backup_schedule_updated") {
+      const before = backupScheduleWords(row, "previous_schedule", "previous_keep"), after = backupScheduleWords(row, "schedule", "keep");
+      if (before && after) return `${label} · ${before} → ${after}`;
+    }
+    const dump = detailText(row, "dump");
+    if (row.action === "backup.restored" && dump) return `${label} · ${dump}`;
     return label;
   }
   const destination = auditK8sApiDestination(row);

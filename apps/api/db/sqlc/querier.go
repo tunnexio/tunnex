@@ -1973,6 +1973,13 @@ type Querier interface {
 	ReadConnectivityProfile(ctx context.Context, orgID uuid.UUID) (ConnectivityProfile, error)
 	// lint:cross-org — exact native parent session logout is user scoped.
 	RecordAppParentLogout(ctx context.Context, arg RecordAppParentLogoutParams) error
+	// BKP-UX-1 D14: the host's index says when the database was last restored; the restored database
+	// cannot know. The time the control plane has recorded is kept in system_settings, and the audit
+	// row is written in the same statement only when the index names a different time, so a restore is
+	// recorded once, across API replicas and restarts. The comparison is "different", not "newer": the
+	// database may itself be a restored one that remembers an older restore. The dump's name is left
+	// out when the host could not give one.
+	RecordBackupRestore(ctx context.Context, arg RecordBackupRestoreParams) (int64, error)
 	RecordConnectivityIssuance(ctx context.Context, arg RecordConnectivityIssuanceParams) error
 	// One stamp for all three poll outcomes (the two-tier health, D2):
 	//   success  → ok=true,  advance_clock=true  (last_sync_at = now; error cleared)
@@ -2237,6 +2244,10 @@ type Querier interface {
 	// The runtime reported whether it wrote the pushed DNS servers into its tunnel
 	// configuration (false: the host has no resolvconf).
 	SetAgentRuntimeTunnelDNSApplied(ctx context.Context, arg SetAgentRuntimeTunnelDNSAppliedParams) (int64, error)
+	// BKP-UX-1 D9: the scheduled-backup setting and its deployment audit row are one statement. The
+	// value is `<schedule>:<keep>`; an install with no row has `daily:7`, so saving what is already in
+	// effect writes no audit row. org_id is NULL: the setting belongs to the deployment.
+	SetBackupSchedule(ctx context.Context, arg SetBackupScheduleParams) (SetBackupScheduleRow, error)
 	// The deployment-administrator capability, both directions (S12.11).
 	//
 	// ⛔ GrantCPAdmin IS NOT THIS QUERY WITH A PARAMETER. That one is the BOOTSTRAP grant: it runs inside the
