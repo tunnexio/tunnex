@@ -171,10 +171,32 @@ func (p *OktaProvider) groupsPage(ctx context.Context, limit int, prefix string)
 	return out, nil
 }
 
-// directoryError: Okta refuses an unknown client or key at the token request, and a service app without
-// the okta.groups.read grant at the read. Both are the credential as it is set up in Okta.
+// directoryError chooses the sentence for a refusal by Okta's own error code, because each cause is put
+// right in a different place of the Okta admin console (seen against a real organization, 2026-12-13):
+//
+//	token request, consent_required or invalid_scope         the two API scopes are not granted
+//	token request, invalid_dpop_proof or use_dpop_nonce      the application requires DPoP (from Okta's
+//	                                                         documented codes; not seen live)
+//	token request, any other refusal (invalid_client, …)     the client ID or the key
+//	groups read, 403 E0000006                                scopes granted, no administrator role
+//	groups read, any other 401 or 403                        the client ID or the key
 func (p *OktaProvider) directoryError(err error) error {
-	return classifyDirectoryError(err, ReasonOktaRefused, ReasonOktaRefused)
+	return classifyDirectoryErrorByCode(err,
+		func(codes []string) string {
+			switch {
+			case hasCode(codes, "invalid_dpop_proof", "use_dpop_nonce"):
+				return ReasonOktaDPoPRequired
+			case hasCode(codes, "consent_required", "invalid_scope"):
+				return ReasonOktaScopesNotGranted
+			}
+			return ReasonOktaRefused
+		},
+		func(status int, codes []string) string {
+			if status == http.StatusForbidden && hasCode(codes, "E0000006") {
+				return ReasonOktaNoAdminRole
+			}
+			return ReasonOktaRefused
+		})
 }
 
 // CheckCredential obtains a token with the signed assertion and reads one group.

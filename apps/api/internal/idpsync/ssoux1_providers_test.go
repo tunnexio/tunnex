@@ -214,6 +214,8 @@ type ssoUX1Google struct {
 	server      *httptest.Server
 	tokenStatus int
 	groupStatus int
+	tokenBody   string // the refusing token answer; a default when empty
+	groupBody   string // the refusing groups answer; a default when empty
 	groupsBody  string
 	groupURLs   []*url.URL
 	tokens      int
@@ -228,6 +230,10 @@ func newSSOUX1Google(t *testing.T) *ssoUX1Google {
 			g.tokens++
 			if g.tokenStatus != 200 {
 				w.WriteHeader(g.tokenStatus)
+				if g.tokenBody != "" {
+					_, _ = w.Write([]byte(g.tokenBody))
+					return
+				}
 				_, _ = w.Write([]byte(`{"error":"unauthorized_client","error_description":"` + ssoUX1Sensitive + `"}`))
 				return
 			}
@@ -242,6 +248,10 @@ func newSSOUX1Google(t *testing.T) *ssoUX1Google {
 		g.groupURLs = append(g.groupURLs, r.URL)
 		if g.groupStatus != 200 {
 			w.WriteHeader(g.groupStatus)
+			if g.groupBody != "" {
+				_, _ = w.Write([]byte(g.groupBody))
+				return
+			}
 			_, _ = w.Write([]byte(`{"error":{"message":"` + ssoUX1Sensitive + `"}}`))
 			return
 		}
@@ -444,6 +454,8 @@ type ssoUX1Okta struct {
 	server      *httptest.Server
 	tokenStatus int
 	groupStatus int
+	tokenBody   string // the refusing token answer; a default when empty
+	groupBody   string // the refusing groups answer; a default when empty
 	groupsBody  string
 	groupURLs   []*url.URL
 	tokens      int
@@ -458,6 +470,10 @@ func newSSOUX1Okta(t *testing.T) *ssoUX1Okta {
 			o.tokens++
 			if o.tokenStatus != 200 {
 				w.WriteHeader(o.tokenStatus)
+				if o.tokenBody != "" {
+					_, _ = w.Write([]byte(o.tokenBody))
+					return
+				}
 				_, _ = w.Write([]byte(`{"error":"invalid_client","error_description":"` + ssoUX1Sensitive + `"}`))
 				return
 			}
@@ -472,6 +488,10 @@ func newSSOUX1Okta(t *testing.T) *ssoUX1Okta {
 		o.groupURLs = append(o.groupURLs, r.URL)
 		if o.groupStatus != 200 {
 			w.WriteHeader(o.groupStatus)
+			if o.groupBody != "" {
+				_, _ = w.Write([]byte(o.groupBody))
+				return
+			}
 			_, _ = w.Write([]byte(`{"errorCode":"E0000006","errorSummary":"` + ssoUX1Sensitive + `"}`))
 			return
 		}
@@ -517,7 +537,7 @@ func TestSSOUX1OktaCredentialCheck(t *testing.T) {
 		{"assertion refused", 400, 200, ReasonOktaRefused},
 		{"token endpoint down", 502, 200, ReasonDirectoryUnreachable},
 		{"token throttled", 429, 200, ReasonDirectoryUnreachable},
-		{"scope not granted", 200, 403, ReasonOktaRefused},
+		{"no administrator role", 200, 403, ReasonOktaNoAdminRole},
 		{"token not accepted", 200, 401, ReasonOktaRefused},
 		{"Okta down", 200, 500, ReasonDirectoryUnreachable},
 		{"Okta throttled", 200, 429, ReasonDirectoryUnreachable},
@@ -570,7 +590,7 @@ func TestSSOUX1OktaListGroups(t *testing.T) {
 	o = newSSOUX1Okta(t)
 	o.groupStatus = 403
 	_, err = o.provider(t).ListGroups(context.Background(), "")
-	ssoUX1Reason(t, err, ReasonOktaRefused)
+	ssoUX1Reason(t, err, ReasonOktaNoAdminRole)
 	o = newSSOUX1Okta(t)
 	o.groupsBody = `{"not":"a list"}`
 	_, err = o.provider(t).ListGroups(context.Background(), "")

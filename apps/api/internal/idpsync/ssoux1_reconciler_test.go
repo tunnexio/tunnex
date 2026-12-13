@@ -135,8 +135,13 @@ func TestSSOUX1ReasonSentences(t *testing.T) {
 		ReasonEntraRefused:                   "Microsoft Entra refused the client ID or secret.",
 		ReasonEntraNoPermission:              "The application has no permission to read groups. Grant GroupMember.Read.All and User.Read.All (Application) and admin consent.",
 		ReasonGoogleServiceAccountUnreadable: "The service-account JSON could not be read.",
-		ReasonGoogleDelegationRefused:        "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes.",
-		ReasonOktaRefused:                    "Okta refused the client ID or key.",
+		ReasonGoogleDelegationRefused:        "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes, and check the delegated administrator's address.",
+		ReasonGoogleNotAdministrator:         "The delegated user may not read groups. Use a Workspace administrator.",
+		ReasonGoogleAdminSDKDisabled:         "The Admin SDK API is not enabled in the service account's Google Cloud project.",
+		ReasonOktaRefused:                    "Okta refused the client ID or key. Check the client ID, and that this key is registered on the application under Public key / Private key.",
+		ReasonOktaScopesNotGranted:           "The Okta application has not been granted okta.users.read and okta.groups.read. Grant both under Okta API Scopes.",
+		ReasonOktaNoAdminRole:                "The Okta application has no administrator role that can read users and groups. Assign it a read-only administrator role.",
+		ReasonOktaDPoPRequired:               "The Okta application requires DPoP, which directory sync does not use. Turn off Require Demonstrating Proof of Possession on the application.",
 		ReasonDirectoryUnreachable:           "The directory could not be reached. It is tried again at the next sync.",
 	} {
 		if got != want {
@@ -148,7 +153,12 @@ func TestSSOUX1ReasonSentences(t *testing.T) {
 // Review fix: the sentences a failed credential check can record are one exported set. The health's
 // credential_check_failed is derived from it, so what is recorded must always be a member.
 func TestSSOUX1CredentialCheckReasonsAreOneSet(t *testing.T) {
-	want := []string{ReasonEntraRefused, ReasonEntraNoPermission, ReasonGoogleServiceAccountUnreadable, ReasonGoogleDelegationRefused, ReasonOktaRefused, ReasonDirectoryUnreachable}
+	want := []string{
+		ReasonEntraRefused, ReasonEntraNoPermission,
+		ReasonGoogleServiceAccountUnreadable, ReasonGoogleDelegationRefused, ReasonGoogleNotAdministrator, ReasonGoogleAdminSDKDisabled,
+		ReasonOktaRefused, ReasonOktaScopesNotGranted, ReasonOktaNoAdminRole, ReasonOktaDPoPRequired,
+		ReasonDirectoryUnreachable,
+	}
 	if len(CredentialCheckReasons) != len(want) {
 		t.Fatalf("CredentialCheckReasons has %d sentences, want %d", len(CredentialCheckReasons), len(want))
 	}

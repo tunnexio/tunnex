@@ -225,10 +225,30 @@ func (g *GoogleWorkspaceProvider) groupsPage(ctx context.Context, max int, prefi
 	return out, nil
 }
 
-// directoryError: Google refuses a delegation at the token request, and a delegated administrator who
-// may not read groups at the read. Both are corrected in the same place, so they share a sentence.
+// directoryError chooses the sentence for a refusal by Google's documented codes, and only where they
+// tell the causes apart:
+//
+//	token request, any refusal (unauthorized_client, invalid_grant, …)    the delegation
+//	groups read, 403, reason accessNotConfigured or SERVICE_DISABLED       the Admin SDK API is off
+//	groups read, 403, reason forbidden                                     the user is not an administrator
+//	groups read, any other 401 or 403                                      the delegation
+//
+// The two token codes share a sentence on purpose: unauthorized_client is the client ID not authorised
+// for the scopes and invalid_grant is usually the delegated address, but invalid_grant is also what a
+// revoked key answers, so the sentence names both places to look and does not pretend to know which.
 func (g *GoogleWorkspaceProvider) directoryError(err error) error {
-	return classifyDirectoryError(err, ReasonGoogleDelegationRefused, ReasonGoogleDelegationRefused)
+	return classifyDirectoryErrorByCode(err,
+		func([]string) string { return ReasonGoogleDelegationRefused },
+		func(status int, codes []string) string {
+			switch {
+			case status != http.StatusForbidden:
+			case hasCode(codes, "accessNotConfigured", "SERVICE_DISABLED"):
+				return ReasonGoogleAdminSDKDisabled
+			case hasCode(codes, "forbidden"):
+				return ReasonGoogleNotAdministrator
+			}
+			return ReasonGoogleDelegationRefused
+		})
 }
 
 // CheckCredential obtains a delegated token and reads one group.

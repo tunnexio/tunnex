@@ -8,6 +8,7 @@ package idpsync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -69,9 +70,23 @@ const (
 	ReasonEntraRefused                   = "Microsoft Entra refused the client ID or secret."
 	ReasonEntraNoPermission              = "The application has no permission to read groups. Grant GroupMember.Read.All and User.Read.All (Application) and admin consent."
 	ReasonGoogleServiceAccountUnreadable = "The service-account JSON could not be read."
-	ReasonGoogleDelegationRefused        = "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes."
-	ReasonOktaRefused                    = "Okta refused the client ID or key."
-	ReasonDirectoryUnreachable           = "The directory could not be reached. It is tried again at the next sync."
+	// Google. The token request refuses the delegation itself (OAuth `error` unauthorized_client: the
+	// client ID is not authorised for the scopes; invalid_grant: the delegated address is not a user).
+	// The groups read then refuses with HTTP 403 and a `reason`: "forbidden" when the delegated user
+	// is not an administrator, "accessNotConfigured" / "SERVICE_DISABLED" when the Admin SDK API is
+	// not enabled in the service account's project. A refusal that names none of these is the first.
+	ReasonGoogleDelegationRefused = "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes, and check the delegated administrator's address."
+	ReasonGoogleNotAdministrator  = "The delegated user may not read groups. Use a Workspace administrator."
+	ReasonGoogleAdminSDKDisabled  = "The Admin SDK API is not enabled in the service account's Google Cloud project."
+	// Okta. Each of the four is corrected in a different place of the Okta admin console, which is
+	// why they are four sentences: the key (token request, invalid_client and any other refusal), the
+	// granted scopes (token request, consent_required / invalid_scope), the administrator role (groups
+	// read, HTTP 403 E0000006) and DPoP (token request, invalid_dpop_proof / use_dpop_nonce).
+	ReasonOktaRefused          = "Okta refused the client ID or key. Check the client ID, and that this key is registered on the application under Public key / Private key."
+	ReasonOktaScopesNotGranted = "The Okta application has not been granted okta.users.read and okta.groups.read. Grant both under Okta API Scopes."
+	ReasonOktaNoAdminRole      = "The Okta application has no administrator role that can read users and groups. Assign it a read-only administrator role."
+	ReasonOktaDPoPRequired     = "The Okta application requires DPoP, which directory sync does not use. Turn off Require Demonstrating Proof of Possession on the application."
+	ReasonDirectoryUnreachable = "The directory could not be reached. It is tried again at the next sync."
 )
 
 // ReasonDirectoryListTimeout is the seventh sentence, used only by the listing of a directory's groups
@@ -88,7 +103,12 @@ var CredentialCheckReasons = []string{
 	ReasonEntraNoPermission,
 	ReasonGoogleServiceAccountUnreadable,
 	ReasonGoogleDelegationRefused,
+	ReasonGoogleNotAdministrator,
+	ReasonGoogleAdminSDKDisabled,
 	ReasonOktaRefused,
+	ReasonOktaScopesNotGranted,
+	ReasonOktaNoAdminRole,
+	ReasonOktaDPoPRequired,
 	ReasonDirectoryUnreachable,
 }
 
@@ -152,6 +172,16 @@ func refusedStatus(status int) bool {
 // and readRefused are the provider's sentences for a refusing answer at each step; everything else,
 // including an answer that could not be parsed, is ReasonDirectoryUnreachable.
 func classifyDirectoryError(err error, tokenRefused, readRefused string) *DirectoryError {
+	return classifyDirectoryErrorByCode(err,
+		func([]string) string { return tokenRefused },
+		func(int, []string) string { return readRefused })
+}
+
+// classifyDirectoryErrorByCode is classifyDirectoryError for a provider whose refusals have more than one
+// cause. tokenRefused and readRefused are asked only for an answer that IS a refusal (a refusing status
+// at the token request; 401 or 403 at the read) and are handed the error codes of its body, so a code in
+// the body of a throttle or a server error decides nothing. They return one of the fixed sentences.
+func classifyDirectoryErrorByCode(err error, tokenRefused func(codes []string) string, readRefused func(status int, codes []string) string) *DirectoryError {
 	var de *DirectoryError
 	if errors.As(err, &de) {
 		return de
@@ -163,11 +193,66 @@ func classifyDirectoryError(err error, tokenRefused, readRefused string) *Direct
 	reason := ReasonDirectoryUnreachable
 	switch {
 	case up.token && refusedStatus(up.status):
-		reason = tokenRefused
+		reason = tokenRefused(upstreamCodes(up.body))
 	case !up.token && (up.status == http.StatusUnauthorized || up.status == http.StatusForbidden):
-		reason = readRefused
+		reason = readRefused(up.status, upstreamCodes(up.body))
 	}
 	return &DirectoryError{Reason: reason, Detail: up.detail()}
+}
+
+// upstreamCodes reads the machine-readable error codes out of a refusing answer, to choose between fixed
+// sentences and for nothing else: no part of the body is ever shown. It understands the three shapes
+// these directories use and returns nothing for anything else, including a body that was cut off.
+//
+//	OAuth token endpoints   {"error":"consent_required", …}
+//	Okta API                {"errorCode":"E0000006", …}
+//	Google API              {"error":{"status":"PERMISSION_DENIED","errors":[{"reason":"forbidden"}],"details":[{"reason":"SERVICE_DISABLED"}]}}
+func upstreamCodes(body string) []string {
+	var answer struct {
+		Error     json.RawMessage `json:"error"`
+		ErrorCode json.RawMessage `json:"errorCode"`
+	}
+	if json.Unmarshal([]byte(body), &answer) != nil {
+		return nil
+	}
+	var codes []string
+	add := func(raw json.RawMessage) {
+		var code string
+		if json.Unmarshal(raw, &code) == nil && code != "" {
+			codes = append(codes, code)
+		}
+	}
+	add(answer.Error)
+	add(answer.ErrorCode)
+	var nested struct {
+		Status  json.RawMessage   `json:"status"`
+		Errors  []json.RawMessage `json:"errors"`
+		Details []json.RawMessage `json:"details"`
+	}
+	if json.Unmarshal(answer.Error, &nested) == nil {
+		add(nested.Status)
+		for _, list := range [][]json.RawMessage{nested.Errors, nested.Details} {
+			for _, item := range list {
+				var entry struct {
+					Reason json.RawMessage `json:"reason"`
+				}
+				if json.Unmarshal(item, &entry) == nil {
+					add(entry.Reason)
+				}
+			}
+		}
+	}
+	return codes
+}
+
+// hasCode reports whether any of the answer's codes is one of want.
+func hasCode(codes []string, want ...string) bool {
+	for _, code := range codes {
+		if slices.Contains(want, code) {
+			return true
+		}
+	}
+	return false
 }
 
 // upstreamBody reads a bounded part of a refusing response for the server log.
