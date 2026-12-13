@@ -38,9 +38,7 @@ func (s apiServer) ListSsoConnections(ctx context.Context, req api.ListSsoConnec
 	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgView); e != nil {
 		return nil, e
 	}
-	if e := s.requireSSOAdmin(); e != nil {
-		return nil, e
-	}
+	// SSO-UX-1 D21: listing is not licence-gated, so that what exists can be shown and turned off.
 	svc, e := s.connectionService()
 	if e != nil {
 		return nil, e
@@ -78,14 +76,12 @@ func (s apiServer) SaveSsoConnection(ctx context.Context, req api.SaveSsoConnect
 }
 
 // GetSsoConnectionUsage implements GET …/sso-connections/{connectionId}/usage (SSO-UX-1 D16): who signs
-// in through a connection, for the confirmation of removing it. Permission and gates of saving one.
+// in through a connection, for the confirmation of removing it. Permission of saving one.
 func (s apiServer) GetSsoConnectionUsage(ctx context.Context, req api.GetSsoConnectionUsageRequestObject) (api.GetSsoConnectionUsageResponseObject, error) {
 	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); e != nil {
 		return nil, e
 	}
-	if e := s.requireSSOAdmin(); e != nil {
-		return nil, e
-	}
+	// SSO-UX-1 D21: not licence-gated; it is the confirmation of a removal, which is not either.
 	svc, e := s.connectionService()
 	if e != nil {
 		return nil, e
@@ -98,15 +94,13 @@ func (s apiServer) GetSsoConnectionUsage(ctx context.Context, req api.GetSsoConn
 }
 
 // RemoveSsoConnection implements DELETE …/sso-connections/{connectionId} (SSO-UX-1 D16), with the
-// permission and gates of the PUT beside it. The service refuses a connection that is enabled or that
+// permission of the PUT beside it. The service refuses a connection that is enabled or that
 // directory sync is bound to.
 func (s apiServer) RemoveSsoConnection(ctx context.Context, req api.RemoveSsoConnectionRequestObject) (api.RemoveSsoConnectionResponseObject, error) {
 	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); e != nil {
 		return nil, e
 	}
-	if e := s.requireSSOAdmin(); e != nil {
-		return nil, e
-	}
+	// ⛔ NOT LICENCE-GATED (SSO-UX-1 D21): removing reduces who can sign in.
 	svc, e := s.connectionService()
 	if e != nil {
 		return nil, e
@@ -122,15 +116,19 @@ func (s apiServer) ActivateSsoConnection(ctx context.Context, req api.ActivateSs
 	if _, e := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); e != nil {
 		return nil, e
 	}
-	if e := s.requireSSOAdmin(); e != nil {
-		return nil, e
-	}
 	svc, e := s.connectionService()
 	if e != nil {
 		return nil, e
 	}
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body required")
+	}
+	// SSO-UX-1 D21: turning a connection ON is licence-gated, turning it OFF is not. This call carries
+	// the revision and the switch and nothing else, so a disable cannot change anything besides.
+	if req.Body.Enabled {
+		if e := s.requireSSOAdmin(); e != nil {
+			return nil, e
+		}
 	}
 	p, _ := authctx.PrincipalFrom(ctx)
 	c, e := svc.ActivateConnection(ctx, p.UserID, req.OrgId, req.ConnectionId, req.Body.Revision, req.Body.Enabled)

@@ -21,6 +21,14 @@ SET client_id = $3,
 WHERE org_id = $1 AND provider = $2
 RETURNING *;
 
+-- name: DisableSSOConfig :one
+-- SSO-UX-1 D21: turn a provider's sign-in off and write nothing else. This is the one thing a save may
+-- do with a lapsed licence, so it is a statement that cannot do more.
+UPDATE sso_configs
+SET enabled = false
+WHERE org_id = $1 AND provider = $2
+RETURNING *;
+
 -- name: DeleteDisabledSSOConfig :one
 -- SSO-UX-1 D16: remove a provider's configuration and its sealed secret. Only a disabled one is removed,
 -- in the statement itself, so a configuration enabled at the same moment is not deleted. Rows of

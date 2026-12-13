@@ -62,6 +62,10 @@ func (a *ssoAdapter) StartTest(ctx context.Context, orgID uuid.UUID, provider st
 	return a.svc.StartTest(ctx, orgID, provider, actor, browserBinding)
 }
 
+func (a *ssoAdapter) DisableConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error {
+	return a.svc.Configs().Disable(ctx, actor, orgID, provider)
+}
+
 func (a *ssoAdapter) RemoveConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error {
 	return a.svc.Configs().Remove(ctx, actor, orgID, provider)
 }

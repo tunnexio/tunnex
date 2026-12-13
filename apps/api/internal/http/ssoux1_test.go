@@ -61,6 +61,11 @@ func (s *ssoUX1Stub) SetConfig(_ context.Context, _, _ uuid.UUID, _, clientID, c
 	return s.setConfigErr
 }
 
+// ViewConfig: nothing is stored, so with a lapsed licence there is nothing a save could merely disable.
+func (s *ssoUX1Stub) ViewConfig(context.Context, uuid.UUID, string) (SSOConfigView, error) {
+	return SSOConfigView{}, apierr.NotFound("sso_not_configured", "SSO is not configured for this provider")
+}
+
 func ssoUX1Text(v string) *string { return &v }
 
 func ssoUX1Licensed() *licence.Manager {

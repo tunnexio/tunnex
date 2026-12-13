@@ -231,16 +231,22 @@ func TestSSOUX1RemoveSsoConfigHandler(t *testing.T) {
 	}
 	stub = &ssoUX1AdminStub{}
 	ctx, _ = ssoUX1Browser(org, rbac.RoleOwner, authctx.AuthLocalPassword)
-	if _, err := (apiServer{sso: stub, licence: &licence.Manager{}}).RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); !hasCode(err, 403, "edition_required") || stub.removals != 0 {
-		t.Errorf("unlicensed: %v", err)
+	// SSO-UX-1 D21: removal is not licence-gated. Without a licence it reaches the service all the same;
+	// only a deployment without the capability answers edition_required.
+	if _, err := (apiServer{sso: stub, licence: &licence.Manager{}}).RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); err != nil || stub.removals != 1 {
+		t.Errorf("unlicensed: want the removal to reach the service, got %v (removals %d)", err, stub.removals)
+	}
+	if _, err := (apiServer{licence: ssoUX1Licensed()}).RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); !hasCode(err, 403, "edition_required") {
+		t.Errorf("no capability: %v", err)
 	}
 	if _, err := server.RemoveSsoConfig(context.Background(), api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); !hasCode(err, 401, "unauthenticated") {
 		t.Errorf("signed out: %v", err)
 	}
 }
 
-// D16: the connection endpoints have the permission and gates of saving a connection, checked before
-// the connection is looked at.
+// D16: the connection endpoints have the permission of saving a connection, checked before the
+// connection is looked at. They are not licence-gated (D21; see ssoux1_d21_test.go for that half, against
+// the database); a deployment without the capability answers edition_required.
 func TestSSOUX1ConnectionRemovalGates(t *testing.T) {
 	org, connection := uuid.New(), uuid.New()
 	svc := sso.NewService(nil, nil, nil, nil, "https://portal.example.test", nil)
@@ -252,7 +258,6 @@ func TestSSOUX1ConnectionRemovalGates(t *testing.T) {
 		"member":        {rbac.RoleMember, ssoUX1Licensed(), "forbidden"},
 		"network admin": {rbac.RoleNetworkAdmin, ssoUX1Licensed(), "forbidden"},
 		"auditor":       {rbac.RoleAuditor, ssoUX1Licensed(), "forbidden"},
-		"unlicensed":    {rbac.RoleOwner, &licence.Manager{}, "edition_required"},
 	} {
 		server := apiServer{sso: &ssoAdapter{svc: svc}, licence: tc.licence}
 		ctx, _ := ssoUX1Browser(org, tc.role, authctx.AuthLocalPassword)
@@ -262,6 +267,13 @@ func TestSSOUX1ConnectionRemovalGates(t *testing.T) {
 		if _, err := server.RemoveSsoConnection(ctx, api.RemoveSsoConnectionRequestObject{OrgId: org, ConnectionId: connection}); !hasCode(err, 403, tc.code) {
 			t.Errorf("%s removal: want 403 %s, got %v", name, tc.code, err)
 		}
+	}
+	owner, _ := ssoUX1Browser(org, rbac.RoleOwner, authctx.AuthLocalPassword)
+	if _, err := (apiServer{licence: ssoUX1Licensed()}).RemoveSsoConnection(owner, api.RemoveSsoConnectionRequestObject{OrgId: org, ConnectionId: connection}); !hasCode(err, 403, "edition_required") {
+		t.Errorf("no capability, removal: %v", err)
+	}
+	if _, err := (apiServer{licence: ssoUX1Licensed()}).GetSsoConnectionUsage(owner, api.GetSsoConnectionUsageRequestObject{OrgId: org, ConnectionId: connection}); !hasCode(err, 403, "edition_required") {
+		t.Errorf("no capability, usage: %v", err)
 	}
 	server := apiServer{sso: &ssoAdapter{svc: svc}, licence: ssoUX1Licensed()}
 	if _, err := server.RemoveSsoConnection(context.Background(), api.RemoveSsoConnectionRequestObject{OrgId: org, ConnectionId: connection}); !hasCode(err, 401, "unauthenticated") {

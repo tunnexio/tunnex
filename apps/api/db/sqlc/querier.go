@@ -634,6 +634,9 @@ type Querier interface {
 	// lint:cross-org -- Offline installation recovery advances every retained serving pointer and clears withdrawal proof before the full monotonic wait.
 	DisableAllAppAccessServingPublications(ctx context.Context) (int64, error)
 	DisableAppAccessServingPublication(ctx context.Context, arg DisableAppAccessServingPublicationParams) (int64, error)
+	// SSO-UX-1 D21: turn a provider's sign-in off and write nothing else. This is the one thing a save may
+	// do with a lapsed licence, so it is a statement that cannot do more.
+	DisableSSOConfig(ctx context.Context, arg DisableSSOConfigParams) (SsoConfig, error)
 	DisconnectAgentMCPOAuthConnection(ctx context.Context, arg DisconnectAgentMCPOAuthConnectionParams) (int64, error)
 	// lint:cross-org — the device was just inserted in this same org-scoped transaction;
 	// the device ID is not an authorization input and this existence check does not

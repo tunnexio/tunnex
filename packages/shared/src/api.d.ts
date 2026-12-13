@@ -2534,14 +2534,20 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Read an SSO provider's config (enterprise) — never returns the secret */
+        /**
+         * Read an SSO provider's config (enterprise) — never returns the secret
+         * @description Not licence-gated (SSO-UX-1 D21), so what is configured can be shown and turned off after a licence lapses.
+         */
         get: operations["getSsoConfig"];
-        /** Configure an SSO provider for an organization (enterprise) */
+        /**
+         * Configure an SSO provider for an organization (enterprise)
+         * @description Saving is licence-gated (403 edition_required without the entitlement), with one exception (SSO-UX-1 D21): a save that only turns sign-in off. It must carry `enabled: false`, no client_secret, and the client_id, tenant_id and allowed_domains that are stored; then only the switch is written. Anything else without the entitlement is 403 edition_required and changes nothing, including a save for a provider that has nothing stored.
+         */
         put: operations["setSsoConfig"];
         post?: never;
         /**
          * Remove an SSO provider's configuration and its stored secret (enterprise)
-         * @description SSO-UX-1 D16. Permission and gates of saving the configuration (org:update). Only a disabled configuration is removed: 409 sso_enabled ("Disable sign-in before removing it.") while it is enabled; 404 sso_not_configured when nothing is saved. The links between people and their provider accounts are kept, so configuring the same tenant again lets the same people sign in. Afterwards a save is a first save and needs a secret. Audited as sso.config_removed.
+         * @description SSO-UX-1 D16. Permission of saving the configuration (org:update). Not licence-gated (D21): a lapsed licence does not stop an administrator from removing sign-in. Only a disabled configuration is removed: 409 sso_enabled ("Disable sign-in before removing it.") while it is enabled; 404 sso_not_configured when nothing is saved. The links between people and their provider accounts are kept, so configuring the same tenant again lets the same people sign in. Afterwards a save is a first save and needs a secret. Audited as sso.config_removed.
          */
         delete: operations["removeSsoConfig"];
         options?: never;
@@ -2621,6 +2627,7 @@ export interface paths {
             };
             cookie?: never;
         };
+        /** @description Not licence-gated (SSO-UX-1 D21), so the connections can be shown and turned off after a licence lapses. */
         get: operations["listSsoConnections"];
         put?: never;
         post?: never;
@@ -2645,7 +2652,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an Okta or OpenID Connect connection and its links
-         * @description SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 409 connection_enabled ("Disable the connection before removing it.") while it is enabled; 409 connection_in_use ("Directory sync uses this connection. Remove directory sync for Okta first.") while directory sync is bound to it; 404 sso_not_configured for an unknown connection. The connection and the links of people to it are deleted in one transaction. People are not deleted or deactivated; those without a password need an invitation or a password reset afterwards. Audited as sso.connection_removed.
+         * @description SSO-UX-1 D16. Permission of saving a connection (org:update). Not licence-gated (D21). 409 connection_enabled ("Disable the connection before removing it.") while it is enabled; 409 connection_in_use ("Directory sync uses this connection. Remove directory sync for Okta first.") while directory sync is bound to it; 404 sso_not_configured for an unknown connection. The connection and the links of people to it are deleted in one transaction. People are not deleted or deactivated; those without a password need an invitation or a password reset afterwards. Audited as sso.connection_removed.
          */
         delete: operations["removeSsoConnection"];
         options?: never;
@@ -2665,7 +2672,7 @@ export interface paths {
         };
         /**
          * How many people sign in through a connection, for the confirmation of removing it
-         * @description SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 404 sso_not_configured for an unknown connection.
+         * @description SSO-UX-1 D16. Permission of saving a connection (org:update). Not licence-gated (D21). 404 sso_not_configured for an unknown connection.
          */
         get: operations["getSsoConnectionUsage"];
         put?: never;
@@ -2688,6 +2695,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Enabling is licence-gated (403 edition_required without the entitlement) and needs a successful test of this revision. Disabling is not licence-gated (SSO-UX-1 D21); it changes only the switch. */
         post: operations["activateSsoConnection"];
         delete?: never;
         options?: never;

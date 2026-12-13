@@ -187,6 +187,27 @@ func (c *ConfigService) Set(ctx context.Context, actor, orgID uuid.UUID, provide
 	})
 }
 
+// Disable turns a provider's sign-in off and changes nothing else (SSO-UX-1 D21): the client ID, the
+// secret, the tenant and the allowed domains stay as stored. It is audited as the save it is, with the
+// stored values and secret_replaced false.
+func (c *ConfigService) Disable(ctx context.Context, actor, orgID uuid.UUID, provider string) error {
+	return c.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.DisableSSOConfig(ctx, sqlc.DisableSSOConfigParams{OrgID: orgID, Provider: provider})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apierr.NotFound("sso_not_configured", "SSO is not configured for this provider")
+		}
+		if err != nil {
+			return err
+		}
+		tenantID := ""
+		if row.TenantID != nil {
+			tenantID = *row.TenantID
+		}
+		return audit(ctx, q, orgID, &actor, "sso.config_updated", "sso_config", provider,
+			configAudit(provider, row.ClientID, tenantID, false, row.SecretFingerprint, false, row.AllowedDomains))
+	})
+}
+
 // Remove deletes a provider's configuration and its sealed secret (SSO-UX-1 D16), and records
 // sso.config_removed in the same transaction. Only a disabled configuration is removed: an enabled one is
 // refused with sso_enabled, so sign-in is turned off first, on purpose. The links between people and

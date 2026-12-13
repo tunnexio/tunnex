@@ -71,6 +71,39 @@ func (q *Queries) DeleteSSOProviderIdentityForUser(ctx context.Context, arg Dele
 	return err
 }
 
+const disableSSOConfig = `-- name: DisableSSOConfig :one
+UPDATE sso_configs
+SET enabled = false
+WHERE org_id = $1 AND provider = $2
+RETURNING id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains
+`
+
+type DisableSSOConfigParams struct {
+	OrgID    uuid.UUID `json:"org_id"`
+	Provider string    `json:"provider"`
+}
+
+// SSO-UX-1 D21: turn a provider's sign-in off and write nothing else. This is the one thing a save may
+// do with a lapsed licence, so it is a statement that cannot do more.
+func (q *Queries) DisableSSOConfig(ctx context.Context, arg DisableSSOConfigParams) (SsoConfig, error) {
+	row := q.db.QueryRow(ctx, disableSSOConfig, arg.OrgID, arg.Provider)
+	var i SsoConfig
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Provider,
+		&i.ClientID,
+		&i.ClientSecretSealed,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantID,
+		&i.SecretFingerprint,
+		&i.AllowedDomains,
+	)
+	return i, err
+}
+
 const getEnabledSSOConfigByProvider = `-- name: GetEnabledSSOConfigByProvider :one
 SELECT id, org_id, provider, client_id, client_secret_sealed, enabled, created_at, updated_at, tenant_id, secret_fingerprint, allowed_domains FROM sso_configs
 WHERE provider = $1 AND client_id = $2 AND enabled = true

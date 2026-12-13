@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,8 @@ type ssoPort interface {
 	StartLink(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (redirectURL string, err error)
 	// StartTest starts a test sign-in for the signed-in administrator (SSO-UX-1 D15).
 	StartTest(ctx context.Context, orgID uuid.UUID, provider string, actor uuid.UUID, browserBinding string) (redirectURL string, err error)
+	// DisableConfig turns a provider's sign-in off and changes nothing else (SSO-UX-1 D21).
+	DisableConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error
 	// RemoveConfig deletes a disabled provider configuration and its secret (SSO-UX-1 D16).
 	RemoveConfig(ctx context.Context, actor, orgID uuid.UUID, provider string) error
 	HandleCallback(ctx context.Context, provider, code, state, browserBinding string, actor uuid.UUID) (sso.LoginResult, error)
@@ -78,6 +81,12 @@ func editionRequired() error {
 //
 // ⚠ SURFACED AS A FORK, NOT SETTLED: the alternative reading of "gated capabilities stop" is that SSO
 // login stops too, at the cost of the lockout above. Recorded here so the choice is visible at the seam.
+//
+// ⭐ SSO-UX-1 D21, THE SAME RULE APPLIED TO TURNING THINGS OFF. The gate is on what ADDS: saving or
+// changing a configuration or a connection, enabling, testing, claiming a domain. It is not on what
+// REDUCES: reading what exists, disabling, removing. A deployment whose licence lapsed must be able to
+// see its sign-in settings and shut them, or the lapse would freeze open the very thing it stopped
+// paying for.
 func (s apiServer) requireSSOAdmin() error {
 	if s.licence.Has(licence.FeatSSO, time.Now()) {
 		return nil
@@ -447,9 +456,6 @@ func (s apiServer) SetSsoConfig(ctx context.Context, req api.SetSsoConfigRequest
 	if req.Body == nil {
 		return nil, apierr.BadRequest("invalid_request", "request body is required")
 	}
-	if err := s.requireSSOAdmin(); err != nil {
-		return nil, err
-	}
 	if s.sso == nil {
 		return nil, editionRequired()
 	}
@@ -461,6 +467,19 @@ func (s apiServer) SetSsoConfig(ctx context.Context, req api.SetSsoConfigRequest
 	var allowedDomains []string
 	if req.Body.AllowedDomains != nil {
 		allowedDomains = *req.Body.AllowedDomains
+	}
+	if gated := s.requireSSOAdmin(); gated != nil {
+		// SSO-UX-1 D21: without the licence a save may do exactly one thing, turn sign-in off.
+		// Everything else a save can do grants something, and is refused as before.
+		if !s.onlyDisablesSSO(ctx, req, tenantID, allowedDomains) {
+			return nil, gated
+		}
+		if err := s.sso.DisableConfig(ctx, p.UserID, req.OrgId, req.Provider); err != nil {
+			return nil, err
+		}
+		return api.SetSsoConfig204Response{
+			Headers: api.SetSsoConfig204ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
+		}, nil
 	}
 	// SSO-UX-1 D6: no secret in the request means "keep the stored one". The service keeps it, or
 	// refuses a first save (sso_secret_required).
@@ -484,9 +503,8 @@ func (s apiServer) GetSsoConfig(ctx context.Context, req api.GetSsoConfigRequest
 	if _, err := authorize(ctx, req.OrgId, rbac.PermOrgView); err != nil {
 		return nil, err
 	}
-	if err := s.requireSSOAdmin(); err != nil {
-		return nil, err
-	}
+	// SSO-UX-1 D21: reading is not licence-gated. With a lapsed licence the console must still be
+	// able to show what is configured, or nobody could turn it off.
 	if s.sso == nil {
 		return nil, editionRequired()
 	}
@@ -512,9 +530,39 @@ func (s apiServer) GetSsoConfig(ctx context.Context, req api.GetSsoConfigRequest
 	}, nil
 }
 
-// The two administrative handlers below are licence-gated like SetSsoConfig. They sit after it on
-// purpose: the stretch of this file from StartSsoLogin to SetSsoConfig is the sign-in path, which is never
-// licence-gated, and a test holds it to that.
+// onlyDisablesSSO reports whether a save does nothing but turn a provider's sign-in off (SSO-UX-1 D21):
+// `enabled` is false, no secret is sent, and the client ID, the tenant and the allowed domains are the
+// ones stored (compared as a save would store them: trimmed, domains normalised). A provider with
+// nothing stored has nothing to turn off; saving one, even disabled, is a first save.
+//
+// It only decides. What is then written is DisableConfig, which cannot write anything but the switch,
+// so a difference this comparison missed could still not ride along.
+func (s apiServer) onlyDisablesSSO(ctx context.Context, req api.SetSsoConfigRequestObject, tenantID string, allowedDomains []string) bool {
+	if req.Body.Enabled || (req.Body.ClientSecret != nil && *req.Body.ClientSecret != "") {
+		return false
+	}
+	stored, err := s.sso.ViewConfig(ctx, req.OrgId, req.Provider)
+	if err != nil {
+		return false
+	}
+	domains, err := sso.NormalizeAllowedDomains(req.Provider, allowedDomains)
+	if err != nil {
+		return false
+	}
+	sameDomains := func(a, b []string) bool {
+		a, b = slices.Clone(a), slices.Clone(b)
+		slices.Sort(a)
+		slices.Sort(b)
+		return slices.Equal(a, b)
+	}
+	return strings.TrimSpace(req.Body.ClientId) == stored.ClientID &&
+		strings.TrimSpace(tenantID) == stored.TenantID &&
+		sameDomains(domains, stored.AllowedDomains)
+}
+
+// TestSsoProvider below is licence-gated like SetSsoConfig. The administrative handlers sit after
+// SetSsoConfig on purpose: the stretch of this file from StartSsoLogin to SetSsoConfig is the sign-in
+// path, which is never licence-gated, and a test holds it to that.
 
 // TestSsoProvider implements POST /api/v1/organizations/{orgId}/sso/{provider}/test (SSO-UX-1 D15): an
 // administrator starts a browser-bound test of the saved configuration. The permission is the one of
@@ -550,12 +598,12 @@ func (s apiServer) TestSsoProvider(ctx context.Context, req api.TestSsoProviderR
 }
 
 // RemoveSsoConfig implements DELETE /api/v1/organizations/{orgId}/sso/{provider} (SSO-UX-1 D16), with the
-// permission and gates of the PUT beside it. The service refuses an enabled configuration.
+// permission of the PUT beside it. The service refuses an enabled configuration.
+//
+// ⛔ NOT LICENCE-GATED (SSO-UX-1 D21). Removing reduces who can sign in; a licence may stop granting, it
+// must never stop that. A deployment without the capability still answers edition_required.
 func (s apiServer) RemoveSsoConfig(ctx context.Context, req api.RemoveSsoConfigRequestObject) (api.RemoveSsoConfigResponseObject, error) {
 	if _, err := authorize(ctx, req.OrgId, rbac.PermOrgUpdate); err != nil {
-		return nil, err
-	}
-	if err := s.requireSSOAdmin(); err != nil {
 		return nil, err
 	}
 	if s.sso == nil {

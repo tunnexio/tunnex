@@ -470,6 +470,41 @@ say that it scrolls.
 - The note that membership is kept while sync is broken is shown while sync is
   failing, not on a healthy directory.
 
+### D21. With a lapsed licence, sign-in can still be seen, turned off and removed
+
+Found in the review: with a lapsed licence, sign-in settings and connections
+could not be removed or disabled, because every administrative call was behind
+the gate of saving; directory sync could be removed. A licence may stop
+granting. It must never stop an administrator from reducing who can sign in.
+
+What reduces is not licence-gated:
+
+- reading a Google or Microsoft configuration, and listing the connections, so
+  the console can show what exists;
+- reading how many people sign in through a connection;
+- disabling a Google or Microsoft configuration;
+- disabling a connection;
+- removing a Google or Microsoft configuration, and removing a connection.
+
+What adds stays gated exactly as before: saving or changing a configuration or
+a connection, enabling either, a test sign-in, a connection test, and domain
+claims.
+
+A disable with a lapsed licence changes nothing else. For Google and Microsoft
+the save must carry `enabled: false`, no secret, and the client ID, tenant and
+allowed domains that are stored; anything else is refused with
+`edition_required`, and what is then written is only the switch. A connection is
+disabled through its activation call, which carries nothing but the switch.
+
+The permissions are unchanged (`org:update` to change, `org:view` to read), and
+so are the refusals of D16: an enabled configuration or connection is disabled
+before it is removed, and a connection that directory sync is bound to is not
+removed. A deployment without the capability answers `edition_required` to all
+of it, as before. Sign-in itself was never gated and is not.
+
+The console, with a lapsed licence, shows what is configured and offers
+"Disable" and "Remove"; it does not offer saving, enabling or testing.
+
 ## Not weakened
 
 - Nothing that was refused is accepted, except a save without a secret for a
@@ -520,8 +555,6 @@ say that it scrolls.
 - A test sign-in whose state has expired at the provider returns to the sign-in
   page, and a signed-in administrator is sent on to the dashboard without a
   message.
-- With a lapsed licence, sign-in settings and connections cannot be removed or
-  disabled (they are behind the gate of saving); directory sync can be removed.
 
 ## Verification
 

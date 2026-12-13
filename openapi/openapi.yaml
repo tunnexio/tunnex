@@ -2550,6 +2550,7 @@ paths:
     get:
       operationId: getSsoConfig
       summary: Read an SSO provider's config (enterprise) — never returns the secret
+      description: Not licence-gated (SSO-UX-1 D21), so what is configured can be shown and turned off after a licence lapses.
       tags: [sso]
       responses:
         "200":
@@ -2562,6 +2563,12 @@ paths:
     put:
       operationId: setSsoConfig
       summary: Configure an SSO provider for an organization (enterprise)
+      description: >-
+        Saving is licence-gated (403 edition_required without the entitlement), with one exception
+        (SSO-UX-1 D21): a save that only turns sign-in off. It must carry `enabled: false`, no
+        client_secret, and the client_id, tenant_id and allowed_domains that are stored; then only the
+        switch is written. Anything else without the entitlement is 403 edition_required and changes
+        nothing, including a save for a provider that has nothing stored.
       tags: [sso]
       requestBody:
         required: true
@@ -2577,7 +2584,8 @@ paths:
       operationId: removeSsoConfig
       summary: Remove an SSO provider's configuration and its stored secret (enterprise)
       description: >-
-        SSO-UX-1 D16. Permission and gates of saving the configuration (org:update). Only a disabled
+        SSO-UX-1 D16. Permission of saving the configuration (org:update). Not licence-gated (D21): a
+        lapsed licence does not stop an administrator from removing sign-in. Only a disabled
         configuration is removed: 409 sso_enabled ("Disable sign-in before removing it.") while it is
         enabled; 404 sso_not_configured when nothing is saved. The links between people and their
         provider accounts are kept, so configuring the same tenant again lets the same people sign
@@ -2653,6 +2661,7 @@ paths:
       - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       operationId: listSsoConnections
+      description: Not licence-gated (SSO-UX-1 D21), so the connections can be shown and turned off after a licence lapses.
       tags: [sso]
       responses:
         "200":
@@ -2684,7 +2693,7 @@ paths:
       operationId: removeSsoConnection
       summary: Remove an Okta or OpenID Connect connection and its links
       description: >-
-        SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 409 connection_enabled
+        SSO-UX-1 D16. Permission of saving a connection (org:update). Not licence-gated (D21). 409 connection_enabled
         ("Disable the connection before removing it.") while it is enabled; 409 connection_in_use
         ("Directory sync uses this connection. Remove directory sync for Okta first.") while directory
         sync is bound to it; 404 sso_not_configured for an unknown connection. The connection and the
@@ -2704,8 +2713,8 @@ paths:
       operationId: getSsoConnectionUsage
       summary: How many people sign in through a connection, for the confirmation of removing it
       description: >-
-        SSO-UX-1 D16. Permission and gates of saving a connection (org:update). 404 sso_not_configured
-        for an unknown connection.
+        SSO-UX-1 D16. Permission of saving a connection (org:update). Not licence-gated (D21). 404
+        sso_not_configured for an unknown connection.
       tags: [sso]
       responses:
         "200":
@@ -2720,6 +2729,9 @@ paths:
       - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       operationId: activateSsoConnection
+      description: >-
+        Enabling is licence-gated (403 edition_required without the entitlement) and needs a successful
+        test of this revision. Disabling is not licence-gated (SSO-UX-1 D21); it changes only the switch.
       tags: [sso]
       requestBody:
         required: true
