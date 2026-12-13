@@ -124,28 +124,43 @@ Deployment names are the chart's; `tunnex.yml` replaces `docker-compose.yml`.
 
 The finished upgrade's Details show the backup directory with the file names.
 
-### D9. A verified backup every day, without anyone asking
+### D9. Scheduled backups: on by default, chosen in Settings
 
 The founder's instruction for this story: do what an enterprise product does,
 and make it easy for the customer. A product that holds a company's access
-policy takes its own backups.
+policy takes its own backups, and the administrator chooses how often without
+opening a terminal.
 
-- `install.sh` installs `tunnex-backup.service` and `tunnex-backup.timer`
-  beside the upgrade runner units; an upgrade to this release adopts them on an
-  existing install through the same privileged copy step that updates the
-  helper. The timer runs once a day at a randomised time and runs
-  `upgrade.sh --backup --scheduled`.
-- It is on by default. `systemctl disable --now tunnex-backup.timer` turns it
-  off; the console then says that backups are not scheduled.
-- A scheduled backup is skipped while an upgrade or a restore is running.
-- Where the runner is not available (no systemd, private local bundle), nothing
-  is scheduled and the console says so; `./upgrade.sh --backup` still works.
+- The schedule is a deployment setting, changed in Settings, Backups, by a
+  deployment administrator: **Off, Daily, Weekly or Monthly**, and how many
+  scheduled backups to keep. A new install and an upgraded one start at
+  **Daily, keep 7**. Changing it is in the audit log.
+- Turning it off is allowed and said plainly: "No backup will be taken
+  automatically. Take one before every change you could not undo."
+- Mechanism: `install.sh` installs `tunnex-backup.service` and
+  `tunnex-backup.timer` beside the upgrade runner units; an upgrade to this
+  release adopts them through the privileged copy step that updates the helper.
+  The timer fires once a day at a randomised time and runs
+  `upgrade.sh --backup --scheduled`. That run asks the control plane for the
+  setting (`backupctl schedule`, which prints `schedule=` and `keep=`) and
+  decides: Off does nothing; Daily backs up; Weekly backs up when the newest
+  scheduled backup is 7 days old or more; Monthly when it is 30 days old or
+  more. The console never runs `systemctl`, and the API never writes host
+  configuration.
+- If the setting cannot be read (the API is down), the run takes the backup:
+  the failure that matters is having none.
+- A scheduled run is skipped while an upgrade or a restore is running.
+- Where the timer is missing or disabled on the server (no systemd, private
+  local bundle, an operator disabled it), the index says so and the console
+  says that the schedule is set but nothing on the server runs it, with the
+  command `systemctl enable --now tunnex-backup.timer`.
 
-### D10. Scheduled backups are kept for a week; nothing else is deleted
+### D10. Scheduled backups are pruned to the number kept; nothing else is deleted
 
 - After a successful scheduled backup, scheduled backups beyond the newest
-  `TUNNEX_BACKUP_KEEP` (default 7, minimum 1, read from `.env`) are deleted,
-  dump and manifest together.
+  `keep` (the setting; 1 to 90; default 7) are deleted, dump and manifest
+  together. `TUNNEX_BACKUP_KEEP` in `.env` is only the fallback when the
+  setting cannot be read.
 - Manual and pre-upgrade backups are never deleted by the product.
 - Before dumping, a backup refuses with `disk_space_low` when the backups
   filesystem has less free space than twice the size of the newest dump (or
@@ -165,7 +180,8 @@ and every restore. Lines are `key=value`; values match
 
 ```
 dir=/opt/tunnex/backups
-schedule=daily            # daily | off | unavailable
+timer=on                  # on | off | unavailable (the systemd timer on this server)
+schedule=daily            # what the last scheduled run read: off | daily | weekly | monthly
 keep=7
 state=idle                # idle | running | failed
 reason_code=              # set when state=failed
@@ -193,10 +209,14 @@ parameter: it cannot name a file, a directory or a command.
 API, for a deployment administrator (the authorisation of `GET
 /api/v1/admin/upgrade`):
 
-- `GET /api/v1/admin/backups` returns `available`, `directory`, `schedule`,
-  `keep`, `state`, `reason_code`, `last_success_at`, `last_failure`
-  (`at`, `reason_code`), and `items` (`name`, `kind`, `taken_at`,
-  `size_bytes`, `verified`).
+- `GET /api/v1/admin/backups` returns `available`, `directory`, `schedule`
+  and `keep` (the setting, from the database), `timer` (`on`, `off`,
+  `unavailable`, from the index), `state`, `reason_code`, `last_success_at`,
+  `last_failure` (`at`, `reason_code`), and `items` (`name`, `kind`,
+  `taken_at`, `size_bytes`, `verified`).
+- `PUT /api/v1/admin/backups/schedule` with `schedule` (`off`, `daily`,
+  `weekly`, `monthly`) and `keep` (1 to 90) saves the setting and returns the
+  same body as the GET. It is recorded in the audit log.
 - `POST /api/v1/admin/backups` asks for a backup now: 202 with the same body;
   409 `backup_running` or `upgrade_running`; 429 `rate_limited` (one request in
   ten minutes for the deployment); 503 `host_backup_unavailable`. It is
@@ -207,9 +227,13 @@ API, for a deployment administrator (the authorisation of `GET
 
 Under Settings, Installation: "Backups".
 
-- One line of state: "Last verified backup: 3 hours ago", or "No verified
-  backup in the last 2 days" (warning), or "The last backup failed: <sentence
-  for the reason>", or "Backups are not scheduled on this server."
+- The schedule: Off, Daily, Weekly, Monthly, and how many to keep, with Save.
+  Off shows its warning before it is saved.
+- One line of state: "Last verified backup: 3 hours ago", or a warning when
+  the newest verified backup is older than the schedule allows (2 days for
+  Daily, 9 for Weekly, 33 for Monthly), or "The last backup failed: <sentence
+  for the reason>", or "Scheduled backups are off.", or that the schedule is
+  set and the server's timer is not running.
 - Where they are (`directory`), how many scheduled ones are kept, and the list:
   time, kind (Scheduled, Manual, Before upgrade), size.
 - "Back up now", with progress and the result in place.
@@ -239,3 +263,19 @@ To be filled in: tests next to the existing ones
 `deploy/app-access/tests/test_restore.py`, `apps/api/cmd/backupctl`), and a walk
 on an isolated Compose stack: install, enroll a gateway, back up, restore on a
 second host with the key, gateway reconnects.
+
+Console (D8, D12): `apps/web/test/bkpux1.test.tsx` and two wiring tests in
+`apps/web/test/settingswiring.test.tsx`. They cover each state of the status
+line (fresh, older than 48 hours, never taken, failed with each reason,
+timer off, no runner, nothing written yet, unreadable with Retry), the list
+(kind labels, size, age, newest first, not verified), "Back up now" (accepted
+and followed to the new item, runner that starts late, runner that never
+starts, failure said once in the status line, 409 `backup_running`, 409
+`upgrade_running`, 429 without a Retry button, 503, API unreachable, disabled
+during a backup and during an upgrade), the section without the host bridge,
+the master key note and its command, no restore button and no download link,
+the section hidden from and never read for anyone who is not a deployment
+administrator, and the finished upgrade's Details with the directory, without
+it when the backups call fails, and no backups read while Details is closed.
+Run under `en_US.UTF-8` with `tsc --noEmit` clean. Not yet seen in a browser
+against a real host: that is part of the walk above.
