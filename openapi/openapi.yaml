@@ -7162,6 +7162,66 @@ paths:
               schema: { $ref: "#/components/schemas/HostBackups" }
         default: { $ref: "#/components/responses/Error" }
 
+  /api/v1/admin/backups/alert-organization:
+    put:
+      operationId: updateHostBackupAlertOrganization
+      summary: Choose the one organization that receives backup alerts
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-3 D9: backup alerts belong to the deployment and are
+        recorded in one organization. Until one is chosen it is the oldest organization a
+        deployment administrator owns (the one created at first setup). The caller must be an
+        owner or administrator of the chosen organization. 400 `invalid_request` when the
+        organization does not exist, 403 `alert_organization_not_allowed` when the caller does
+        not administer it, 503 `host_backup_unavailable` without a host runner bridge. Alerts the
+        previous organization had are closed with "No longer reported here". A change is
+        recorded in the deployment audit log as `control_plane.backup_alert_org_updated`.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupAlertOrganizationInput" }
+      responses:
+        "200":
+          description: The choice was saved. The same body as the GET.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/restore-test:
+    put:
+      operationId: updateHostBackupRestoreTest
+      summary: Choose how often the server proves that its newest backup restores
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-3 D5: saves the deployment's restore-test setting
+        (`off`, `weekly`, `monthly`). The server's daily timer reads it after the scheduled
+        backup and restores the newest verified backup into a temporary database, checks it
+        and removes it; the API never writes host configuration and cannot start a test. 400
+        `invalid_request` when the value is not allowed, 503 `host_backup_unavailable` when
+        this installation has no host runner bridge at all. A change is recorded in the
+        deployment audit log as `control_plane.backup_restore_test_updated`; saving the
+        setting already in effect records nothing.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupRestoreTestInput" }
+      responses:
+        "200":
+          description: The setting was saved. The same body as the GET.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
   /api/v1/admin/gateway-endpoint:
     get:
       operationId: getGatewayEndpoint
@@ -13427,14 +13487,14 @@ components:
       enum: [info, warning, critical]
     AlertEventKey:
       type: string
-      enum: [agent.offline, agent.denial_spike, agent.access_expiring, agent.rotation_failed, agent.configuration_drift, gateway.offline, gateway.policy_degraded, site.link_down, ipsec.tunnel_down, ipsec.connection_down, ipsec.status_unavailable, device.offline, device.posture_blocked, kubernetes.connector_degraded, kubernetes.inventory_stale, kubernetes.service_unavailable, agent.mcp_approval_pending, ai_workload.static_key_expiring, ai.budget_threshold, ai.price_unknown]
+      enum: [agent.offline, agent.denial_spike, agent.access_expiring, agent.rotation_failed, agent.configuration_drift, gateway.offline, gateway.policy_degraded, site.link_down, ipsec.tunnel_down, ipsec.connection_down, ipsec.status_unavailable, device.offline, device.posture_blocked, kubernetes.connector_degraded, kubernetes.inventory_stale, kubernetes.service_unavailable, agent.mcp_approval_pending, ai_workload.static_key_expiring, ai.budget_threshold, ai.price_unknown, backup.failed, backup.overdue, backup.schedule_not_running, backup.restore_test_failed, backup.restored]
 
     AlertOccurrenceState:
       type: string
       enum: [firing, resolved]
     AlertResourceType:
       type: string
-      enum: [agent, gateway, site, device, kubernetes_cluster, kubernetes_service, ipsec_connection, ai_workload, user_group, agent_group]
+      enum: [agent, gateway, site, device, kubernetes_cluster, kubernetes_service, ipsec_connection, ai_workload, user_group, agent_group, control_plane]
     AlertOccurrence:
       type: object
       additionalProperties: false
@@ -18458,6 +18518,74 @@ components:
         schedule: { $ref: "#/components/schemas/HostBackupSchedule" }
         keep: { type: integer, minimum: 1, maximum: 90, description: How many scheduled backups to keep. }
 
+    HostBackupRestoreTest:
+      type: string
+      enum: ["off", weekly, monthly]
+      x-enum-varnames: [HostBackupRestoreTestOff, HostBackupRestoreTestWeekly, HostBackupRestoreTestMonthly]
+      description: >-
+        How often the server restores its newest verified backup into a temporary database
+        to prove it restores (BKP-UX-3 D5). Until it is saved: `weekly` while scheduled
+        backups are on, `off` when they are off.
+
+    HostBackupRestoreTestInput:
+      type: object
+      additionalProperties: false
+      required: [restore_test]
+      properties:
+        restore_test: { $ref: "#/components/schemas/HostBackupRestoreTest" }
+
+    HostBackupAlertOrganization:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      description: The one organization that receives backup alerts (BKP-UX-3 D9).
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+
+    HostBackupAlertOrganizationInput:
+      type: object
+      additionalProperties: false
+      required: [organization_id]
+      properties:
+        organization_id: { type: string, format: uuid }
+
+    HostRestoreTestReasonCode:
+      type: string
+      enum: [backup_damaged, wrong_master_key, manifest_refused, restore_failed, schema_mismatch, sanity_check_failed, cleanup_failed, database_unreachable]
+      x-enum-varnames: [HostRestoreTestReasonBackupDamaged, HostRestoreTestReasonWrongMasterKey, HostRestoreTestReasonManifestRefused, HostRestoreTestReasonRestoreFailed, HostRestoreTestReasonSchemaMismatch, HostRestoreTestReasonSanityCheckFailed, HostRestoreTestReasonCleanupFailed, HostRestoreTestReasonDatabaseUnreachable]
+      description: Why a restore test failed. A reason the control plane does not know is reported as `restore_failed`.
+
+    HostRestoreTestSkipReasonCode:
+      type: string
+      enum: [no_backup, external_database, disk_space_low, upgrade_running, backup_running, restore_running, api_unavailable, identifiers_refused]
+      x-enum-varnames: [HostRestoreTestSkipNoBackup, HostRestoreTestSkipExternalDatabase, HostRestoreTestSkipDiskSpaceLow, HostRestoreTestSkipUpgradeRunning, HostRestoreTestSkipBackupRunning, HostRestoreTestSkipRestoreRunning, HostRestoreTestSkipAPIUnavailable, HostRestoreTestSkipIdentifiersRefused]
+      description: Why a restore test did not run.
+
+    HostRestoreTestRecord:
+      type: object
+      additionalProperties: false
+      required: [at, result]
+      description: The last completed restore test.
+      properties:
+        at: { type: string, format: date-time, description: When it finished. }
+        result:
+          type: string
+          enum: [passed, failed]
+          x-enum-varnames: [HostRestoreTestPassed, HostRestoreTestFailed]
+        reason_code: { $ref: "#/components/schemas/HostRestoreTestReasonCode" }
+        dump: { type: string, maxLength: 128, description: "File name of the dump it restored. Never a path." }
+        duration_seconds: { type: integer, minimum: 0, maximum: 86400 }
+
+    HostRestoreTestSkip:
+      type: object
+      additionalProperties: false
+      required: [at, reason_code]
+      description: The last restore test that did not run, when it is newer than the last completed one.
+      properties:
+        at: { type: string, format: date-time }
+        reason_code: { $ref: "#/components/schemas/HostRestoreTestSkipReasonCode" }
+
     HostBackupItem:
       type: object
       additionalProperties: false
@@ -18478,7 +18606,7 @@ components:
     HostBackups:
       type: object
       additionalProperties: false
-      required: [available, schedule, keep, state, items]
+      required: [available, schedule, keep, restore_test, state, items]
       properties:
         available:
           type: boolean
@@ -18497,6 +18625,10 @@ components:
           minimum: 1
           maximum: 90
           description: How many scheduled backups are kept (the saved setting; 7 until it is changed).
+        restore_test: { $ref: "#/components/schemas/HostBackupRestoreTest" }
+        last_restore_test: { $ref: "#/components/schemas/HostRestoreTestRecord" }
+        last_restore_test_skip: { $ref: "#/components/schemas/HostRestoreTestSkip" }
+        alert_organization: { $ref: "#/components/schemas/HostBackupAlertOrganization" }
         timer:
           type: string
           enum: ["on", "off", unavailable]

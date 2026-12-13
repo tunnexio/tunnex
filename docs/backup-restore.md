@@ -211,6 +211,152 @@ The manifest is small and contains **no secret material**. It carries a *keyed f
 key: an HMAC, never the key and not reversible to it. Its job is to answer one question at restore time: is
 the key this control plane holds the key this backup was made with?
 
+## Proving that backups restore
+
+A backup that has never been restored is a hope. The server proves its newest verified backup restores by
+restoring it into a temporary database, checking it and removing it (BKP-UX-3).
+
+### What the restore test does
+
+1. Takes the same lock as backups, upgrades and restores. It is skipped while one of them runs.
+2. Removes temporary test databases a killed test left behind (`<POSTGRES_DB>_drill_<time>`, nothing else).
+3. Picks the newest verified backup in the backups directory, of any kind (scheduled, manual, before
+   upgrade, before restore), checks that the file still has the checksum recorded when it was taken, and that
+   this server's master key is the one the backup was taken with.
+4. Checks free space in the database's own volume. It needs room for a full copy of the database (the
+   larger of twice the dump and the size of the live database), plus the write-ahead log PostgreSQL keeps
+   for that one transaction (the database's `max_wal_size`, 1 GB by default, read from the database), plus
+   1 GB for index builds that spill to disk. If there is not that much, or the free space or the live size
+   cannot be told, the test is skipped: a full volume would stop the live database.
+5. Creates a new database `<POSTGRES_DB>_drill_<time>` with the live database's owner, encoding and locale,
+   and restores the dump into it in one transaction, over one connection.
+6. Checks that the restored schema is the version the backup recorded and is clean, and that the core tables
+   (organizations, users, memberships, settings) are there and readable.
+7. Drops the temporary database, always: after a pass, after a failure and after an interrupt. Only a database
+   named like a test database is ever dropped, and the name is checked again just before the drop.
+
+The live database is never renamed, written, locked for long or dropped. It is not stopped either: the API
+keeps serving while the test runs.
+
+### When it runs
+
+**Settings, Backups, Restore test**: Off, Weekly (the default while scheduled backups are on) or Monthly. It
+runs after the daily scheduled backup, when that run ended well and a test is due: no test yet, the last one
+is a week (Weekly) or 30 days (Monthly) old, or the last one failed (a failure is tried again the next day).
+A backup that failed is not followed by a test. If the setting cannot be read (the API is down), there is no
+test that day.
+
+To run one now, on the server, in the installation directory:
+
+```bash
+./upgrade.sh --restore-test                   # the newest verified backup
+./upgrade.sh --restore-test /path/to/tunnex-…dump   # that dump; its .manifest.json must be beside it
+```
+
+It exits 0 when the test passed, 13 when it failed or could not run (it says why), 1 when the directory is
+not a Tunnex installation, and 2 for a wrong option.
+
+### What it costs
+
+Disk: a full copy of the database, plus up to `max_wal_size` of write-ahead log, plus whatever index builds
+spill, for the minutes the test runs; all of it is released when the temporary database is dropped. Load: one
+database connection and one transaction. The test lowers the priority of its own host processes; the work
+itself runs in the database server, which the host cannot lower.
+
+Before the restore starts, the test reads the whole dump once to check its checksum. That step does not
+stop for an upgrade, so on a very large dump an upgrade may wait for it.
+
+**An upgrade, a backup or a restore always goes first.** When one of them finds a test running, it asks the
+test to stop. The test stops within seconds, removes its temporary database and records "skipped". An upgrade
+is never failed by a restore test.
+
+### What the results mean
+
+Settings, Backups shows "Last restore test: passed on 13 December 2026 (UTC) (backup tunnex-…dump)." or the
+failure and what to do:
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `backup_damaged` | The file changed since it was taken. | Take a new backup; find out what changed the file. |
+| `wrong_master_key` | This server's master key is not the one the backup was taken with. | Put back the key the server had when the backup was taken, or take a new backup now. |
+| `manifest_refused` | The manifest does not match the dump or is damaged. | Take a new backup. |
+| `restore_failed` | PostgreSQL could not restore the dump. | Take a new backup; run `./upgrade.sh --restore-test` to see the detail. |
+| `schema_mismatch` | The restored schema is not the version the backup recorded. | Take a new backup. |
+| `sanity_check_failed` | Core tables are missing from the restored database. | Take a new backup. |
+| `cleanup_failed` | The temporary database could not be removed. | Run `./upgrade.sh --restore-test` again: it removes leftovers first. |
+| `database_unreachable` | The database could not be reached. | Check the postgres service. |
+
+A test that could not run is "skipped": no verified backup, an external database, not enough disk space, an
+upgrade, backup or restore running, or the API not running. A skip never replaces the last result.
+
+**External database**: not available. The test would have to create a database on your database server.
+Restore a backup into a scratch database there with your own tools from time to time.
+
+**Kubernetes**: not available; the chart has no host bridge.
+
+## Alerts and monitoring
+
+### Backup alerts
+
+Five signals appear in **Alerts** with no setup:
+
+| Signal | When | Severity | Ends when |
+| --- | --- | --- | --- |
+| Backup failed (`backup.failed`) | The last backup failed. | warning | A backup succeeds. |
+| Backups overdue (`backup.overdue`) | No backup has succeeded for longer than the schedule allows: Daily 36 hours, Weekly 9 days, Monthly 33 days. | critical | A backup succeeds, or the schedule is turned off. |
+| Backup schedule not running on the server (`backup.schedule_not_running`) | Backups are scheduled and the server's timer is off or missing. | warning | The timer is on again (seen at the next scheduled run, or at once after `sudo ./upgrade.sh --install-backup-units`), or the schedule is turned off. |
+| Restore test failed (`backup.restore_test_failed`) | The last restore test failed. | critical | A later test passes, or the restore test is turned off. |
+| Database restored from a backup (`backup.restored`) | The database was restored. | info | 24 hours later, without a notification. |
+
+Each alert says what happened and what to do. The clock for "overdue" starts no earlier than when the
+control plane first saw the current schedule, so turning a schedule on, a new install and an upgrade are not
+"overdue" at once. Nothing is raised on a server that has never written its backup status, or on Kubernetes.
+
+**Who sees them.** Backups belong to the server, and alerts to an organization: backup alerts are recorded in
+**one** organization, shown under Settings, Backups, "Where backup alerts go". Until you choose, it is the
+oldest organization a deployment administrator owns: the one created when the server was first set up.
+Organizations you create later for customers, even though you own them, do not receive backup alerts unless
+you choose one of them there. You can choose only an organization in which you are an owner or administrator;
+the change is in the audit log, and the alerts the previous organization had are closed there with "No longer
+reported here". When an alert ends because the condition no longer applies (for example the schedule was
+turned off) rather than because it recovered, it says "No longer reported" instead of claiming a recovery.
+
+**Sending them somewhere.** Like every signal, a backup alert is sent to Slack, e-mail, PagerDuty and the
+others only when the organization's automatic delivery is on and a routing policy subscribes to it (Alerts,
+Management, a routing policy, Signals, Backups). To stop receiving one, take it out of the routing policy.
+While a condition holds, it is sent again after each cooldown of the routing policy (15 minutes unless you
+change it, up to 24 hours).
+
+### Metrics
+
+The control plane's metrics listener (`/metrics`, loopback `127.0.0.1:9090` by default, set with
+`TUNNEX_METRICS_ADDR`) carries:
+
+| Series | Meaning |
+| --- | --- |
+| `tunnex_backup_status_available` | 1 when the server's backup status can be read; 0 when the server has never written it or it cannot be read. |
+| `tunnex_backup_last_success_timestamp_seconds` | Unix time of the newest verified backup; absent when none is recorded. |
+| `tunnex_backup_last_restore_test_timestamp_seconds` | Unix time the last restore test finished; absent when none is recorded. |
+| `tunnex_backup_last_restore_test_success` | 1 passed, 0 failed; absent when no test is recorded. |
+| `tunnex_backup_state{state="idle\|running\|failed"}` | Exactly one is 1. A backup refused because an upgrade was running is not `failed`. |
+| `tunnex_backup_schedule_enabled` | 1 when scheduled backups are on, 0 when Off. |
+| `tunnex_backup_restore_test_enabled` | 1 when the restore test is on, 0 when Off. |
+
+None of them carries a path, a file name, a host name or a secret. On Kubernetes no backup series is
+emitted. Prometheus rules for a daily schedule:
+
+```yaml
+- alert: TunnexBackupOverdue
+  expr: tunnex_backup_status_available == 1 and on() tunnex_backup_schedule_enabled == 1
+        and on() (time() - tunnex_backup_last_success_timestamp_seconds) > 36 * 3600
+- alert: TunnexRestoreTestStale
+  expr: tunnex_backup_status_available == 1 and on() tunnex_backup_restore_test_enabled == 1
+        and on() (time() - tunnex_backup_last_restore_test_timestamp_seconds) > 9 * 86400
+```
+
+A server that has never taken a backup or run a test has no timestamp series, so these rules stay quiet on a
+new install; the product's own "Backups overdue" alert covers a server that never succeeds.
+
 ## Restoring
 
 A restore replaces the whole database. Everything changed after the backup was taken is lost. It is run on

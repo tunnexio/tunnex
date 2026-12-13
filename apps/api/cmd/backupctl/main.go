@@ -80,6 +80,13 @@ func main() {
 		}
 		return
 	}
+	if os.Args[1] == "restore-test-setting" {
+		// BKP-UX-3 D5: like schedule, no master key is needed to read a setting.
+		if err := writeRestoreTestSetting(context.Background(), cfg.DatabaseURL, os.Stdout); err != nil {
+			fatal("%v", err)
+		}
+		return
+	}
 	if os.Args[1] == "app-recovery" {
 		if err := appRecovery(context.Background(), cfg, os.Args[2:], os.Stdout); err != nil {
 			fatal("%v", err)
@@ -248,6 +255,7 @@ func usage() {
   backupctl manifest [note]  > backup.manifest.json
   backupctl verify [--dump-sha256 SHA256] < backup.manifest.json
   backupctl schedule
+  backupctl restore-test-setting
   backupctl app-preflight
   backupctl app-restore-begin --barrier ABSOLUTE_PATH
   backupctl app-recovery --barrier ABSOLUTE_PATH --barrier-id UUID --operator NAME

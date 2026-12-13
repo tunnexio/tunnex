@@ -527,6 +527,9 @@ type Querier interface {
 	// lint:cross-org — user_deactivations is keyed by USER; its org_id records which organization acted.
 	DeactivateUserAccount(ctx context.Context, arg DeactivateUserAccountParams) (int64, error)
 	DecideAppAccessRequest(ctx context.Context, arg DecideAppAccessRequestParams) (int64, error)
+	// BKP-UX-3 D9: with no saved choice, backup alerts go to the oldest live organization an active
+	// deployment administrator owns: the one created at first setup on every ordinary install.
+	DefaultBackupAlertOrganization(ctx context.Context) (DefaultBackupAlertOrganizationRow, error)
 	// Retention sweep: one bounded batch of rows older than the cutoff.
 	DeleteAgentMCPToolActivityBatch(ctx context.Context, arg DeleteAgentMCPToolActivityBatchParams) (int64, error)
 	DeleteAgentMCPToolMarker(ctx context.Context, arg DeleteAgentMCPToolMarkerParams) (int64, error)
@@ -2244,6 +2247,19 @@ type Querier interface {
 	// The runtime reported whether it wrote the pushed DNS servers into its tunnel
 	// configuration (false: the host has no resolvconf).
 	SetAgentRuntimeTunnelDNSApplied(ctx context.Context, arg SetAgentRuntimeTunnelDNSAppliedParams) (int64, error)
+	// lint:allow-deleted
+	// The organization lookups only name the previous and new organization in the audit row; the previous
+	// one may have been deleted since, and its name is still what the record should say. The handler has
+	// already refused a deleted target.
+	// BKP-UX-3 D9: the one organization that receives backup alerts, and its deployment audit row, in one
+	// statement. `effective` is the organization in effect before the change (the saved one or the
+	// default); choosing it again writes no audit row.
+	SetBackupAlertOrganization(ctx context.Context, arg SetBackupAlertOrganizationParams) (SetBackupAlertOrganizationRow, error)
+	// BKP-UX-3 D5: the restore-test setting (off, weekly, monthly) and its deployment audit row are one
+	// statement. With no row (or a value that is not understood) the setting in effect is the default
+	// the caller passes as `effective`, so saving what is already in effect writes no audit row. Its own
+	// row: the schedule's value keeps the strict form older host scripts parse.
+	SetBackupRestoreTest(ctx context.Context, arg SetBackupRestoreTestParams) (SetBackupRestoreTestRow, error)
 	// BKP-UX-1 D9: the scheduled-backup setting and its deployment audit row are one statement. The
 	// value is `<schedule>:<keep>`; an install with no row has `daily:7`, so saving what is already in
 	// effect writes no audit row. org_id is NULL: the setting belongs to the deployment.

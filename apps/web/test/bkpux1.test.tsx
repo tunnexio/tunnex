@@ -36,6 +36,7 @@ const status = (over: Partial<HostBackups> = {}): HostBackups => ({
   directory: "/opt/tunnex/backups",
   schedule: "daily",
   keep: 7,
+  restore_test: "weekly",
   timer: "on",
   state: "idle",
   updated_at: ago(3),
@@ -111,9 +112,10 @@ describe("BKP-UX-1 D12: the words", () => {
 
   it("decides the one line of state", () => {
     expect(backupStatusLine(status(), NOW)).toEqual({ tone: "ok", role: "status", text: "Last verified backup: 3 hours ago.", last: "" });
-    expect(backupStatusLine(status({ last_success_at: ago(47) }), NOW).tone).toBe("ok");
-    expect(backupStatusLine(status({ last_success_at: ago(49) }), NOW)).toEqual({ tone: "warning", role: "alert", text: "No verified backup in the last 2 days.", last: "Last verified backup: 2 days ago." });
-    expect(backupStatusLine(status({ last_success_at: undefined }), NOW)).toEqual({ tone: "warning", role: "alert", text: "No verified backup in the last 2 days.", last: "No verified backup is recorded." });
+    // BKP-UX-3 D12: Daily allows 36 hours, as the "Backups overdue" alert does.
+    expect(backupStatusLine(status({ last_success_at: ago(35) }), NOW).tone).toBe("ok");
+    expect(backupStatusLine(status({ last_success_at: ago(49) }), NOW)).toEqual({ tone: "warning", role: "alert", text: "No verified backup in the last 36 hours.", last: "Last verified backup: 2 days ago." });
+    expect(backupStatusLine(status({ last_success_at: undefined }), NOW)).toEqual({ tone: "warning", role: "alert", text: "No verified backup in the last 36 hours.", last: "No verified backup is recorded." });
     expect(backupStatusLine(status({ state: "failed", reason_code: "disk_space_low" }), NOW)).toEqual({ tone: "problem", role: "alert", text: "The last backup failed: there is not enough free disk space where backups are kept.", last: "Last verified backup: 3 hours ago." });
     expect(backupStatusLine(status({ state: "failed", reason_code: undefined, last_failure: { at: ago(1), reason_code: "backup_empty" } }), NOW).text).toBe("The last backup failed: the database dump was empty.");
     expect(backupStatusLine(status({ schedule: "off" }), NOW)).toEqual({ tone: "warning", role: "status", text: "Scheduled backups are off.", last: "Last verified backup: 3 hours ago." });
@@ -162,7 +164,7 @@ describe("BKP-UX-1 D12: the status line", () => {
     mocks.backups = status({ last_success_at: ago(72) });
     show();
     const status_ = await line();
-    expect(status_.textContent).toBe("No verified backup in the last 2 days.");
+    expect(status_.textContent).toBe("No verified backup in the last 36 hours.");
     expect(status_.getAttribute("role")).toBe("alert");
     expect(status_.getAttribute("data-tone")).toBe("warning");
     expect(screen.getByText("Last verified backup: 3 days ago.")).toBeTruthy();
@@ -171,7 +173,7 @@ describe("BKP-UX-1 D12: the status line", () => {
   it("warns when a scheduled server has never taken one", async () => {
     mocks.backups = status({ last_success_at: undefined, items: [] });
     show();
-    expect((await line()).textContent).toBe("No verified backup in the last 2 days.");
+    expect((await line()).textContent).toBe("No verified backup in the last 36 hours.");
     expect(screen.getByText("No verified backup is recorded.")).toBeTruthy();
     expect(screen.getByText("No backups are recorded on this server yet.")).toBeTruthy();
   });
@@ -639,7 +641,7 @@ describe("BKP-UX-1 D12: without the host bridge", () => {
   it("counts a directory alone, or a list alone, as a Compose server", async () => {
     mocks.backups = status({ available: false, items: [], last_success_at: undefined });
     const first = show();
-    expect((await line()).textContent).toBe("No verified backup in the last 2 days.");
+    expect((await line()).textContent).toBe("No verified backup in the last 36 hours.");
     expect(screen.getByTestId("backup-install-units-command")).toBeTruthy();
     first.unmount();
     mocks.backups = status({ available: false, directory: undefined });

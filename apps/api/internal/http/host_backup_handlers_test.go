@@ -149,7 +149,7 @@ func TestGetHostBackupsBody(t *testing.T) {
 		`{"kind":"pre_upgrade","name":"tunnex-20261211T090000Z-12345678-1234-1234-1234-123456789abc.dump","size_bytes":17000000,"taken_at":"2026-12-11T09:00:00Z","verified":true}],` +
 		`"keep":7,"last_failure":{"at":"2026-12-13T10:00:00Z","reason_code":"disk_space_low"},` +
 		`"last_restore":{"at":"2026-12-10T08:00:00Z","dump":"tunnex-20261209T100000Z-manual.dump"},"last_success_at":"2026-12-12T10:00:00Z",` +
-		`"reason_code":"disk_space_low","schedule":"daily","state":"failed","timer":"on","updated_at":"2026-12-13T10:00:00Z"}`
+		`"reason_code":"disk_space_low","restore_test":"weekly","schedule":"daily","state":"failed","timer":"on","updated_at":"2026-12-13T10:00:00Z"}`
 	if string(raw) != want {
 		t.Fatalf("body =\n%s\nwant\n%s", raw, want)
 	}
@@ -165,7 +165,7 @@ func TestGetHostBackupsWithoutBridgeOrIndex(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		raw, _ := json.Marshal(got.(api.GetHostBackups200JSONResponse).Body)
-		if string(raw) != `{"available":false,"items":[],"keep":7,"schedule":"daily","state":"idle"}` {
+		if string(raw) != `{"available":false,"items":[],"keep":7,"restore_test":"weekly","schedule":"daily","state":"idle"}` {
 			t.Fatalf("%s body = %s", name, raw)
 		}
 		_, err = server.RequestHostBackup(hostBackupAdmin(), api.RequestHostBackupRequestObject{})
@@ -177,7 +177,7 @@ func TestGetHostBackupsWithoutBridgeOrIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(got.(api.GetHostBackups200JSONResponse).Body)
-	if string(raw) != `{"available":true,"items":[],"keep":7,"schedule":"daily","state":"idle"}` {
+	if string(raw) != `{"available":true,"items":[],"keep":7,"restore_test":"weekly","schedule":"daily","state":"idle"}` {
 		t.Fatalf("missing index body = %s", raw)
 	}
 }
@@ -447,7 +447,12 @@ func TestUpdateHostBackupScheduleSavesAndAudits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PUT with an unreadable index: %v", err)
 	}
-	if raw, _ := json.Marshal(body); string(raw) != `{"available":true,"items":[],"keep":3,"schedule":"monthly","state":"idle"}` {
+	// BKP-UX-3 D9: the receiving organization is a setting too; it is checked in its own test.
+	if body.AlertOrganization == nil || body.AlertOrganization.Id != f.orgA {
+		t.Fatalf("alert organization = %+v", body.AlertOrganization)
+	}
+	body.AlertOrganization = nil
+	if raw, _ := json.Marshal(body); string(raw) != `{"available":true,"items":[],"keep":3,"restore_test":"weekly","schedule":"monthly","state":"idle"}` {
 		t.Fatalf("PUT body with an unreadable index = %s", raw)
 	}
 	if _, err := server.GetHostBackups(f.as(t, operator), api.GetHostBackupsRequestObject{}); mfaHandlerErrorCode(err) != "host_backup_state_invalid" {

@@ -801,6 +801,11 @@ const (
 	AlertEventKeyAiBudgetThreshold            AlertEventKey = "ai.budget_threshold"
 	AlertEventKeyAiPriceUnknown               AlertEventKey = "ai.price_unknown"
 	AlertEventKeyAiWorkloadStaticKeyExpiring  AlertEventKey = "ai_workload.static_key_expiring"
+	AlertEventKeyBackupFailed                 AlertEventKey = "backup.failed"
+	AlertEventKeyBackupOverdue                AlertEventKey = "backup.overdue"
+	AlertEventKeyBackupRestoreTestFailed      AlertEventKey = "backup.restore_test_failed"
+	AlertEventKeyBackupRestored               AlertEventKey = "backup.restored"
+	AlertEventKeyBackupScheduleNotRunning     AlertEventKey = "backup.schedule_not_running"
 	AlertEventKeyDeviceOffline                AlertEventKey = "device.offline"
 	AlertEventKeyDevicePostureBlocked         AlertEventKey = "device.posture_blocked"
 	AlertEventKeyGatewayOffline               AlertEventKey = "gateway.offline"
@@ -825,6 +830,7 @@ const (
 	AlertResourceTypeAgent             AlertResourceType = "agent"
 	AlertResourceTypeAgentGroup        AlertResourceType = "agent_group"
 	AlertResourceTypeAiWorkload        AlertResourceType = "ai_workload"
+	AlertResourceTypeControlPlane      AlertResourceType = "control_plane"
 	AlertResourceTypeDevice            AlertResourceType = "device"
 	AlertResourceTypeGateway           AlertResourceType = "gateway"
 	AlertResourceTypeIpsecConnection   AlertResourceType = "ipsec_connection"
@@ -1472,6 +1478,13 @@ const (
 	HostBackupReasonUpgradeRunning           HostBackupReasonCode = "upgrade_running"
 )
 
+// Defines values for HostBackupRestoreTest.
+const (
+	HostBackupRestoreTestMonthly HostBackupRestoreTest = "monthly"
+	HostBackupRestoreTestOff     HostBackupRestoreTest = "off"
+	HostBackupRestoreTestWeekly  HostBackupRestoreTest = "weekly"
+)
+
 // Defines values for HostBackupSchedule.
 const (
 	HostBackupScheduleDaily   HostBackupSchedule = "daily"
@@ -1492,6 +1505,36 @@ const (
 	HostBackupTimerOff         HostBackupsTimer = "off"
 	HostBackupTimerOn          HostBackupsTimer = "on"
 	HostBackupTimerUnavailable HostBackupsTimer = "unavailable"
+)
+
+// Defines values for HostRestoreTestReasonCode.
+const (
+	HostRestoreTestReasonBackupDamaged       HostRestoreTestReasonCode = "backup_damaged"
+	HostRestoreTestReasonCleanupFailed       HostRestoreTestReasonCode = "cleanup_failed"
+	HostRestoreTestReasonDatabaseUnreachable HostRestoreTestReasonCode = "database_unreachable"
+	HostRestoreTestReasonManifestRefused     HostRestoreTestReasonCode = "manifest_refused"
+	HostRestoreTestReasonRestoreFailed       HostRestoreTestReasonCode = "restore_failed"
+	HostRestoreTestReasonSanityCheckFailed   HostRestoreTestReasonCode = "sanity_check_failed"
+	HostRestoreTestReasonSchemaMismatch      HostRestoreTestReasonCode = "schema_mismatch"
+	HostRestoreTestReasonWrongMasterKey      HostRestoreTestReasonCode = "wrong_master_key"
+)
+
+// Defines values for HostRestoreTestRecordResult.
+const (
+	HostRestoreTestFailed HostRestoreTestRecordResult = "failed"
+	HostRestoreTestPassed HostRestoreTestRecordResult = "passed"
+)
+
+// Defines values for HostRestoreTestSkipReasonCode.
+const (
+	HostRestoreTestSkipAPIUnavailable     HostRestoreTestSkipReasonCode = "api_unavailable"
+	HostRestoreTestSkipBackupRunning      HostRestoreTestSkipReasonCode = "backup_running"
+	HostRestoreTestSkipDiskSpaceLow       HostRestoreTestSkipReasonCode = "disk_space_low"
+	HostRestoreTestSkipExternalDatabase   HostRestoreTestSkipReasonCode = "external_database"
+	HostRestoreTestSkipIdentifiersRefused HostRestoreTestSkipReasonCode = "identifiers_refused"
+	HostRestoreTestSkipNoBackup           HostRestoreTestSkipReasonCode = "no_backup"
+	HostRestoreTestSkipRestoreRunning     HostRestoreTestSkipReasonCode = "restore_running"
+	HostRestoreTestSkipUpgradeRunning     HostRestoreTestSkipReasonCode = "upgrade_running"
 )
 
 // Defines values for HostUpgradeGatewayFindingKind.
@@ -7002,6 +7045,17 @@ type HealthResponse struct {
 // HealthResponseStatus Liveness status.
 type HealthResponseStatus string
 
+// HostBackupAlertOrganization The one organization that receives backup alerts (BKP-UX-3 D9).
+type HostBackupAlertOrganization struct {
+	Id   openapi_types.UUID `json:"id"`
+	Name string             `json:"name"`
+}
+
+// HostBackupAlertOrganizationInput defines model for HostBackupAlertOrganizationInput.
+type HostBackupAlertOrganizationInput struct {
+	OrganizationId openapi_types.UUID `json:"organization_id"`
+}
+
 // HostBackupItem defines model for HostBackupItem.
 type HostBackupItem struct {
 	// Kind `pre_upgrade`: taken by an upgrade before it changed anything. `pre_restore`: the safety backup a restore takes of the database it is about to replace.
@@ -7022,6 +7076,15 @@ type HostBackupItemKind string
 // HostBackupReasonCode Why a backup did not finish. A reason the control plane does not know is reported as `backup_failed`.
 type HostBackupReasonCode string
 
+// HostBackupRestoreTest How often the server restores its newest verified backup into a temporary database to prove it restores (BKP-UX-3 D5). Until it is saved: `weekly` while scheduled backups are on, `off` when they are off.
+type HostBackupRestoreTest string
+
+// HostBackupRestoreTestInput defines model for HostBackupRestoreTestInput.
+type HostBackupRestoreTestInput struct {
+	// RestoreTest How often the server restores its newest verified backup into a temporary database to prove it restores (BKP-UX-3 D5). Until it is saved: `weekly` while scheduled backups are on, `off` when they are off.
+	RestoreTest HostBackupRestoreTest `json:"restore_test"`
+}
+
 // HostBackupSchedule How often the server takes a verified backup by itself (the saved deployment setting; `daily` until it is changed). `off`: no backup is taken automatically.
 type HostBackupSchedule string
 
@@ -7036,6 +7099,9 @@ type HostBackupScheduleInput struct {
 
 // HostBackups defines model for HostBackups.
 type HostBackups struct {
+	// AlertOrganization The one organization that receives backup alerts (BKP-UX-3 D9).
+	AlertOrganization *HostBackupAlertOrganization `json:"alert_organization,omitempty"`
+
 	// Available Whether a backup can be requested from the console. False when this installation has no host runner bridge (only `schedule` and `keep` are then meaningful), and when the server says its request unit is not installed or not enabled; the server's backups are still listed in that case.
 	Available bool `json:"available"`
 
@@ -7062,11 +7128,20 @@ type HostBackups struct {
 		Dump *string `json:"dump,omitempty"`
 	} `json:"last_restore,omitempty"`
 
+	// LastRestoreTest The last completed restore test.
+	LastRestoreTest *HostRestoreTestRecord `json:"last_restore_test,omitempty"`
+
+	// LastRestoreTestSkip The last restore test that did not run, when it is newer than the last completed one.
+	LastRestoreTestSkip *HostRestoreTestSkip `json:"last_restore_test_skip,omitempty"`
+
 	// LastSuccessAt When the newest verified backup finished.
 	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
 
 	// ReasonCode Why a backup did not finish. A reason the control plane does not know is reported as `backup_failed`.
 	ReasonCode *HostBackupReasonCode `json:"reason_code,omitempty"`
+
+	// RestoreTest How often the server restores its newest verified backup into a temporary database to prove it restores (BKP-UX-3 D5). Until it is saved: `weekly` while scheduled backups are on, `off` when they are off.
+	RestoreTest HostBackupRestoreTest `json:"restore_test"`
 
 	// Schedule How often the server takes a verified backup by itself (the saved deployment setting; `daily` until it is changed). `off`: no backup is taken automatically.
 	Schedule HostBackupSchedule `json:"schedule"`
@@ -7086,6 +7161,37 @@ type HostBackupsState string
 
 // HostBackupsTimer The daily timer on the server that runs the schedule. `on`: it runs. `off`: it is installed and an operator disabled it. `unavailable`: scheduled backups cannot run on this server. Absent until the host has written its index.
 type HostBackupsTimer string
+
+// HostRestoreTestReasonCode Why a restore test failed. A reason the control plane does not know is reported as `restore_failed`.
+type HostRestoreTestReasonCode string
+
+// HostRestoreTestRecord The last completed restore test.
+type HostRestoreTestRecord struct {
+	// At When it finished.
+	At time.Time `json:"at"`
+
+	// Dump File name of the dump it restored. Never a path.
+	Dump            *string `json:"dump,omitempty"`
+	DurationSeconds *int    `json:"duration_seconds,omitempty"`
+
+	// ReasonCode Why a restore test failed. A reason the control plane does not know is reported as `restore_failed`.
+	ReasonCode *HostRestoreTestReasonCode  `json:"reason_code,omitempty"`
+	Result     HostRestoreTestRecordResult `json:"result"`
+}
+
+// HostRestoreTestRecordResult defines model for HostRestoreTestRecord.Result.
+type HostRestoreTestRecordResult string
+
+// HostRestoreTestSkip The last restore test that did not run, when it is newer than the last completed one.
+type HostRestoreTestSkip struct {
+	At time.Time `json:"at"`
+
+	// ReasonCode Why a restore test did not run.
+	ReasonCode HostRestoreTestSkipReasonCode `json:"reason_code"`
+}
+
+// HostRestoreTestSkipReasonCode Why a restore test did not run.
+type HostRestoreTestSkipReasonCode string
 
 // HostUpgradeGatewayFinding defines model for HostUpgradeGatewayFinding.
 type HostUpgradeGatewayFinding struct {
@@ -11415,6 +11521,12 @@ type UpdateAITransportSettingsJSONRequestBody = AITransportSettings
 // UpdateAppAccessDomainsJSONRequestBody defines body for UpdateAppAccessDomains for application/json ContentType.
 type UpdateAppAccessDomainsJSONRequestBody = AppAccessDomainsInput
 
+// UpdateHostBackupAlertOrganizationJSONRequestBody defines body for UpdateHostBackupAlertOrganization for application/json ContentType.
+type UpdateHostBackupAlertOrganizationJSONRequestBody = HostBackupAlertOrganizationInput
+
+// UpdateHostBackupRestoreTestJSONRequestBody defines body for UpdateHostBackupRestoreTest for application/json ContentType.
+type UpdateHostBackupRestoreTestJSONRequestBody = HostBackupRestoreTestInput
+
 // UpdateHostBackupScheduleJSONRequestBody defines body for UpdateHostBackupSchedule for application/json ContentType.
 type UpdateHostBackupScheduleJSONRequestBody = HostBackupScheduleInput
 
@@ -12358,6 +12470,16 @@ type ClientInterface interface {
 
 	// RequestHostBackup request
 	RequestHostBackup(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateHostBackupAlertOrganizationWithBody request with any body
+	UpdateHostBackupAlertOrganizationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateHostBackupAlertOrganization(ctx context.Context, body UpdateHostBackupAlertOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateHostBackupRestoreTestWithBody request with any body
+	UpdateHostBackupRestoreTestWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateHostBackupRestoreTest(ctx context.Context, body UpdateHostBackupRestoreTestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateHostBackupScheduleWithBody request with any body
 	UpdateHostBackupScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -14756,6 +14878,54 @@ func (c *Client) GetHostBackups(ctx context.Context, reqEditors ...RequestEditor
 
 func (c *Client) RequestHostBackup(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRequestHostBackupRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateHostBackupAlertOrganizationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateHostBackupAlertOrganizationRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateHostBackupAlertOrganization(ctx context.Context, body UpdateHostBackupAlertOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateHostBackupAlertOrganizationRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateHostBackupRestoreTestWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateHostBackupRestoreTestRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateHostBackupRestoreTest(ctx context.Context, body UpdateHostBackupRestoreTestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateHostBackupRestoreTestRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -24804,6 +24974,86 @@ func NewRequestHostBackupRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewUpdateHostBackupAlertOrganizationRequest calls the generic UpdateHostBackupAlertOrganization builder with application/json body
+func NewUpdateHostBackupAlertOrganizationRequest(server string, body UpdateHostBackupAlertOrganizationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateHostBackupAlertOrganizationRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewUpdateHostBackupAlertOrganizationRequestWithBody generates requests for UpdateHostBackupAlertOrganization with any type of body
+func NewUpdateHostBackupAlertOrganizationRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/backups/alert-organization")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUpdateHostBackupRestoreTestRequest calls the generic UpdateHostBackupRestoreTest builder with application/json body
+func NewUpdateHostBackupRestoreTestRequest(server string, body UpdateHostBackupRestoreTestJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateHostBackupRestoreTestRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewUpdateHostBackupRestoreTestRequestWithBody generates requests for UpdateHostBackupRestoreTest with any type of body
+func NewUpdateHostBackupRestoreTestRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/backups/restore-test")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -50919,6 +51169,16 @@ type ClientWithResponsesInterface interface {
 	// RequestHostBackupWithResponse request
 	RequestHostBackupWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RequestHostBackupResponse, error)
 
+	// UpdateHostBackupAlertOrganizationWithBodyWithResponse request with any body
+	UpdateHostBackupAlertOrganizationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateHostBackupAlertOrganizationResponse, error)
+
+	UpdateHostBackupAlertOrganizationWithResponse(ctx context.Context, body UpdateHostBackupAlertOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateHostBackupAlertOrganizationResponse, error)
+
+	// UpdateHostBackupRestoreTestWithBodyWithResponse request with any body
+	UpdateHostBackupRestoreTestWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateHostBackupRestoreTestResponse, error)
+
+	UpdateHostBackupRestoreTestWithResponse(ctx context.Context, body UpdateHostBackupRestoreTestJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateHostBackupRestoreTestResponse, error)
+
 	// UpdateHostBackupScheduleWithBodyWithResponse request with any body
 	UpdateHostBackupScheduleWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateHostBackupScheduleResponse, error)
 
@@ -53407,6 +53667,52 @@ func (r RequestHostBackupResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r RequestHostBackupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateHostBackupAlertOrganizationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *HostBackups
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateHostBackupAlertOrganizationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateHostBackupAlertOrganizationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateHostBackupRestoreTestResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *HostBackups
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateHostBackupRestoreTestResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateHostBackupRestoreTestResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -65660,6 +65966,40 @@ func (c *ClientWithResponses) RequestHostBackupWithResponse(ctx context.Context,
 	return ParseRequestHostBackupResponse(rsp)
 }
 
+// UpdateHostBackupAlertOrganizationWithBodyWithResponse request with arbitrary body returning *UpdateHostBackupAlertOrganizationResponse
+func (c *ClientWithResponses) UpdateHostBackupAlertOrganizationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateHostBackupAlertOrganizationResponse, error) {
+	rsp, err := c.UpdateHostBackupAlertOrganizationWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateHostBackupAlertOrganizationResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateHostBackupAlertOrganizationWithResponse(ctx context.Context, body UpdateHostBackupAlertOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateHostBackupAlertOrganizationResponse, error) {
+	rsp, err := c.UpdateHostBackupAlertOrganization(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateHostBackupAlertOrganizationResponse(rsp)
+}
+
+// UpdateHostBackupRestoreTestWithBodyWithResponse request with arbitrary body returning *UpdateHostBackupRestoreTestResponse
+func (c *ClientWithResponses) UpdateHostBackupRestoreTestWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateHostBackupRestoreTestResponse, error) {
+	rsp, err := c.UpdateHostBackupRestoreTestWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateHostBackupRestoreTestResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateHostBackupRestoreTestWithResponse(ctx context.Context, body UpdateHostBackupRestoreTestJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateHostBackupRestoreTestResponse, error) {
+	rsp, err := c.UpdateHostBackupRestoreTest(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateHostBackupRestoreTestResponse(rsp)
+}
+
 // UpdateHostBackupScheduleWithBodyWithResponse request with arbitrary body returning *UpdateHostBackupScheduleResponse
 func (c *ClientWithResponses) UpdateHostBackupScheduleWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateHostBackupScheduleResponse, error) {
 	rsp, err := c.UpdateHostBackupScheduleWithBody(ctx, contentType, body, reqEditors...)
@@ -72929,6 +73269,72 @@ func ParseRequestHostBackupResponse(rsp *http.Response) (*RequestHostBackupRespo
 			return nil, err
 		}
 		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateHostBackupAlertOrganizationResponse parses an HTTP response from a UpdateHostBackupAlertOrganizationWithResponse call
+func ParseUpdateHostBackupAlertOrganizationResponse(rsp *http.Response) (*UpdateHostBackupAlertOrganizationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateHostBackupAlertOrganizationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest HostBackups
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateHostBackupRestoreTestResponse parses an HTTP response from a UpdateHostBackupRestoreTestWithResponse call
+func ParseUpdateHostBackupRestoreTestResponse(rsp *http.Response) (*UpdateHostBackupRestoreTestResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateHostBackupRestoreTestResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest HostBackups
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error

@@ -29,8 +29,15 @@ export function backupScheduleLabel(schedule: string | undefined): string {
   return BACKUP_SCHEDULES.find((entry) => entry.value === schedule)?.label ?? "Daily";
 }
 
-/** How old the newest verified backup may be before the line is a warning, in days. */
-const STALE_AFTER_DAYS: Record<string, number> = { daily: 2, weekly: 9, monthly: 33 };
+/**
+ * How old the newest verified backup may be before the line is a warning: the schedule's interval plus
+ * its grace, the same as the "Backups are overdue" alert (BKP-UX-3 D12).
+ */
+const STALE_AFTER: Record<string, { hours: number; words: string }> = {
+  daily: { hours: 36, words: "36 hours" },
+  weekly: { hours: 9 * 24, words: "9 days" },
+  monthly: { hours: 33 * 24, words: "33 days" },
+};
 
 export const SCHEDULE_OFF_WARNING = "No backup will be taken automatically. Take one before every change you could not undo.";
 
@@ -120,8 +127,8 @@ export function backupStatusLine(backups: Pick<HostBackups, "state" | "schedule"
   if (backups.state === "failed") return { tone: "problem", role: "alert", text: `The last backup failed: ${backupFailureSentence(backups.reason_code || backups.last_failure?.reason_code)}`, last };
   if (backups.schedule === "off") return { tone: "warning", role: "status", text: "Scheduled backups are off.", last };
   if (backups.timer === "off" || backups.timer === "unavailable") return { tone: "warning", role: "alert", text: `The schedule is set to ${backupScheduleLabel(backups.schedule)}, and nothing on this server runs it.`, last };
-  const days = STALE_AFTER_DAYS[backups.schedule ?? "daily"] ?? STALE_AFTER_DAYS.daily;
-  if (!known || now - taken > days * 24 * 3600 * 1000) return { tone: "warning", role: "alert", text: `No verified backup in the last ${days} days.`, last };
+  const stale = STALE_AFTER[backups.schedule ?? "daily"] ?? STALE_AFTER.daily;
+  if (!known || now - taken > stale.hours * 3600 * 1000) return { tone: "warning", role: "alert", text: `No verified backup in the last ${stale.words}.`, last };
   return { tone: "ok", role: "status", text: last, last: "" };
 }
 
