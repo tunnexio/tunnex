@@ -124,14 +124,111 @@ Deployment names are the chart's; `tunnex.yml` replaces `docker-compose.yml`.
 
 The finished upgrade's Details show the backup directory with the file names.
 
+### D9. A verified backup every day, without anyone asking
+
+The founder's instruction for this story: do what an enterprise product does,
+and make it easy for the customer. A product that holds a company's access
+policy takes its own backups.
+
+- `install.sh` installs `tunnex-backup.service` and `tunnex-backup.timer`
+  beside the upgrade runner units; an upgrade to this release adopts them on an
+  existing install through the same privileged copy step that updates the
+  helper. The timer runs once a day at a randomised time and runs
+  `upgrade.sh --backup --scheduled`.
+- It is on by default. `systemctl disable --now tunnex-backup.timer` turns it
+  off; the console then says that backups are not scheduled.
+- A scheduled backup is skipped while an upgrade or a restore is running.
+- Where the runner is not available (no systemd, private local bundle), nothing
+  is scheduled and the console says so; `./upgrade.sh --backup` still works.
+
+### D10. Scheduled backups are kept for a week; nothing else is deleted
+
+- After a successful scheduled backup, scheduled backups beyond the newest
+  `TUNNEX_BACKUP_KEEP` (default 7, minimum 1, read from `.env`) are deleted,
+  dump and manifest together.
+- Manual and pre-upgrade backups are never deleted by the product.
+- Before dumping, a backup refuses with `disk_space_low` when the backups
+  filesystem has less free space than twice the size of the newest dump (or
+  256 MB when there is none). A full disk must not be how an operator learns
+  that backups exist.
+
+### D11. The host tells the control plane what backups exist
+
+The API container cannot see the backups directory, and must not: it would be a
+way to read the database from the network. The host writes an index instead,
+into the status directory the API already mounts read-only.
+
+`upgrade-state/status/backups`, written atomically (`.next` then `mv`), mode
+0644, after every backup attempt (manual, scheduled, pre-upgrade), every prune
+and every restore. Lines are `key=value`; values match
+`[A-Za-z0-9:_.+Z/-]*`:
+
+```
+dir=/opt/tunnex/backups
+schedule=daily            # daily | off | unavailable
+keep=7
+state=idle                # idle | running | failed
+reason_code=              # set when state=failed
+updated_at=2026-12-13T10:00:00Z
+last_success_at=2026-12-13T10:00:00Z
+last_failure_at=
+last_failure_reason=
+item=tunnex-20261213T100000Z-scheduled.dump|scheduled|2026-12-13T10:00:00Z|18234511|verified
+```
+
+- `item` repeats, newest first, at most 20. The third field of the file name
+  gives the kind: `manual`, `scheduled`, or a request id (kind `pre_upgrade`).
+- Failure reason codes: `backup_failed`, `backup_empty`,
+  `backup_verification_failed`, `disk_space_low`, `database_unreachable`,
+  `upgrade_running`.
+- No path other than `dir`, no host name, no secret, no key fingerprint.
+
+"Back up now" from the console uses the same bridge as the upgrade: the API
+writes `upgrade-state/requests/backup-request` with `request_id`,
+`requested_by` and `created_at` (the upgrade request's character set, at most
+4096 bytes), a second systemd path unit starts the runner, and the runner runs
+`upgrade.sh --backup` and removes the request. The request carries no
+parameter: it cannot name a file, a directory or a command.
+
+API, for a deployment administrator (the authorisation of `GET
+/api/v1/admin/upgrade`):
+
+- `GET /api/v1/admin/backups` returns `available`, `directory`, `schedule`,
+  `keep`, `state`, `reason_code`, `last_success_at`, `last_failure`
+  (`at`, `reason_code`), and `items` (`name`, `kind`, `taken_at`,
+  `size_bytes`, `verified`).
+- `POST /api/v1/admin/backups` asks for a backup now: 202 with the same body;
+  409 `backup_running` or `upgrade_running`; 429 `rate_limited` (one request in
+  ten minutes for the deployment); 503 `host_backup_unavailable`. It is
+  recorded in the audit log.
+- There is no download, no restore and no delete in the API.
+
+### D12. Settings has a Backups section
+
+Under Settings, Installation: "Backups".
+
+- One line of state: "Last verified backup: 3 hours ago", or "No verified
+  backup in the last 2 days" (warning), or "The last backup failed: <sentence
+  for the reason>", or "Backups are not scheduled on this server."
+- Where they are (`directory`), how many scheduled ones are kept, and the list:
+  time, kind (Scheduled, Manual, Before upgrade), size.
+- "Back up now", with progress and the result in place.
+- The master key, said once and plainly: a backup cannot be restored without
+  it, it is not in the backup, and the command that exports it, to copy.
+- "Restore" is not a button. The section shows the command and links to the
+  guide: a restore replaces the database and belongs on the server, in front
+  of the person doing it.
+- Without the host bridge the section explains what is unavailable and shows
+  the command line.
+
 ## Found and not changed here
 
 - No API or console button to take, list or download backups: downloading the
   dump from the browser is a way to take the database off the server.
-- No retention: backups are never deleted. Deleting them silently would
-  surprise the operator; the docs say how to prune.
+- Manual and pre-upgrade backups are never pruned; the docs say how.
 - Redis is not backed up; sessions are recreated by signing in again.
-- No scheduled backups and no Helm CronJob.
+- Kubernetes: no CronJob in the chart; the guide gives the commands.
+- No alert rule for a stale or failed backup; the Settings section says it.
 - `backup_state` in `/meta` stays a constant.
 - Copying backups off the host is the operator's.
 
