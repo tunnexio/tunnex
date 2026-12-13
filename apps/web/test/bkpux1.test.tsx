@@ -62,6 +62,7 @@ beforeEach(() => {
   mocks.put.mockImplementation(async (path: string) => { throw new Error(`unexpected PUT ${path}`); });
   mocks.get.mockImplementation(async (path: string) => {
     if (path === "/api/v1/admin/backups") return mocks.backupsError ?? { data: mocks.backups };
+    if (path === "/api/v1/admin/backups/destination") return { data: { configured: false, provider: "none", credentials_configured: false, lock_days: 0, keep_in_cloud: 0 } };
     if (path === "/api/v1/admin/upgrade") return { data: mocks.host };
     if (path === "/api/v1/meta") return { data: mocks.meta };
     if (path === "/api/v1/admin/upgrade/readiness") return { error: { error: { code: "x" } } };

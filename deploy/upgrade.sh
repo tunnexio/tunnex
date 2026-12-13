@@ -12,7 +12,7 @@ for _bk_arg in "$@"; do
         echo "error: --directory $_bk_arg is not a directory" >&2; exit 2; }
       unset TUNNEX_ENV_FILE TUNNEX_COMPOSE_FILE
       _bk_prev=; continue ;;
-    --manifest|--public-key|--airgap|--expected-source-sha|--expected-sequence|--note|--export-key|--restore|--manifest-file)
+    --manifest|--public-key|--airgap|--expected-source-sha|--expected-sequence|--note|--export-key|--restore|--manifest-file|--fetch|--destination-file)
       _bk_prev=; continue ;;
   esac
   _bk_prev=$_bk_arg
@@ -392,6 +392,9 @@ RESTORE_DUMP=
 RESTORE_MANIFEST=
 RESTORE_API_RUNNING=false
 RESTORE_SAFETY_BACKUP=true
+# BKP-UX-2: cloud copies.
+CLOUD_FETCH_NAME=
+CLOUD_DEST_FILE=
 UPGRADE_OPTION=false
 MODE_OPTION=false
 usage() {
@@ -400,6 +403,8 @@ usage() {
     echo "       upgrade.sh --backup [--note TEXT] [--directory DIR]"
     echo "       upgrade.sh --export-key FILE [--directory DIR]"
     echo "       upgrade.sh --restore DUMP --manifest-file MANIFEST [--apply] [--no-safety-backup] [--directory DIR]"
+    echo "       upgrade.sh --list-cloud [--destination-file FILE] [--directory DIR]"
+    echo "       upgrade.sh --fetch NAME [--destination-file FILE] [--directory DIR]"
   } >&2
   exit 2
 }
@@ -423,6 +428,10 @@ while [ "$#" -gt 0 ]; do
     --no-safety-backup) RESTORE_SAFETY_BACKUP=false; MODE_OPTION=true; shift;;
     --directory) [ "$#" -ge 2 ] || usage; MODE_OPTION=true; shift 2;;
     --install-backup-units) set_mode install-backup-units; shift;;
+    # BKP-UX-2
+    --list-cloud) set_mode list-cloud; shift;;
+    --fetch) [ "$#" -ge 2 ] || usage; set_mode fetch; CLOUD_FETCH_NAME=$2; shift 2;;
+    --destination-file) [ "$#" -ge 2 ] || usage; CLOUD_DEST_FILE=$2; MODE_OPTION=true; shift 2;;
     *) usage;;
   esac
 done
@@ -434,6 +443,7 @@ else
   [ "$APPLY" = false ] || [ "$MODE" = restore ] || usage
   [ "$MODE" = backup ] || { [ "$BACKUP_SCHEDULED" = false ] && [ -z "$BACKUP_NOTE" ]; } || usage
   [ "$MODE" = restore ] || { [ -z "$RESTORE_MANIFEST" ] && [ "$RESTORE_SAFETY_BACKUP" = true ]; } || usage
+  [ "$MODE" = fetch ] || [ "$MODE" = list-cloud ] || [ -z "$CLOUD_DEST_FILE" ] || usage
 fi
 case "$EXPECTED_SOURCE_SHA" in ''|*[!0-9a-f]*) [ -z "$EXPECTED_SOURCE_SHA" ] || usage ;; esac
 [ -z "$EXPECTED_SOURCE_SHA" ] || [ "${#EXPECTED_SOURCE_SHA}" -eq 40 ] || usage
@@ -1011,6 +1021,7 @@ backup_mode() {
         write_backup_index keep
         BACKUP_MODE_DONE=true
         echo "scheduled backup not due: the schedule is $BACKUP_SET_SCHEDULE and the newest scheduled backup is $_bm_age days old"
+        cloud_after_backup
         exit 0
       fi
     else
@@ -1047,6 +1058,7 @@ backup_mode() {
     fi
   fi
   master_key_reminder
+  cloud_after_backup
   exit 0
 }
 
@@ -1515,11 +1527,643 @@ install_units_mode() {
   exit 0
 }
 
+# BEGIN BKP-UX-2 CLOUD COPY
+# After a verified backup the host asks backupctl, in the API container, to
+# copy it to the cloud destination set in Settings, Backups. backupctl
+# encrypts each file with a key derived from the master key before it leaves
+# the server. A copy never fails the backup and never holds the backup lock:
+# an upgrade, a restore and the next backup are never kept waiting for it.
+CLOUD_STATE_FILE="$BACKUP_DIR/.cloud-state"
+# F4: the copy's state for the control plane is its own file beside the index,
+# written only by the holder of the copy lock, never by the index's writers.
+CLOUD_STATUS_FILE=${TUNNEX_BACKUP_CLOUD_STATUS_FILE:-${BACKUP_INDEX%/*}/backups-cloud}
+# F3: the record keeps one line per backup still on disk (and the scheduled
+# copies keep-in-cloud may still delete); this bound is far above any real one
+# (90 scheduled kept locally, plus manual and pre-upgrade backups).
+CLOUD_STATE_MAX=2000
+CLOUD_LOCK="$BACKUP_DIR/.cloud.lock.d"
+CLOUD_LOCK_HELD=false
+CLOUD_UPLOADING=false
+CLOUD_HEARTBEAT_PID=
+# At most this many backups are copied in one run, newest first.
+CLOUD_PER_RUN=3
+CLOUD_REASON=
+CLOUD_SENTENCE=
+CLOUD_OUT=
+# A backup file name this helper writes, and nothing else: the only names that
+# may reach backupctl or the cloud.
+cloud_name_ok() {
+  case "$1" in
+    *[!A-Za-z0-9_.-]*|'') return 1 ;;
+  esac
+  [ "${#1}" -le 128 ] || return 1
+  case "$1" in
+    tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-*) ;;
+    *) return 1 ;;
+  esac
+  _cn_rest=${1#tunnex-????????T??????Z-}
+  case "$_cn_rest" in
+    *.manifest.json) _cn_rest=${_cn_rest%.manifest.json} ;;
+    *.dump) _cn_rest=${_cn_rest%.dump} ;;
+    *) return 1 ;;
+  esac
+  case "$_cn_rest" in
+    *-[1-9]|*-[1-9][0-9]|*-[1-9][0-9][0-9]|*-[1-9][0-9][0-9][0-9]) _cn_kind=${_cn_rest%-*} ;;
+    *) _cn_kind=$_cn_rest ;;
+  esac
+  case "$_cn_kind" in
+    manual|scheduled|prerestore) return 0 ;;
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;;
+  esac
+  return 1
+}
+cloud_time_ok() {
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+  esac
+  return 1
+}
+cloud_reason_ok() {
+  case "$1" in
+    cloud_denied|cloud_not_found|cloud_unreachable|cloud_too_large|cloud_integrity_failed|cloud_key_mismatch|cloud_failed) return 0 ;;
+    cloud_destination_invalid|cloud_too_many_objects|cloud_lock_unavailable|cloud_multipart_denied) return 0 ;;
+  esac
+  return 1
+}
+# The record of what this server copied, for one destination:
+#   destination|ID            which destination (backupctl destination-id)
+#   uploaded|NAME|TIME        dump and manifest confirmed in the cloud
+#   removed|NAME|TIME         deleted there by keep-in-cloud: never copied again
+#   retained|NAME|TIME        the store refused to delete it
+#   skipped|NAME|TIME         cloud_too_large: never tried again
+#   fetched|NAME|TIME         fetched from the cloud: never copied, never pruned
+#   last_success|TIME
+#   last_failure|TIME|REASON
+# Mode 0600, written whole, by the holder of the copy lock only.
+cloud_state_lines() { # KIND: the NAME|TIME pairs of that kind, valid only
+  [ -f "$CLOUD_STATE_FILE" ] || return 0
+  awk -F'|' -v k="$1" 'NF == 3 && $1 == k { print $2 "|" $3 }' "$CLOUD_STATE_FILE" | while IFS='|' read -r _sl_name _sl_at; do
+    cloud_name_ok "$_sl_name" && cloud_time_ok "$_sl_at" && printf '%s|%s\n' "$_sl_name" "$_sl_at"
+  done
+}
+cloud_state_value() { # last_success | last_failure | destination: the value after the kind
+  [ -f "$CLOUD_STATE_FILE" ] || return 0
+  awk -F'|' -v k="$1" '$1 == k { sub(/^[^|]*\|/, ""); v = $0 } END { if (v != "") print v }' "$CLOUD_STATE_FILE"
+}
+cloud_has() { # NAME: copied before, or deliberately not copied
+  [ -f "$CLOUD_STATE_FILE" ] || return 1
+  awk -F'|' -v n="$1" 'NF == 3 && $2 == n && ($1 == "uploaded" || $1 == "removed" || $1 == "retained" || $1 == "skipped" || $1 == "fetched") { f = 1 } END { exit !f }' "$CLOUD_STATE_FILE"
+}
+# F3: one line per backup still on disk; an uploaded scheduled copy is kept
+# after its file is gone, because keep-in-cloud may still have to delete it.
+cloud_state_compact() { # FILE
+  grep -E '^(last_success|last_failure|destination)\|' "$1" || true
+  awk -F'|' 'NF == 3 && ($1 == "uploaded" || $1 == "removed" || $1 == "retained" || $1 == "skipped" || $1 == "fetched")' "$1" |
+    while IFS='|' read -r _sc_kind _sc_name _sc_at; do
+      cloud_name_ok "$_sc_name" && cloud_time_ok "$_sc_at" || continue
+      if [ -f "$BACKUP_DIR/$_sc_name" ]; then :
+      elif [ "$_sc_kind" = uploaded ] && case "$_sc_name" in *-scheduled*) true ;; *) false ;; esac; then :
+      else continue
+      fi
+      printf '%s|%s|%s\n' "$_sc_kind" "$_sc_name" "$_sc_at"
+    done | LC_ALL=C sort -t'|' -k2,2r | head -"$CLOUD_STATE_MAX"
+}
+cloud_state_record() { # KIND NAME|ID|- [REASON]; the time is CLOUD_RECORD_AT or now
+  _sr_now=${CLOUD_RECORD_AT:-$(backup_now)}
+  _sr_next="$CLOUD_STATE_FILE.next.$$"
+  (
+    umask 077
+    {
+      if [ -f "$CLOUD_STATE_FILE" ]; then
+        case "$1" in
+          last_success|last_failure) awk -F'|' -v k="$1" '$1 != k' "$CLOUD_STATE_FILE" ;;
+          destination) ;; # another destination: a fresh record
+          adopt) awk -F'|' '$1 != "destination"' "$CLOUD_STATE_FILE" ;;
+          *) awk -F'|' -v n="$2" '!(NF == 3 && $2 == n)' "$CLOUD_STATE_FILE" ;;
+        esac
+      fi
+      case "$1" in
+        last_success) printf 'last_success|%s\n' "$_sr_now" ;;
+        last_failure) printf 'last_failure|%s|%s\n' "$_sr_now" "$3" ;;
+        destination|adopt) printf 'destination|%s\n' "$2" ;;
+        *) printf '%s|%s|%s\n' "$1" "$2" "$_sr_now" ;;
+      esac
+    } >"$_sr_next.all" && cloud_state_compact "$_sr_next.all" >"$_sr_next" &&
+      chmod 0600 "$_sr_next" && mv -f "$_sr_next" "$CLOUD_STATE_FILE"
+    _sr_status=$?
+    rm -f "$_sr_next" "$_sr_next.all"
+    exit "$_sr_status"
+  ) || echo "warning: the record of cloud copies could not be updated ($CLOUD_STATE_FILE)" >&2
+}
+# F2: the record belongs to one destination. Another destination starts a
+# fresh one: the backups on this server are copied to it, and the console
+# stops saying "In the cloud" until they are.
+cloud_set_destination() { # ID
+  _sd_have=$(cloud_state_value destination)
+  [ "$_sd_have" != "$1" ] || return 0
+  if [ -n "$_sd_have" ]; then
+    cloud_state_record destination "$1"
+    echo 'cloud copy: the destination changed; the backups on this server are copied to the new one'
+  else
+    cloud_state_record adopt "$1"
+  fi
+}
+cloud_lock_live() {
+  _cl_pid=$(cat "$CLOUD_LOCK/pid" 2>/dev/null || true)
+  case "$_cl_pid" in ''|*[!0-9]*) return 1 ;; esac
+  _cl_boot=$(cat "$CLOUD_LOCK/boot" 2>/dev/null || true)
+  _cl_now=$(backup_boot_id)
+  { [ -z "$_cl_now" ] || [ -z "$_cl_boot" ] || [ "$_cl_boot" = "$_cl_now" ]; } && kill -0 "$_cl_pid" 2>/dev/null
+}
+cloud_status_lines() {
+  _ci_state=idle
+  # Uploading: this copy says so, or another process holds the copy lock.
+  if [ "$CLOUD_UPLOADING" = true ]; then
+    _ci_state=uploading
+  elif [ "$CLOUD_LOCK_HELD" != true ] && cloud_lock_live; then
+    _ci_state=uploading
+  fi
+  _ci_success=$(cloud_state_value last_success)
+  cloud_time_ok "$_ci_success" || _ci_success=
+  _ci_failure=$(cloud_state_value last_failure)
+  _ci_fail_at=${_ci_failure%%|*}
+  _ci_fail_reason=${_ci_failure#*|}
+  cloud_time_ok "$_ci_fail_at" && cloud_reason_ok "$_ci_fail_reason" || { _ci_fail_at=; _ci_fail_reason=; }
+  printf 'cloud_state=%s\n' "$_ci_state"
+  printf 'cloud_updated_at=%s\n' "$(backup_now)"
+  printf 'cloud_last_success_at=%s\n' "$_ci_success"
+  printf 'cloud_last_failure_at=%s\n' "$_ci_fail_at"
+  printf 'cloud_last_failure_reason=%s\n' "$_ci_fail_reason"
+  # Only backups still on this server: the list the console shows.
+  cloud_state_lines uploaded | LC_ALL=C sort -r | while IFS='|' read -r _ci_name _ci_at; do
+    case "$_ci_name" in *.dump) ;; *) continue ;; esac
+    [ -f "$BACKUP_DIR/$_ci_name" ] || continue
+    printf 'cloud_item=%s|%s\n' "$_ci_name" "$_ci_at"
+  done | head -20
+}
+# write_cloud_status [SUFFIX]: the copy's state file for the control plane,
+# written atomically, only once this server has a record.
+write_cloud_status() {
+  [ -d "${CLOUD_STATUS_FILE%/*}" ] && [ -f "$CLOUD_STATE_FILE" ] || return 0
+  _ws_next="$CLOUD_STATUS_FILE.next.${1:-$$}"
+  if cloud_status_lines >"$_ws_next" 2>/dev/null && chmod 0644 "$_ws_next" && mv -f "$_ws_next" "$CLOUD_STATUS_FILE"; then
+    return 0
+  fi
+  rm -f "$_ws_next" 2>/dev/null || true
+  echo "warning: the cloud copy state for the dashboard could not be updated ($CLOUD_STATUS_FILE)" >&2
+}
+cloud_lock_acquire() {
+  _ca_try=0
+  while [ "$_ca_try" -lt 3 ]; do
+    if mkdir "$CLOUD_LOCK" 2>/dev/null; then
+      backup_boot_id >"$CLOUD_LOCK/boot"
+      printf '%s\n' "$$" >"$CLOUD_LOCK/pid"
+      CLOUD_LOCK_HELD=true
+      return 0
+    fi
+    cloud_lock_live && return 1
+    _ca_stale="$CLOUD_LOCK.stale.$$"
+    if mv "$CLOUD_LOCK" "$_ca_stale" 2>/dev/null; then
+      rm -rf "${_ca_stale:?}"
+    fi
+    _ca_try=$((_ca_try + 1))
+  done
+  return 1
+}
+cloud_lock_release() {
+  [ "$CLOUD_LOCK_HELD" = true ] || return 0
+  rm -rf "${CLOUD_LOCK:?}"
+  CLOUD_LOCK_HELD=false
+}
+# While a copy runs its state file is refreshed about once a minute, so the
+# control plane can tell a long copy from a dead one. The index is not touched.
+cloud_heartbeat_start() {
+  [ -d "${CLOUD_STATUS_FILE%/*}" ] && [ -f "$CLOUD_STATE_FILE" ] || return 0
+  (
+    _ch_sleep=
+    trap 'kill "$_ch_sleep" 2>/dev/null; exit 0' TERM INT
+    while :; do
+      sleep 60 &
+      _ch_sleep=$!
+      wait "$_ch_sleep" || exit 0
+      kill -0 "$$" 2>/dev/null || exit 0
+      write_cloud_status heartbeat
+    done
+  ) &
+  CLOUD_HEARTBEAT_PID=$!
+}
+cloud_heartbeat_stop() {
+  [ -n "$CLOUD_HEARTBEAT_PID" ] || return 0
+  kill "$CLOUD_HEARTBEAT_PID" 2>/dev/null || true
+  wait "$CLOUD_HEARTBEAT_PID" 2>/dev/null || true
+  CLOUD_HEARTBEAT_PID=
+}
+# cloud_backupctl SUBCOMMAND [ARGS...]: run backupctl in the API container,
+# and in a one-off container of its image when the API is not running (a new
+# server). Standard input is the caller's. Sets CLOUD_STATUS to backupctl's
+# exit code (0, 2, 3, 4, 64) or 1 when it could not run at all, and
+# CLOUD_REASON / CLOUD_SENTENCE from its refusal. Its output goes to CLOUD_OUT.
+cloud_backupctl() {
+  _cb_err="$CLOUD_OUT.err"
+  CLOUD_STATUS=0
+  if [ -n "$CLOUD_DEST_FILE" ]; then
+    compose exec -T api backupctl "$@" --destination-stdin <"$CLOUD_DEST_FILE" >"$CLOUD_OUT" 2>"$_cb_err" || CLOUD_STATUS=$?
+  else
+    compose exec -T api backupctl "$@" >"$CLOUD_OUT" 2>"$_cb_err" || CLOUD_STATUS=$?
+  fi
+  case "$CLOUD_STATUS" in
+    0|2|3|4|64) ;;
+    *) # The API container did not run it: try a one-off container.
+       if [ "${CLOUD_ONE_OFF:-false}" = true ]; then
+         CLOUD_STATUS=0
+         if [ -n "$CLOUD_DEST_FILE" ]; then
+           compose run --rm --no-deps --pull never -T --entrypoint backupctl api "$@" --destination-stdin <"$CLOUD_DEST_FILE" >"$CLOUD_OUT" 2>"$_cb_err" || CLOUD_STATUS=$?
+         else
+           compose run --rm --no-deps --pull never -T --entrypoint backupctl api "$@" >"$CLOUD_OUT" 2>"$_cb_err" || CLOUD_STATUS=$?
+         fi
+       fi
+       case "$CLOUD_STATUS" in 0|2|3|4|64) ;; *) CLOUD_STATUS=1 ;; esac ;;
+  esac
+  CLOUD_REASON=$(sed -n 's/^reason=\(cloud_[a-z_]*\)$/\1/p' "$_cb_err" | tail -1)
+  cloud_reason_ok "$CLOUD_REASON" || CLOUD_REASON=cloud_failed
+  # F11: backupctl's own last sentence (fixed text: never a secret or a
+  # provider answer), without Docker Compose's progress lines.
+  CLOUD_SENTENCE=$(LC_ALL=C tr -d '\000-\010\013-\037\177' <"$_cb_err" |
+    grep -v -E '^(reason=|time=|WARN\[|level=)|^[[:space:]]*$| (Container|Network|Volume|Image) ' | tail -1 | cut -c1-400)
+  [ -n "$CLOUD_SENTENCE" ] || CLOUD_SENTENCE=$(cloud_reason_sentence "$CLOUD_REASON")
+  printf '%s\n' "$CLOUD_REASON" >"$CLOUD_OUT.reason" 2>/dev/null || true
+  printf '%s\n' "$CLOUD_SENTENCE" >"$CLOUD_OUT.sentence" 2>/dev/null || true
+  rm -f "$_cb_err"
+  return "$CLOUD_STATUS"
+}
+cloud_reason_sentence() {
+  case "$1" in
+    cloud_denied) echo "The storage service refused the credentials. Check the access key and its permissions in Settings, Backups, Cloud copy." ;;
+    cloud_not_found) echo "The bucket or container does not exist, or this backup is not in it. Check the destination; ./upgrade.sh --list-cloud lists the backups in it." ;;
+    cloud_unreachable) echo "The storage service could not be reached from this server. Check the endpoint and this server's outbound network." ;;
+    cloud_too_large) echo "The backup is larger than a cloud copy can be (156 GiB)." ;;
+    cloud_integrity_failed) echo "The cloud copy is damaged or incomplete, or does not match its manifest." ;;
+    cloud_key_mismatch) echo "The master key of this server does not open the cloud copy." ;;
+    cloud_destination_invalid) echo "The saved cloud copy destination is no longer valid. Open Settings, Backups, Cloud copy and save it again." ;;
+    cloud_too_many_objects) echo "There are more objects under the prefix than Tunnex reads. Give the backups a prefix of their own." ;;
+    *) echo "The storage service did not accept the request. Check the destination in Settings, Backups, Cloud copy." ;;
+  esac
+}
+# cloud_upload_file NAME: stream one file of the backups directory.
+# A request from the console (an upgrade, or another backup) waits for the
+# runner that may be running this copy. The copy gives way to it.
+cloud_request_pending() {
+  [ -e "$DIR/upgrade-state/requests/request" ] || [ -L "$DIR/upgrade-state/requests/request" ] ||
+    [ -e "$DIR/upgrade-state/requests/backup-request" ] || [ -L "$DIR/upgrade-state/requests/backup-request" ]
+}
+# The file reaches backupctl through a FIFO fed by cat. When a request
+# arrives, cat is stopped: backupctl sees the stream end early, aborts the
+# upload, and exits. Sets CLOUD_INTERRUPTED when that happened.
+CLOUD_INTERRUPTED=false
+cloud_upload_file() {
+  _cu_size=$(wc -c <"$BACKUP_DIR/$1" 2>/dev/null | tr -d ' ')
+  case "$_cu_size" in ''|*[!0-9]*) CLOUD_STATUS=4 CLOUD_REASON=cloud_failed CLOUD_SENTENCE="$1 could not be read."; return 0 ;; esac
+  _cu_fifo="$CLOUD_OUT.fifo"
+  rm -f "$_cu_fifo"
+  if ! mkfifo -m 0600 "$_cu_fifo" 2>/dev/null; then
+    # No FIFO here: the copy runs to its end.
+    CLOUD_ONE_OFF=false cloud_backupctl upload --name "$1" --size "$_cu_size" <"$BACKUP_DIR/$1" || true
+    return 0
+  fi
+  CLOUD_ONE_OFF=false cloud_backupctl upload --name "$1" --size "$_cu_size" <"$_cu_fifo" &
+  _cu_up=$!
+  cat "$BACKUP_DIR/$1" >"$_cu_fifo" 2>/dev/null &
+  _cu_cat=$!
+  while kill -0 "$_cu_up" 2>/dev/null; do
+    if cloud_request_pending; then
+      CLOUD_INTERRUPTED=true
+      kill "$_cu_cat" 2>/dev/null || true
+      break
+    fi
+    sleep 5
+  done
+  wait "$_cu_cat" 2>/dev/null || true
+  CLOUD_STATUS=0
+  wait "$_cu_up" || CLOUD_STATUS=$?
+  rm -f "$_cu_fifo"
+  # The upload ran in a background process: its reason is read from its file.
+  case "$CLOUD_STATUS" in 0|3|64) ;; *) CLOUD_STATUS=4 ;; esac
+  CLOUD_REASON=$(cat "$CLOUD_OUT.reason" 2>/dev/null || true)
+  cloud_reason_ok "$CLOUD_REASON" || CLOUD_REASON=cloud_failed
+  CLOUD_SENTENCE=$(head -1 "$CLOUD_OUT.sentence" 2>/dev/null || true)
+  [ -n "$CLOUD_SENTENCE" ] || CLOUD_SENTENCE=$(cloud_reason_sentence "$CLOUD_REASON")
+  rm -f "$CLOUD_OUT.reason" "$CLOUD_OUT.sentence"
+}
+# The verified backups of this directory, newest first: a dump whose manifest
+# is in place (the manifest is moved in only after it verified).
+cloud_candidates() {
+  for _cc_file in "$BACKUP_DIR"/tunnex-*.dump; do
+    [ -f "$_cc_file" ] && [ ! -L "$_cc_file" ] || continue
+    _cc_name=${_cc_file##*/}
+    cloud_name_ok "$_cc_name" || continue
+    _cc_man="${_cc_name%.dump}.manifest.json"
+    [ -s "$BACKUP_DIR/$_cc_man" ] && [ ! -L "$BACKUP_DIR/$_cc_man" ] || continue
+    printf '%s\n' "$_cc_name"
+  done | LC_ALL=C sort -r
+}
+# D10: keep-in-cloud. backupctl reads the setting and deletes, beyond the
+# newest kept, scheduled copies this server made; nothing else is offered.
+cloud_prune() {
+  _cp_names="$CLOUD_OUT.names"
+  cloud_state_lines uploaded | sed 's/|.*//' | grep -- '-scheduled' >"$_cp_names" || true
+  [ -s "$_cp_names" ] || { rm -f "$_cp_names"; return 0; }
+  CLOUD_ONE_OFF=false cloud_backupctl prune <"$_cp_names" || true
+  rm -f "$_cp_names"
+  sed -n -e 's/^deleted=\(.*\)$/deleted \1/p' -e 's/^kept=\(.*\)$/kept \1/p' "$CLOUD_OUT" | while read -r _cp_what _cp_name; do
+    cloud_name_ok "$_cp_name" || continue
+    if [ "$_cp_what" = deleted ]; then
+      cloud_state_record removed "$_cp_name"
+      echo "cloud copy: $_cp_name was deleted from the cloud (keep in the cloud)"
+    else
+      cloud_state_record retained "$_cp_name"
+    fi
+  done
+  [ "$CLOUD_STATUS" = 0 ] || [ "$CLOUD_STATUS" = 3 ] ||
+    echo "warning: older cloud copies could not be deleted (keep in the cloud): ${CLOUD_SENTENCE:-$CLOUD_REASON}" >&2
+}
+# D8: copy what is not yet in the cloud. Called after a verified backup, with
+# the backup lock released. Prints one line; never fails.
+cloud_sync() {
+  [ -d "$BACKUP_DIR" ] || return 0
+  if ! cloud_lock_acquire; then
+    echo 'cloud copy: another copy to the cloud is running; it or the next backup copies this one'
+    return 0
+  fi
+  # Output files and FIFOs of a copy that was interrupted, a day old or more,
+  # by this helper's own names only (F12).
+  find "$BACKUP_DIR" -maxdepth 1 \( -type f -o -type p \) -name '.cloud-out.*' -mtime +0 2>/dev/null | while IFS= read -r _sy_left; do
+    _sy_base=${_sy_left##*/}
+    case "$_sy_base" in
+      .cloud-out.??????|.cloud-out.??????.fifo|.cloud-out.??????.err|.cloud-out.??????.reason|.cloud-out.??????.sentence|.cloud-out.??????.names) ;;
+      *) continue ;;
+    esac
+    case "${_sy_base#.cloud-out.}" in [A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]*) ;; *) continue ;; esac
+    rm -f "${BACKUP_DIR:?}/${_sy_base:?}"
+  done
+  CLOUD_OUT=$(mktemp "$BACKUP_DIR/.cloud-out.XXXXXX") || { cloud_lock_release; return 0; }
+  # F2: which destination? None (3) or an image without cloud copies (64):
+  # nothing is written. A saved destination that no longer validates is
+  # recorded, so the console says to save it again.
+  CLOUD_ONE_OFF=false cloud_backupctl destination-id </dev/null || true
+  _sy_id=$(sed -n 's/^id=\([0-9a-f]*\)$/\1/p' "$CLOUD_OUT" | head -1)
+  case "$CLOUD_STATUS" in
+    0) [ "${#_sy_id}" = 32 ] || CLOUD_STATUS=1 ;;
+  esac
+  case "$CLOUD_STATUS" in
+    0) cloud_set_destination "$_sy_id" ;;
+    4) cloud_state_record last_failure - "$CLOUD_REASON"
+       write_cloud_status
+       echo "warning: the cloud copy did not run: $CLOUD_SENTENCE" >&2
+       rm -f "${CLOUD_OUT:?}" "${CLOUD_OUT:?}.reason" "${CLOUD_OUT:?}.sentence"
+       cloud_lock_release
+       return 0 ;;
+    *) rm -f "${CLOUD_OUT:?}" "${CLOUD_OUT:?}.reason" "${CLOUD_OUT:?}.sentence"
+       cloud_lock_release
+       return 0 ;;
+  esac
+  # F9: stopped (an upgrade signals the copy before it recreates the API, or
+  # an operator's Ctrl-C): recorded as cloud_failed, retried by the next run.
+  trap 'cloud_sync_abort' INT TERM
+  CLOUD_UPLOADING=true
+  write_cloud_status
+  cloud_heartbeat_start
+  _sy_copied=0 _sy_names= _sy_failed=false
+  for _sy_name in $(cloud_candidates); do
+    cloud_has "$_sy_name" && continue
+    [ "$_sy_copied" -lt "$CLOUD_PER_RUN" ] || break
+    _sy_ok=true
+    for _sy_file in "$_sy_name" "${_sy_name%.dump}.manifest.json"; do
+      if cloud_request_pending; then CLOUD_INTERRUPTED=true; _sy_ok=off; break; fi
+      cloud_upload_file "$_sy_file"
+      case "$CLOUD_STATUS" in
+        0) ;;
+        3|64) # No destination, or an image without cloud copies: nothing to do.
+           _sy_ok=off; break ;;
+        *) _sy_ok=false
+           # Stopped for a request from the console: not a failure.
+           [ "$CLOUD_INTERRUPTED" != true ] || _sy_ok=off
+           break ;;
+      esac
+    done
+    [ "$_sy_ok" != off ] || break
+    if [ "$_sy_ok" = false ]; then
+      cloud_state_record last_failure - "$CLOUD_REASON"
+      # Too large never changes: that backup is not tried again.
+      [ "$CLOUD_REASON" != cloud_too_large ] || cloud_state_record skipped "$_sy_name"
+      _sy_failed=true
+      break
+    fi
+    CLOUD_RECORD_AT=$(backup_now)
+    cloud_state_record uploaded "$_sy_name"
+    cloud_state_record last_success -
+    CLOUD_RECORD_AT=
+    _sy_copied=$((_sy_copied + 1))
+    _sy_names="$_sy_names $_sy_name"
+  done
+  if [ "$_sy_copied" -gt 0 ] && [ "$_sy_failed" = false ]; then
+    cloud_prune
+  fi
+  cloud_heartbeat_stop
+  CLOUD_UPLOADING=false
+  write_cloud_status
+  rm -f "${CLOUD_OUT:?}" "${CLOUD_OUT:?}.reason" "${CLOUD_OUT:?}.sentence"
+  cloud_lock_release
+  trap 'exit 130' INT TERM
+  for _sy_name in $_sy_names; do
+    echo "cloud copy: $_sy_name and its manifest are in the cloud, encrypted"
+  done
+  [ "$CLOUD_INTERRUPTED" != true ] ||
+    echo 'cloud copy: an upgrade or a backup was requested from the console, so the copy stopped; the next backup continues it' 
+  if [ "$_sy_failed" = true ]; then
+    {
+      echo "warning: the cloud copy failed: $CLOUD_SENTENCE"
+      echo '  The backup on this server is kept; the copy is tried again with the next backup.'
+    } >&2
+  fi
+  return 0
+}
+cloud_sync_abort() {
+  trap - INT TERM
+  kill "${_cu_cat:-}" "${_cu_up:-}" 2>/dev/null || true
+  cloud_heartbeat_stop
+  CLOUD_UPLOADING=false
+  cloud_state_record last_failure - cloud_failed
+  write_cloud_status
+  rm -f "${CLOUD_OUT:?}" "${CLOUD_OUT:?}.fifo" "${CLOUD_OUT:?}.reason" "${CLOUD_OUT:?}.sentence" "${CLOUD_OUT:?}.err" "${CLOUD_OUT:?}.names" 2>/dev/null || true
+  cloud_lock_release
+  echo 'cloud copy: stopped; recorded as failed (cloud_failed), the next backup tries again' >&2
+  exit 130
+}
+# F9: an upgrade asks a running copy to stop before it recreates the API
+# container. The copy records cloud_failed and the next backup retries; parts
+# of an interrupted multipart upload are removed by the bucket's lifecycle rule.
+cloud_stop_running_copy() {
+  cloud_lock_live || return 0
+  _sc_pid=$(cat "$CLOUD_LOCK/pid" 2>/dev/null || true)
+  case "$_sc_pid" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_sc_pid" != "$$" ] || return 0
+  echo 'a copy of a backup to the cloud is running; it is stopped and the next backup continues it'
+  kill -TERM "$_sc_pid" 2>/dev/null || true
+}
+cloud_after_backup() {
+  # The copy never holds up an upgrade, a restore or the next backup.
+  backup_lock_release
+  cloud_sync || true
+}
+cloud_destination_file_check() {
+  [ -n "$CLOUD_DEST_FILE" ] || return 0
+  if [ -L "$CLOUD_DEST_FILE" ] || [ ! -f "$CLOUD_DEST_FILE" ]; then
+    echo "error: --destination-file must name a regular file (not a symbolic link): $CLOUD_DEST_FILE" >&2
+    exit 1
+  fi
+  if [ -z "$(find "$CLOUD_DEST_FILE" -prune -user "$(id -u)" -print 2>/dev/null)" ] ||
+     [ -n "$(find "$CLOUD_DEST_FILE" -prune \( -perm -0001 -o -perm -0002 -o -perm -0004 -o -perm -0010 -o -perm -0020 -o -perm -0040 \) -print 2>/dev/null)" ]; then
+    echo "error: the destination file holds credentials, so it must belong to the user running this command and be readable by nobody else: chmod 600 $CLOUD_DEST_FILE" >&2
+    exit 1
+  fi
+  _df_size=$(wc -c <"$CLOUD_DEST_FILE" | tr -d ' ')
+  case "$_df_size" in ''|*[!0-9]*) _df_size=99999 ;; esac
+  [ "$_df_size" -le 16384 ] || { echo 'error: the destination file is larger than 16 KiB; it must be the JSON document described in the backup guide' >&2; exit 1; }
+}
+cloud_mode_failure() { # after a refused list or fetch: say what to do, then exit
+  case "$CLOUD_STATUS" in
+    2) echo "error: $CLOUD_SENTENCE Nothing was written." >&2
+       echo '  Put the master key of the server that made the backup in place first (docs/backup-restore.md, "Restore on a new server from the cloud").' >&2
+       exit 2 ;;
+    3) echo 'error: no cloud copy destination is set in this control plane. On a new server, give it with --destination-file FILE (docs/backup-restore.md, "Restore on a new server from the cloud").' >&2
+       exit 1 ;;
+    64) echo "error: ${CLOUD_SENTENCE:-the API image of this installation does not have cloud copies; upgrade it first.}" >&2
+       exit 1 ;;
+    1) echo "error: backupctl could not run in the API container or in a one-off container of its image. Look at $(mode_compose_prefix) ps and the API log." >&2
+       exit 1 ;;
+    *) echo "error: $CLOUD_SENTENCE Nothing was written." >&2
+       exit 1 ;;
+  esac
+}
+
+# --- ./upgrade.sh --list-cloud [--destination-file FILE] (D9) --------------
+cloud_list_mode() {
+  mode_require_install
+  cloud_destination_file_check
+  CLOUD_OUT=$(mktemp "${TMPDIR:-/tmp}/tunnex-cloud.XXXXXX") || exit 1
+  trap 'rm -f "${CLOUD_OUT:?}" "${CLOUD_OUT:?}.err" "${CLOUD_OUT:?}.reason" "${CLOUD_OUT:?}.sentence"' EXIT
+  CLOUD_ONE_OFF=true cloud_backupctl list </dev/null || true
+  [ "$CLOUD_STATUS" = 0 ] || cloud_mode_failure
+  _cl_first=
+  while IFS= read -r _cl_name; do
+    cloud_name_ok "$_cl_name" || continue
+    [ -n "$_cl_first" ] || { echo 'backups in the cloud, newest first:'; _cl_first=$_cl_name; }
+    echo "  $_cl_name"
+  done <"$CLOUD_OUT"
+  if [ -z "$_cl_first" ]; then
+    echo 'there is no complete backup in the cloud destination'
+    exit 0
+  fi
+  _cl_dest=
+  [ -z "$CLOUD_DEST_FILE" ] || _cl_dest=" --destination-file $(shell_quote "$CLOUD_DEST_FILE")"
+  echo 'To fetch one into the backups directory:'
+  echo "  ./upgrade.sh --fetch $_cl_first$_cl_dest"
+  exit 0
+}
+
+# --- ./upgrade.sh --fetch NAME [--destination-file FILE] (D9) --------------
+CLOUD_FETCH_DONE=false
+cloud_fetch_exit() {
+  _cf_status=$?
+  trap - EXIT
+  if [ "$CLOUD_FETCH_DONE" != true ]; then
+    rm -f "${CLOUD_FETCH_DUMP:+${CLOUD_FETCH_DUMP}.next}" "${CLOUD_FETCH_MAN:+${CLOUD_FETCH_MAN}.next}" 2>/dev/null || true
+  fi
+  rm -f "${CLOUD_OUT:-}" "${CLOUD_OUT:+${CLOUD_OUT}.err}" "${CLOUD_OUT:+${CLOUD_OUT}.reason}" "${CLOUD_OUT:+${CLOUD_OUT}.sentence}" 2>/dev/null || true
+  cloud_lock_release
+  backup_lock_release
+  exit "$_cf_status"
+}
+cloud_fetch_mode() {
+  mode_require_install
+  case "$CLOUD_FETCH_NAME" in
+    *.dump) cloud_name_ok "$CLOUD_FETCH_NAME" && _cf_ok=true || _cf_ok=false ;;
+    *) _cf_ok=false ;;
+  esac
+  if [ "$_cf_ok" != true ]; then
+    echo 'error: --fetch takes the name of a backup dump, as ./upgrade.sh --list-cloud prints it (tunnex-YYYYMMDDTHHMMSSZ-KIND.dump)' >&2
+    exit 64
+  fi
+  cloud_destination_file_check
+  _cf_man="${CLOUD_FETCH_NAME%.dump}.manifest.json"
+  CLOUD_FETCH_DUMP="$BACKUP_DIR/$CLOUD_FETCH_NAME"
+  CLOUD_FETCH_MAN="$BACKUP_DIR/$_cf_man"
+  _cf_restore="$(shell_quote "$DIR/upgrade.sh") --restore $(shell_quote "$CLOUD_FETCH_DUMP") --manifest-file $(shell_quote "$CLOUD_FETCH_MAN")"
+  if [ -e "$CLOUD_FETCH_DUMP" ] || [ -e "$CLOUD_FETCH_MAN" ] || [ -L "$CLOUD_FETCH_DUMP" ] || [ -L "$CLOUD_FETCH_MAN" ]; then
+    {
+      echo "error: $CLOUD_FETCH_NAME is already in $BACKUP_DIR; nothing was fetched or replaced. To restore it:"
+      echo "  $_cf_restore"
+    } >&2
+    exit 1
+  fi
+  backup_dir_ready || { echo "error: the backups directory $BACKUP_DIR cannot be created or written. Run this command as the user that owns it (usually root)." >&2; exit 1; }
+  if ! backup_lock_acquire fetch; then
+    echo 'error: fetch refused; a backup, an upgrade or a restore is running. Try again when it has finished. Nothing was written.' >&2
+    exit 1
+  fi
+  trap cloud_fetch_exit EXIT
+  trap 'exit 130' INT TERM
+  umask 077
+  CLOUD_OUT=$(mktemp "$BACKUP_DIR/.cloud-out.XXXXXX") || exit 1
+  CLOUD_ONE_OFF=true cloud_backupctl destination-id </dev/null || true
+  [ "$CLOUD_STATUS" = 0 ] || cloud_mode_failure
+  _cf_id=$(sed -n 's/^id=\([0-9a-f]*\)$/\1/p' "$CLOUD_OUT" | head -1)
+  echo "fetching $CLOUD_FETCH_NAME and its manifest from the cloud"
+  # The manifest first: the dump is then checked against it while it streams.
+  for _cf_pair in "$_cf_man:$CLOUD_FETCH_MAN" "$CLOUD_FETCH_NAME:$CLOUD_FETCH_DUMP"; do
+    _cf_name=${_cf_pair%%:*}
+    _cf_target=${_cf_pair#*:}
+    CLOUD_ONE_OFF=true cloud_backupctl fetch --name "$_cf_name" </dev/null || true
+    [ "$CLOUD_STATUS" = 0 ] && [ -s "$CLOUD_OUT" ] || cloud_mode_failure
+    mv -f "$CLOUD_OUT" "${_cf_target}.next"
+    : >"$CLOUD_OUT"
+  done
+  # Both authenticated and the dump matched its manifest: put them in place,
+  # the manifest last, as a backup is written.
+  chmod 0600 "${CLOUD_FETCH_DUMP}.next" "${CLOUD_FETCH_MAN}.next"
+  mv "${CLOUD_FETCH_DUMP}.next" "$CLOUD_FETCH_DUMP"
+  mv "${CLOUD_FETCH_MAN}.next" "$CLOUD_FETCH_MAN"
+  CLOUD_FETCH_DONE=true
+  write_backup_index keep
+  # F12: a fetched backup is never this server's upload: never copied back,
+  # never deleted by keep-in-cloud. Recorded under the copy lock.
+  if [ "${#_cf_id}" = 32 ] && cloud_lock_acquire; then
+    cloud_set_destination "$_cf_id" >/dev/null
+    cloud_state_record fetched "$CLOUD_FETCH_NAME"
+    write_cloud_status
+    cloud_lock_release
+  fi
+  _cf_bytes=$(wc -c <"$CLOUD_FETCH_DUMP" | tr -d ' ')
+  echo 'fetched, decrypted and checked against its manifest'
+  echo "  dump:     $CLOUD_FETCH_DUMP ($(backup_human_size "$_cf_bytes"))"
+  echo "  manifest: $CLOUD_FETCH_MAN"
+  echo 'Check it against this server (a dry run, nothing is changed):'
+  echo "  $_cf_restore"
+  echo 'Then add --apply to restore. On a new server whose database is empty, add --no-safety-backup as well.'
+  case "$CLOUD_FETCH_NAME" in
+    *-scheduled*) echo 'Restore it before the next scheduled backup: an older scheduled backup beyond the number kept is pruned then.' ;;
+  esac
+  exit 0
+}
+# END BKP-UX-2 CLOUD COPY
+
 case "$MODE" in
   backup) backup_mode ;;
   export-key) export_key_mode ;;
   restore) restore_mode ;;
   install-backup-units) install_units_mode ;;
+  list-cloud) cloud_list_mode ;;
+  fetch) cloud_fetch_mode ;;
 esac
 # A private local bundle keeps this file as tunnex-backup-helper.sh for the
 # modes above. It has no update channel, so under that name nothing else runs.
@@ -1979,6 +2623,7 @@ until backup_lock_acquire upgrade; do
   [ "$_lock_wait" -gt 1 ] || echo 'a backup is running; the upgrade continues when it has finished'
   sleep 5
 done
+cloud_stop_running_copy
 backup_prepare "$REQUEST_ID"
 write_status backing_up
 write_backup_index running

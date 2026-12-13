@@ -100,6 +100,10 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "upload", "fetch", "list", "destination-check", "destination-id", "prune":
+		// BKP-UX-2: cloud copies of verified backups, encrypted with a key
+		// derived from the master key (internal/backupcloud).
+		os.Exit(cloudMain(cfg.DatabaseURL, sec.MasterKey, sealer, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	case "manifest":
 		if err := writeManifest(context.Background(), cfg.DatabaseURL, sealer, noteFromArgs(), os.Getenv("TUNNEX_BACKUP_DUMP_SHA256"), os.Stdout); err != nil {
 			fatal("%v", err)
@@ -248,6 +252,12 @@ func usage() {
   backupctl manifest [note]  > backup.manifest.json
   backupctl verify [--dump-sha256 SHA256] < backup.manifest.json
   backupctl schedule
+  backupctl upload --name NAME --size BYTES < FILE
+  backupctl fetch --name NAME [--destination-stdin] > FILE
+  backupctl list [--destination-stdin]
+  backupctl destination-check [--destination-stdin]
+  backupctl destination-id [--destination-stdin]
+  backupctl prune < NAMES
   backupctl app-preflight
   backupctl app-restore-begin --barrier ABSOLUTE_PATH
   backupctl app-recovery --barrier ABSOLUTE_PATH --barrier-id UUID --operator NAME

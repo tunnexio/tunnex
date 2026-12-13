@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/tunnexio/tunnex/apps/api/internal/backupcloud"
 	"log/slog"
 	"net"
 	"net/http"
@@ -808,6 +809,7 @@ func main() {
 		ReleaseStatusProvider: releaseStatusProvider,
 		ReleaseRefresh:        releaseRefresh,
 		HostUpgrade:           hostUpgradeSvc,
+		BackupCloud:           backupcloud.NewService(systemQueries, sealer, backupcloud.AllowInsecureLoopback()),
 		SMTPConfigured:        mailReady,
 		EmailSettings:         emailSettings,
 		CORSAllowedOrigins:    cfg.CORSAllowedOrigins,

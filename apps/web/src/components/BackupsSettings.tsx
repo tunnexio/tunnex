@@ -32,6 +32,7 @@ import {
 } from "../lib/backupview";
 import { formatBytes } from "../lib/hubsetview";
 import { ACTIVE_UPGRADE_STATES, age } from "../lib/upgradeview";
+import { BackupCloudSettings } from "./BackupCloudSettings";
 import { COPIED_NOTICE, CopyableValue } from "./CopyableValue";
 import { LoadRetry } from "./LoadRetry";
 import { Badge, Button, DataTable, Field, Input, Loading, Select } from "./ui";
@@ -320,10 +321,14 @@ export function BackupsSettings({ pollMs = 2000, startTimeoutMs = 120000, stallT
               { key: "kind", header: "Kind", cell: (item) => <>{backupKindLabel(item.kind)}{!item.verified && <> <Badge tone="warn">Not verified</Badge></>}</> },
               { key: "size", header: "Size", numeric: true, cell: (item) => formatBytes(item.size_bytes) },
               { key: "file", header: "File", cell: (item) => <code className="break-all font-mono text-xs">{item.name}</code> },
+              // BKP-UX-2 D13: shown once the server has copied, or tried to copy, to the cloud.
+              ...(backups.cloud ? [{ key: "cloud", header: "Cloud", cell: (item: HostBackupItem) => item.cloud ? <span data-testid="backup-in-cloud" title={item.cloud.uploaded_at}>In the cloud</span> : <span className="text-ink-tertiary">Not copied</span> }] : []),
             ]}
           />
         </div>
       )}
+
+      {backups && reported && <BackupCloudSettings backups={backups} />}
 
       <section aria-labelledby={serverId} className="space-y-2">
         <h3 id={serverId} className="text-sm font-semibold text-ink-heading">On the server</h3>

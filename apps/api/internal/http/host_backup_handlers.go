@@ -208,6 +208,7 @@ func (s apiServer) hostBackupsBodyFor(ctx context.Context, tolerateIndex bool) (
 		body.Items = append(body.Items, api.HostBackupItem{Name: item.Name, Kind: api.HostBackupItemKind(item.Kind),
 			TakenAt: item.TakenAt, SizeBytes: item.SizeBytes, Verified: item.Verified})
 	}
+	s.applyHostBackupCloud(&body, time.Now())
 	return body, nil
 }
 

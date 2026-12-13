@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"github.com/tunnexio/tunnex/apps/api/internal/backupcloud"
 	"github.com/tunnexio/tunnex/apps/api/internal/serveraccess"
 	"github.com/tunnexio/tunnex/apps/api/internal/vault"
 	"net/http"
@@ -303,6 +304,8 @@ type apiServer struct {
 	releaseBootstrap         *release.BootstrapRelease
 	releaseBootstrapVerifier func(context.Context, release.BootstrapRelease) (*release.BootstrapVerifierAssets, error)
 	hostUpgrade              *hostupgrade.Service
+	// backupCloud is the cloud-copy destination setting (BKP-UX-2); nil disables its endpoints.
+	backupCloud *backupcloud.Service
 	// upgradeCheck reads the release catalog on request, at most once per interval (UPG-UX-1 D4).
 	upgradeCheck      *upgradeCheckGate
 	gatewayControlURL string

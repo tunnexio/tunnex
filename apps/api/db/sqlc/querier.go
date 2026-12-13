@@ -140,6 +140,8 @@ type Querier interface {
 	// open-build boot; idempotent (no blocks -> no rows).
 	ClearAllHealthBlocks(ctx context.Context) ([]ClearAllHealthBlocksRow, error)
 	ClearAppAccessPublicationWithdrawalConfirmation(ctx context.Context, arg ClearAppAccessPublicationWithdrawalConfirmationParams) error
+	// BKP-UX-2 D3: removing the destination turns cloud copies off. Audited only when there was one.
+	ClearBackupDestination(ctx context.Context, arg ClearBackupDestinationParams) (int64, error)
 	ClearMustChangePassword(ctx context.Context, id uuid.UUID) error
 	// S7.4b (X-4): clear the desync stamp on RECONVERGENCE or non-enforcing (applied == pushed,
 	// or pushed == "" ). Convergence is a STATE predicate — revert-to-clear (admin reverts the
@@ -2244,6 +2246,10 @@ type Querier interface {
 	// The runtime reported whether it wrote the pushed DNS servers into its tunnel
 	// configuration (false: the host has no resolvconf).
 	SetAgentRuntimeTunnelDNSApplied(ctx context.Context, arg SetAgentRuntimeTunnelDNSAppliedParams) (int64, error)
+	// BKP-UX-2 D3/D4: the sealed cloud-copy destination and its deployment audit row are one statement.
+	// The value is the master-key sealer's output; the audit metadata is built by the caller and holds no
+	// secret, endpoint or bucket. org_id is NULL: the setting belongs to the deployment.
+	SetBackupDestination(ctx context.Context, arg SetBackupDestinationParams) (int64, error)
 	// BKP-UX-1 D9: the scheduled-backup setting and its deployment audit row are one statement. The
 	// value is `<schedule>:<keep>`; an install with no row has `daily:7`, so saving what is already in
 	// effect writes no audit row. org_id is NULL: the setting belongs to the deployment.

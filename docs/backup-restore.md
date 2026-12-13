@@ -126,7 +126,8 @@ Files are in `backups/` under the installation directory, mode 0700, owned by th
 Each dump has a `.manifest.json` with the same name. Keep the pair together. Delete old manual and
 pre-upgrade backups yourself, both files at once.
 
-Copy backups off the server. A backup on the disk it protects does not survive that disk.
+Copy backups off the server. A backup on the disk it protects does not survive that disk. Tunnex can do
+this for you: see "Copying backups to the cloud".
 
 ### How the schedule works
 
@@ -210,6 +211,237 @@ below refuse it.
 The manifest is small and contains **no secret material**. It carries a *keyed fingerprint* of the master
 key: an HMAC, never the key and not reversible to it. Its job is to answer one question at restore time: is
 the key this control plane holds the key this backup was made with?
+
+## Copying backups to the cloud
+
+A backup on the disk it protects does not survive that disk. Tunnex can copy every verified backup to
+storage you already run: **Amazon S3** (or an S3-compatible service such as MinIO, Ceph or Wasabi), **Google
+Cloud Storage**, or **Azure Blob Storage**. It is off until you set a destination, and nothing else depends on
+it: with no destination, or with the storage down, backups work exactly as described above.
+
+### What is copied, and what is encrypted
+
+After a backup is taken and verified (manual, scheduled, or **Back up now**), the server copies its dump and
+its manifest. Up to three backups not yet copied go in one run, newest first, so pre-upgrade and pre-restore
+backups, and backups taken while the storage was down, follow with the next backup. A copy never fails the
+backup and never holds up an upgrade, a restore or the next backup.
+
+Every file is **encrypted on the server before it is sent**, with AES-256-GCM and a key derived from the
+master key (HKDF-SHA256 with a random salt per file, bound to the file's name). The storage provider cannot
+read the copies, cannot change them without that being detected, and cannot swap one for another.
+
+**Without the master key the cloud copies are unreadable.** The master key is never uploaded, and nothing in
+the cloud identifies it. Keep the exported key (see "Where the master key is") somewhere other than the
+bucket.
+
+| | in the cloud |
+|---|---|
+| the database dump | encrypted |
+| the manifest (with its keyed fingerprint of the master key) | encrypted |
+| the master key | never sent |
+| file names (when the backup was taken and its kind), sizes, upload times | visible to the provider |
+| the destination's credentials | never sent anywhere; stored in the database sealed with the master key, never shown again in the console |
+
+Objects are named `<prefix>/tunnex-<time>-<kind>.dump.enc` and `….manifest.json.enc`. Files larger than
+16 MiB are sent in parts (multipart upload on S3 and Google Cloud Storage, blocks on Azure); a copy can be
+up to 156 GiB.
+
+### Set it up
+
+In **Settings, Backups, Cloud copy**, choose **Set up cloud copies**, choose the provider, fill in the
+destination and **Test connection**. Give the copies a prefix of their own (the form starts with
+`tunnex-backups`; an empty prefix is refused), so nothing else in the bucket is listed or touched. The test:
+
+- writes a small object under `<prefix>/.tunnex-probe/`, reads it back and deletes it. If Tunnex may not delete
+  (the least-privilege setup below), the test still passes and says so; the small test object then stays;
+- with lock days set, also writes an object locked for **one day**, named
+  `<prefix>/.tunnex-probe-locked-YYYYMMDD-…`. It cannot be deleted before the next day; a lifecycle rule (or
+  you) can remove it then. If the bucket refuses it, the test says what is missing: Object Lock on the S3 bucket,
+  version-level immutability on the Azure container, or the `s3:PutObjectRetention` permission;
+- creates a multipart upload and aborts it at once (on Azure, stages one block and never commits it), because
+  copies larger than 16 MiB need that. If it is refused, the test names the missing permission.
+
+Only when all of that worked does it say the destination works. Then **Save**. The next verified backup is
+copied. Six tests a minute are allowed for the whole server.
+
+The secret is write-only: the console never shows it again. It is kept when you change keep in the cloud or
+lower lock days. If you change the provider, endpoint, bucket, region, prefix, access key or account name, or
+**raise** lock days, type the secret again: stored credentials are never sent to a destination they were not
+typed for, and a longer lock is confirmed by the person who holds the secret.
+
+The endpoint must be `https://`. Addresses in the link-local range (169.254.0.0/16 and fe80::/10, where cloud
+metadata services live), unspecified and multicast addresses are refused, both as typed and wherever a name
+resolves to when the connection is made. Redirects are never followed.
+
+If the bucket encrypts with a customer-managed KMS key (SSE-KMS), the access key also needs `kms:GenerateDataKey`
+and `kms:Decrypt` on that key. The copies are encrypted by Tunnex before they are sent either way.
+
+Each change and each test is in the audit log (**Cloud copy destination changed**, **Cloud copy destination
+tested**), without the secret, the endpoint or the bucket.
+
+#### Amazon S3 and S3-compatible services
+
+- Endpoint: `https://s3.REGION.amazonaws.com` (filled in), or your service's address.
+- Bucket, region, a prefix of their own, an access key id and its secret.
+
+The least-privilege policy for the access key (replace `acme-backups` and `tunnex-backups`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "ListTheCopies", "Effect": "Allow", "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::acme-backups", "Condition": { "StringLike": { "s3:prefix": ["tunnex-backups/*"] } } },
+    { "Sid": "WriteAndReadTheCopies", "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::acme-backups/tunnex-backups/*" }
+  ]
+}
+```
+
+- With **lock days**, add `s3:PutObjectRetention` to the second statement.
+- With **keep in the cloud**, add `s3:DeleteObject`. Without it Tunnex never deletes anything.
+- Add a lifecycle rule to the bucket that aborts incomplete multipart uploads after 7 days, so an upload
+  interrupted by a restart leaves no parts behind.
+
+#### Google Cloud Storage
+
+Tunnex uses the bucket through its S3-compatible XML API with an HMAC key.
+
+- Endpoint: `https://storage.googleapis.com` (filled in). Region: leave it empty.
+- Create a service account for the backups, give it on the bucket only the permissions
+  `storage.objects.create`, `storage.objects.get`, `storage.objects.list`, `storage.multipartUploads.create`
+  and `storage.multipartUploads.abort` (a custom role), and create an HMAC key for it (Cloud Storage,
+  Settings, Interoperability). With **keep in the cloud**, add `storage.objects.delete`.
+- Google Cloud Storage cannot lock each object through this connection, so **lock days** is not offered.
+  Give the bucket a retention policy instead: every object then cannot be deleted or replaced until it is
+  that old. A locked retention policy (Bucket Lock) cannot be shortened by anyone.
+
+#### Azure Blob Storage
+
+- Endpoint: `https://ACCOUNT.blob.core.windows.net` (filled in), the container, the storage account name and
+  one of its access keys.
+- An account key gives full access to the storage account, so use a **storage account for the backups
+  only**. Shared access signatures and Microsoft Entra ID are not supported for cloud copies.
+- For **lock days**, turn on versioning and version-level immutability support on the container. Each copy is
+  then written with a **locked** immutability policy until the date. An account key can remove an unlocked
+  policy, so a locked one is the only lock that protects the copies from someone holding Tunnex's key; nobody,
+  including you, can delete or shorten it before the date. Choose lock days accordingly.
+
+### Lock days
+
+With lock days set (at most 365), each copy is written so that it cannot be deleted or replaced until that many
+days have passed, by anyone holding the credentials Tunnex uses. This protects the copies from an attacker who
+takes over the server. Raising lock days asks for the secret again and, in the console, for a confirmation that
+shows the date the newest copy would unlock. Lowering needs neither; copies already written keep their lock.
+
+- **S3**: Object Lock retention in governance mode. The bucket must have Object Lock turned on; without it
+  the copy fails and the console says so. Governance mode protects against Tunnex's credentials, which have
+  no bypass permission, and still lets the bucket's owner remove a lock set by mistake. For a regulatory
+  write-once requirement, give the bucket a default retention in compliance mode.
+- **Azure**: a version-level immutability policy per copy (see above).
+- **Google Cloud Storage**: use the bucket retention policy.
+
+### Keep in the cloud
+
+Off (0) by default: Tunnex never deletes from the cloud. Set a number to keep only the newest scheduled copies
+this server made; older scheduled copies it made are deleted after each successful copy, dump and manifest
+together. Manual, pre-upgrade and pre-restore copies, and anything else in the bucket, are never deleted. A
+copy the storage refuses to delete (a locked copy) is left alone, and that is not an error. Lock days longer
+than the time a copy is kept means copies stay until their lock ends; the storage's lifecycle rules can then
+remove them.
+
+The server remembers which copies it made, for one destination. When the destination changes (another
+provider, endpoint, bucket or prefix), it starts again: the backups on the server are copied to the new
+destination, and none reads "In the cloud" until it is. A backup fetched from the cloud (below) is never
+counted as this server's copy: it is not copied back and keep in the cloud never deletes it. So a new server
+restored from the cloud deletes only the copies it makes itself, never the old server's.
+
+A copy can be cut short: an upgrade stops a running copy before it recreates the API container, and a restore
+or a restart of the API ends it too. The copy is then recorded as failed (`cloud_failed`) and the next backup
+tries again. The parts an interrupted multipart upload left are removed by the lifecycle rule that aborts
+incomplete multipart uploads (see the S3 policy above); Azure discards uncommitted blocks after seven days. A
+request from the console (an upgrade, or **Back up now**) while a copy runs in the console's runner makes the
+copy stop at once without counting as a failure.
+
+### When a copy fails
+
+The backup on the server is kept, the console says why in **Settings, Backups, Cloud copy**, and the next
+backup tries again. The list of backups says which ones are in the cloud. The reasons:
+
+| reason | what to do |
+|---|---|
+| `cloud_denied` | The storage refused the credentials. Check the key and its permissions, then **Test connection**. |
+| `cloud_not_found` | No such bucket or container. Check its name and the endpoint. |
+| `cloud_unreachable` | The storage could not be reached. Check the endpoint and the server's outbound network. |
+| `cloud_too_large` | The backup is larger than 156 GiB. |
+| `cloud_integrity_failed` | The copy did not arrive whole. The next backup tries again. |
+| `cloud_failed` | Any other refusal, or a copy that was stopped; with lock days on S3, check that the bucket has Object Lock turned on. |
+| `cloud_destination_invalid` | The saved destination is no longer valid. Open **Change destination** and save it again. |
+| `cloud_too_many_objects` | More than 10 000 objects under the prefix. Give the copies a prefix of their own. |
+
+### Restore from the cloud, on the same server
+
+```bash
+cd /opt/tunnex
+./upgrade.sh --list-cloud                      # the complete backups in the cloud, newest first
+./upgrade.sh --fetch tunnex-20261213T020000Z-scheduled.dump
+```
+
+`--fetch` downloads the manifest and the dump into the backups directory, decrypts them, checks that the dump
+is the one its manifest names, and only then puts them in place. It changes nothing else, refuses a backup
+that is already in the directory, and prints the restore command. The restore is the one above ("Docker
+Compose, same server"), with its dry run, its key check and its safety backup. A fetched scheduled backup is
+an old one: restore it before the next scheduled backup, which prunes scheduled backups beyond the number
+kept.
+
+### Restore on a new server from the cloud
+
+A new server has the backup's master key only if you put it there, and has no destination in its empty
+database. Give the destination in a file.
+
+```bash
+# 1. Install the same release the backup came from, or a newer one, and put the backup's master key in
+#    place ("Restore on a new server", steps 1 and 2).
+cd /opt/tunnex
+# 2. The destination, in a file only root can read. The console's Cloud copy part shows this file for your
+#    destination; put the secret in.
+umask 077
+cat > /root/tunnex-backup-destination.json <<'JSON'
+{
+  "provider": "s3",
+  "endpoint": "https://s3.eu-west-1.amazonaws.com",
+  "bucket": "acme-backups",
+  "region": "eu-west-1",
+  "prefix": "tunnex-backups",
+  "access_key_id": "AKIA…",
+  "secret_access_key": "…"
+}
+JSON
+# 3. List, fetch, then restore. --no-safety-backup: the empty database of the new installation is not
+#    worth keeping.
+./upgrade.sh --list-cloud --destination-file /root/tunnex-backup-destination.json
+./upgrade.sh --fetch tunnex-20261213T020000Z-scheduled.dump --destination-file /root/tunnex-backup-destination.json
+./upgrade.sh --restore backups/tunnex-20261213T020000Z-scheduled.dump \
+  --manifest-file backups/tunnex-20261213T020000Z-scheduled.manifest.json
+./upgrade.sh --restore backups/tunnex-20261213T020000Z-scheduled.dump \
+  --manifest-file backups/tunnex-20261213T020000Z-scheduled.manifest.json --apply --no-safety-backup
+# 4. Remove the file. The restored database has the destination again, so copies go on.
+rm /root/tunnex-backup-destination.json
+```
+
+For Google Cloud Storage the file has `"provider": "gcs"` and no region; for Azure, `"provider": "azure"`,
+`"account_name"` and `"account_key"` instead of the access keys. The file must belong to the user running the
+command and be readable by nobody else (`chmod 600`), and it is at most 16 KiB. It is passed to `backupctl`
+on standard input only: never on a command line, in the environment or in a log.
+
+If `--fetch` exits 2, the master key on this server is not the one the copy was made with. Nothing was
+written; put the right key in place and run it again. Exit 64 means the name is not a backup name (copy it
+from `--list-cloud`); exit 1 is any other refusal, with the reason. A fetch that stops receiving data for two
+minutes ends as `cloud_unreachable`. The fetch works with the API stopped: it then runs `backupctl` in a one-off
+container of the API image.
+
+Kubernetes has no cloud copy in the chart; copy the dump and manifest with your own tools.
 
 ## Restoring
 

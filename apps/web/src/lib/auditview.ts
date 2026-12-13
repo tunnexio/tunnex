@@ -187,6 +187,9 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   "control_plane.backup_requested": "Backup requested",
   "control_plane.backup_schedule_updated": "Backup schedule changed",
   "backup.restored": "Database restored from a backup",
+  // BKP-UX-2 D4: the cloud copy destination. The rows hold no secret, endpoint or bucket.
+  "control_plane.backup_destination_updated": "Cloud copy destination changed",
+  "control_plane.backup_destination_tested": "Cloud copy destination tested",
   // OBS-UX-1 D7: "Admin reset" did not say what was reset.
   "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
@@ -213,6 +216,23 @@ const BACKUP_SCHEDULE_NAMES: Record<string, string> = { off: "Off", daily: "Dail
 function backupScheduleWords(row: AuditChange, scheduleKey: string, keepKey: string): string | null {
   const schedule = BACKUP_SCHEDULE_NAMES[detailText(row, scheduleKey) ?? ""], keep = detailCount(row, keepKey);
   return schedule && keep !== null ? `${schedule}, keep ${keep}` : null;
+}
+
+// BKP-UX-2 D4: what a cloud copy destination row says, in words.
+const BACKUP_PROVIDER_NAMES: Record<string, string> = { s3: "Amazon S3", gcs: "Google Cloud Storage", azure: "Azure Blob Storage" };
+function backupDestinationWords(row: AuditChange): string | null {
+  const provider = detailText(row, "provider") ?? "";
+  if (row.action === "control_plane.backup_destination_updated") {
+    if (provider === "none") return "turned off";
+    return BACKUP_PROVIDER_NAMES[provider] ?? null;
+  }
+  if (row.action === "control_plane.backup_destination_tested") {
+    const result = detailText(row, "result");
+    const name = BACKUP_PROVIDER_NAMES[provider];
+    if (result === "passed") return name ? `${name}, passed` : "passed";
+    if (result === "failed") return name ? `${name}, failed` : "failed";
+  }
+  return null;
 }
 
 const SPELLING: Record<string, string> = {
@@ -437,6 +457,8 @@ export function auditChangeLabel(row: AuditChange): string {
     }
     const dump = detailText(row, "dump");
     if (row.action === "backup.restored" && dump) return `${label} · ${dump}`;
+    const cloudWords = backupDestinationWords(row);
+    if (cloudWords) return `${label} · ${cloudWords}`;
     return label;
   }
   const destination = auditK8sApiDestination(row);

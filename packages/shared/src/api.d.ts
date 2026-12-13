@@ -5837,6 +5837,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups/destination": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read where verified backups are copied in cloud object storage
+         * @description Requires `users.cp_admin` and a human browser session. BKP-UX-2 D3: the cloud-copy destination is one deployment setting, sealed with the master key. Secrets are never returned: `credentials_configured` says whether one is saved. `configured` is false and `provider` is `none` when cloud copies are off (the default). 503 `backup_destination_unreadable` when the saved setting cannot be opened with this server's master key; save it again.
+         */
+        get: operations["getHostBackupDestination"];
+        /**
+         * Choose where verified backups are copied, or turn cloud copies off
+         * @description Requires `users.cp_admin` and a human browser session. Saves the destination (provider `s3`, `gcs` or `azure`), or removes it with provider `none`. Secrets are write-only: one left out is kept only when provider, endpoint, bucket, region, prefix, access key id and account name are all unchanged, and lock days are not raised. Nothing is contacted; use the test operation for that. 400 `invalid_backup_destination` names the field and what to do. Recorded in the deployment audit log as `control_plane.backup_destination_updated`, with the provider, lock days and keep-in-cloud, and never a secret, endpoint or bucket.
+         */
+        put: operations["updateHostBackupDestination"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/destination/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a cloud-copy destination without saving it
+         * @description Requires `users.cp_admin` and a human browser session. Writes a small random object under `<prefix>/.tunnex-probe/`, reads it back and deletes it, with the destination the body describes (merged with the saved secrets by the same rule as the PUT). A refused delete is not a failure: `can_delete` is false, which is the least-privilege setup. With lock days set it also writes an object locked for one day (`<prefix>/.tunnex-probe-locked-YYYYMMDD-…`, which then cannot be deleted), and in every case it creates and aborts a multipart upload (stages an uncommitted block on Azure). 400 `invalid_backup_destination`; 429 `rate_limited` (six tests a minute for the deployment, with `Retry-After`); 503 `backup_destination_denied` (the credentials were refused), `backup_destination_not_found` (no such bucket or container), `backup_destination_lock_unavailable` (no Object Lock or version-level immutability, or no permission to set retention), `backup_destination_multipart_denied`, `backup_destination_unreachable`. No provider response text is returned. Recorded in the deployment audit log as `control_plane.backup_destination_tested`, passed or failed.
+         */
+        post: operations["testHostBackupDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/gateway-endpoint": {
         parameters: {
             query?: never;
@@ -15468,6 +15512,74 @@ export interface components {
             /** @description How many scheduled backups to keep. */
             keep: number;
         };
+        /**
+         * @description `s3`: Amazon S3 or an S3-compatible service. `gcs`: Google Cloud Storage through its S3-interoperable API with HMAC keys. `azure`: Azure Blob Storage with an account key. `none`: cloud copies are off.
+         * @enum {string}
+         */
+        HostBackupDestinationProvider: "none" | "s3" | "gcs" | "azure";
+        HostBackupDestination: {
+            /** @description Whether a destination is saved. Cloud copies are off without one. */
+            configured: boolean;
+            provider: components["schemas"]["HostBackupDestinationProvider"];
+            endpoint?: string;
+            /** @description The bucket */
+            bucket?: string;
+            region?: string;
+            prefix?: string;
+            access_key_id?: string;
+            account_name?: string;
+            /** @description Whether the secret access key or account key is saved. It is never returned. */
+            credentials_configured: boolean;
+            /** @description Each copy is written locked for this many days (0: not locked). */
+            lock_days: number;
+            /** @description How many scheduled copies this server keeps in the cloud (0: Tunnex deletes none). */
+            keep_in_cloud: number;
+        };
+        /** @description Secrets are write-only. A secret left out keeps the saved one only for the same destination. Provider `none` removes the destination and ignores the other fields. */
+        HostBackupDestinationInput: {
+            provider: components["schemas"]["HostBackupDestinationProvider"];
+            endpoint?: string;
+            bucket?: string;
+            region?: string;
+            prefix?: string;
+            access_key_id?: string;
+            secret_access_key?: string;
+            account_name?: string;
+            account_key?: string;
+            /** @description Raising it on the saved destination requires the secret to be sent again. */
+            lock_days?: number;
+            keep_in_cloud?: number;
+        };
+        HostBackupDestinationTestResult: {
+            ok: boolean;
+            /** @description Whether Tunnex could delete its test object. False is the least-privilege setup; the test object then stays under the prefix's .tunnex-probe/. */
+            can_delete: boolean;
+        };
+        /**
+         * @description Why the last cloud copy failed. A code the control plane does not know is reported as `cloud_failed`.
+         * @enum {string}
+         */
+        HostBackupCloudReasonCode: "cloud_denied" | "cloud_not_found" | "cloud_unreachable" | "cloud_too_large" | "cloud_integrity_failed" | "cloud_key_mismatch" | "cloud_failed" | "cloud_destination_invalid" | "cloud_too_many_objects";
+        /** @description What the server says about copying its backups to the cloud (BKP-UX-2). Absent until it has tried. */
+        HostBackupCloud: {
+            /**
+             * @description `uploading` while a copy runs. A copy that has not refreshed the server's state for fifteen minutes is reported idle.
+             * @enum {string}
+             */
+            state: "idle" | "uploading";
+            /** Format: date-time */
+            updated_at?: string;
+            /**
+             * Format: date-time
+             * @description When a backup was last confirmed in the cloud.
+             */
+            last_success_at?: string;
+            last_failure?: {
+                /** Format: date-time */
+                at: string;
+                reason_code: components["schemas"]["HostBackupCloudReasonCode"];
+            };
+        };
         HostBackupItem: {
             /** @description Dump file name inside `directory`. Never a path. */
             name: string;
@@ -15482,6 +15594,11 @@ export interface components {
             size_bytes: number;
             /** @description The dump was read back and its manifest verified when it was taken. */
             verified: boolean;
+            /** @description Present when the dump and its manifest are both in the cloud (BKP-UX-2). */
+            cloud?: {
+                /** Format: date-time */
+                uploaded_at: string;
+            };
         };
         HostBackups: {
             /** @description Whether a backup can be requested from the console. False when this installation has no host runner bridge (only `schedule` and `keep` are then meaningful), and when the server says its request unit is not installed or not enabled; the server's backups are still listed in that case. */
@@ -15526,6 +15643,7 @@ export interface components {
             updated_at?: string;
             /** @description Newest first. */
             items: components["schemas"]["HostBackupItem"][];
+            cloud?: components["schemas"]["HostBackupCloud"];
         };
         SignupRequest: {
             /** Format: email */
@@ -25354,6 +25472,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostBackups"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getHostBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destination, without secrets. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackupDestination"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateHostBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostBackupDestinationInput"];
+            };
+        };
+        responses: {
+            /** @description The saved destination, without secrets. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackupDestination"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    testHostBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostBackupDestinationInput"];
+            };
+        };
+        responses: {
+            /** @description The destination accepted a write and returned it. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackupDestinationTestResult"];
                 };
             };
             default: components["responses"]["Error"];

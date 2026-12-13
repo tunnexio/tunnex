@@ -71,3 +71,34 @@ WITH saved AS (
     RETURNING id
 )
 SELECT (SELECT count(*) FROM audited)::bigint AS audited;
+
+-- name: SetBackupDestination :one
+-- BKP-UX-2 D3/D4: the sealed cloud-copy destination and its deployment audit row are one statement.
+-- The value is the master-key sealer's output; the audit metadata is built by the caller and holds no
+-- secret, endpoint or bucket. org_id is NULL: the setting belongs to the deployment.
+WITH saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_destination', sqlc.arg('sealed')::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING key
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT sqlc.arg('actor_user_id')::uuid, 'control_plane.backup_destination_updated', 'control_plane_backup', 'deployment',
+           sqlc.arg('metadata')::jsonb
+    FROM saved
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM audited)::bigint AS audited;
+
+-- name: ClearBackupDestination :one
+-- BKP-UX-2 D3: removing the destination turns cloud copies off. Audited only when there was one.
+WITH removed AS (
+    DELETE FROM system_settings WHERE key = 'backup_destination'
+    RETURNING key
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT sqlc.arg('actor_user_id')::uuid, 'control_plane.backup_destination_updated', 'control_plane_backup', 'deployment',
+           sqlc.arg('metadata')::jsonb
+    FROM removed
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM audited)::bigint AS audited;

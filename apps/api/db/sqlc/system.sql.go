@@ -11,6 +11,33 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearBackupDestination = `-- name: ClearBackupDestination :one
+WITH removed AS (
+    DELETE FROM system_settings WHERE key = 'backup_destination'
+    RETURNING key
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT $1::uuid, 'control_plane.backup_destination_updated', 'control_plane_backup', 'deployment',
+           $2::jsonb
+    FROM removed
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM audited)::bigint AS audited
+`
+
+type ClearBackupDestinationParams struct {
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+	Metadata    []byte    `json:"metadata"`
+}
+
+// BKP-UX-2 D3: removing the destination turns cloud copies off. Audited only when there was one.
+func (q *Queries) ClearBackupDestination(ctx context.Context, arg ClearBackupDestinationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, clearBackupDestination, arg.ActorUserID, arg.Metadata)
+	var audited int64
+	err := row.Scan(&audited)
+	return audited, err
+}
+
 const generateID = `-- name: GenerateID :one
 SELECT uuid_generate_v7() AS id
 `
@@ -64,6 +91,37 @@ type RecordBackupRestoreParams struct {
 // out when the host could not give one.
 func (q *Queries) RecordBackupRestore(ctx context.Context, arg RecordBackupRestoreParams) (int64, error) {
 	row := q.db.QueryRow(ctx, recordBackupRestore, arg.RestoredAt, arg.Dump)
+	var audited int64
+	err := row.Scan(&audited)
+	return audited, err
+}
+
+const setBackupDestination = `-- name: SetBackupDestination :one
+WITH saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_destination', $1::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING key
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT $2::uuid, 'control_plane.backup_destination_updated', 'control_plane_backup', 'deployment',
+           $3::jsonb
+    FROM saved
+    RETURNING id
+)
+SELECT (SELECT count(*) FROM audited)::bigint AS audited
+`
+
+type SetBackupDestinationParams struct {
+	Sealed      string    `json:"sealed"`
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+	Metadata    []byte    `json:"metadata"`
+}
+
+// BKP-UX-2 D3/D4: the sealed cloud-copy destination and its deployment audit row are one statement.
+// The value is the master-key sealer's output; the audit metadata is built by the caller and holds no
+// secret, endpoint or bucket. org_id is NULL: the setting belongs to the deployment.
+func (q *Queries) SetBackupDestination(ctx context.Context, arg SetBackupDestinationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, setBackupDestination, arg.Sealed, arg.ActorUserID, arg.Metadata)
 	var audited int64
 	err := row.Scan(&audited)
 	return audited, err

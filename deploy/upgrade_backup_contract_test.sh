@@ -113,6 +113,8 @@ case "$*" in
     [ "${MOCK_API:-}" != down ] || exit 1
     printf '%s\n' "$MASTER_KEY_VALUE" ;;
   *'exec -T api wget -qO-'*) [ "${MOCK_HEALTH:-}" != fail ] ;;
+  # BKP-UX-2: no cloud copy destination is set on these installations.
+  *'exec -T api backupctl destination-id') echo 'No cloud copy destination is set; nothing was copied.' >&2; exit 3 ;;
   *' stop api'|*' start api'|*' up -d --wait --wait-timeout 900'*) ;;
   *) echo "unexpected docker call: $*" >&2; exit 97 ;;
 esac
@@ -578,7 +580,8 @@ start_with() { rm -f "${inst:?}/backups"/*; for name in "$@"; do fake_backup "$n
 taken() { [ -s "$inst/backups/tunnex-$1-scheduled.dump" ] && [ -s "$inst/backups/tunnex-$1-scheduled.manifest.json" ] || fail "$2: no backup was taken"; }
 not_taken() { # NOW WHY SCHEDULE KEEP
   [ ! -e "$inst/backups/tunnex-$1-scheduled.dump" ] || fail "$2: a backup was taken"
-  [ "$(grep -c . "$log")" = 1 ] && grep -Fq 'exec -T api backupctl schedule' "$log" || fail "$2: more than the setting was read: $(cat "$log")"
+  # BKP-UX-2 D8: a run that is not due may still retry the cloud copy of earlier backups.
+  [ "$(grep -v -e 'exec -T api backupctl upload ' -e 'exec -T api backupctl destination-id' "$log" | grep -c .)" = 1 ] && grep -Fq 'exec -T api backupctl schedule' "$log" || fail "$2: more than the setting was read: $(cat "$log")"
   [ "$(index schedule)" = "$3" ] && [ "$(index keep)" = "$4" ] && [ "$(index state)" = idle ] || fail "$2: index says $(index schedule)/$(index keep)/$(index state)"
   [ "$(index updated_at)" = "$(printf '%s' "$1" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3T\4:\5:\6Z/')" ] || fail "$2: index was not refreshed"
   no_lock "$2: lock left behind"

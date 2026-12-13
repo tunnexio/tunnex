@@ -3,25 +3,16 @@ package serveraccess
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
+	"github.com/tunnexio/tunnex/apps/api/internal/objectstore"
 )
 
 // Each recording keeps this encrypted destination snapshot. Credentials never
@@ -235,23 +227,25 @@ func (s *Service) loadRecordingStorage(ctx context.Context, org uuid.UUID, seale
 	return newRecordingStore(c)
 }
 
-var storageSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-var azureAccount = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
-var azureContainer = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+// The object store, its validation, endpoint guard and signers live in
+// internal/objectstore (BKP-UX-2 D1). These names keep the recording store's
+// behaviour and error codes exactly as they were.
+
+func allowInsecureStorage() bool {
+	return os.Getenv("TUNNEX_SERVER_ACCESS_STORAGE_ALLOW_INSECURE") == "true"
+}
+
+func (c recordingStorageConfig) objectConfig() objectstore.Config {
+	return objectstore.Config{Kind: c.Kind, Endpoint: c.Endpoint, Bucket: c.Bucket, Region: c.Region, Prefix: c.Prefix,
+		AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, AccountName: c.AccountName, AccountKey: c.AccountKey}
+}
 
 func validateStorage(c recordingStorageConfig) error {
 	if c.Org == uuid.Nil {
 		return invalidStorage()
 	}
-	if len(c.Prefix) > 256 || strings.HasPrefix(c.Prefix, "/") || strings.HasSuffix(c.Prefix, "/") {
+	if !objectstore.ValidPrefix(c.Prefix) {
 		return invalidStorage()
-	}
-	if c.Prefix != "" {
-		for _, part := range strings.Split(c.Prefix, "/") {
-			if part == "." || part == ".." || !storageSegment.MatchString(part) {
-				return invalidStorage()
-			}
-		}
 	}
 	switch c.Kind {
 	case "postgres":
@@ -268,21 +262,8 @@ func validateStorage(c recordingStorageConfig) error {
 			}
 		}
 	case "s3", "gcs", "azure":
-		if c.Path != "" || !storageSegment.MatchString(c.Bucket) || c.Bucket == "." || c.Bucket == ".." {
+		if c.Path != "" || objectstore.Validate(c.objectConfig(), allowInsecureStorage()) != nil {
 			return invalidStorage()
-		}
-		if _, err := storageEndpoint(c.Endpoint); err != nil {
-			return err
-		}
-		if c.Kind == "s3" || c.Kind == "gcs" {
-			if !(storageSegment.MatchString(c.Region) || c.Kind == "gcs" && c.Region == "") || len(c.AccessKeyID) < 1 || len(c.AccessKeyID) > 256 || len(c.SecretAccessKey) < 1 || len(c.SecretAccessKey) > 4096 || strings.ContainsAny(c.AccessKeyID, "\r\n /,") || c.AccountName != "" || c.AccountKey != "" {
-				return invalidStorage()
-			}
-		} else {
-			k, err := base64.StdEncoding.DecodeString(c.AccountKey)
-			if err != nil || len(k) < 16 || len(k) > 128 || !azureAccount.MatchString(c.AccountName) || !azureContainer.MatchString(c.Bucket) || strings.Contains(c.Bucket, "--") || c.AccessKeyID != "" || c.SecretAccessKey != "" || c.Region != "" {
-				return invalidStorage()
-			}
 		}
 	default:
 		return invalidStorage()
@@ -290,25 +271,8 @@ func validateStorage(c recordingStorageConfig) error {
 	return nil
 }
 func storageEndpoint(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 2048 || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || strings.ContainsAny(u.Path, "\\\x00") || path.Clean(u.Path) != "." && path.Clean(u.Path) != u.Path && strings.TrimSuffix(u.Path, "/") != path.Clean(u.Path) {
-		return nil, invalidStorage()
-	}
-	// Generated object keys use only unreserved characters. Restrict optional
-	// endpoint base paths to the same alphabet so Go URL escaping exactly matches
-	// the AWS canonical URI and Azure encoded-resource contract.
-	for _, part := range strings.Split(strings.Trim(u.Path, "/"), "/") {
-		if part != "" && (part == "." || part == ".." || !storageSegment.MatchString(part)) {
-			return nil, invalidStorage()
-		}
-	}
-	host := u.Hostname()
-	ip := net.ParseIP(host)
-	local := strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
-	if u.Scheme != "https" && !(u.Scheme == "http" && local && os.Getenv("TUNNEX_SERVER_ACCESS_STORAGE_ALLOW_INSECURE") == "true") {
-		return nil, invalidStorage()
-	}
-	if ip != nil && (ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast()) {
+	u, err := objectstore.Endpoint(raw, allowInsecureStorage())
+	if err != nil {
 		return nil, invalidStorage()
 	}
 	return u, nil
@@ -336,7 +300,8 @@ func newRecordingStore(c recordingStorageConfig) (recordingStore, error) {
 // Shared, bounded transport avoids allocating a TLS pool for every captured chunk.
 var recordingHTTPClient = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
 	Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-	DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, MaxIdleConns: 8,
+	// BKP-UX-2 F8: the dial-time guard shared with backup copies.
+	DialContext: (&net.Dialer{Timeout: time.Second, Control: objectstore.DialControl}).DialContext, MaxIdleConns: 8,
 	MaxIdleConnsPerHost: 2, MaxConnsPerHost: 16, IdleConnTimeout: 30 * time.Second,
 	ResponseHeaderTimeout: time.Second,
 }, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -393,41 +358,11 @@ func (o *objectRecordingStore) request(ctx context.Context, method string, org, 
 	return o.requestObject(ctx, method, key, data, recordingObjectLimit)
 }
 func (o *objectRecordingStore) requestObject(ctx context.Context, method, key string, data []byte, limit int) ([]byte, error) {
-	if method == http.MethodPut && (len(data) == 0 || len(data) > limit) {
+	body, err := objectstore.New(o.c.objectConfig(), o.endpoint, objectstore.WithClient(o.client)).Request(ctx, method, key, data, limit)
+	if errors.Is(err, objectstore.ErrInvalid) && method == http.MethodPut && (len(data) == 0 || len(data) > limit) {
 		return nil, invalidStorage()
 	}
-	u := *o.endpoint
-	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + o.c.Bucket + "/" + key
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(data))
 	if err != nil {
-		return nil, storageUnavailable()
-	}
-	if method == http.MethodPut {
-		req.Header.Set("Content-Type", "application/octet-stream")
-	}
-	if o.c.Kind == "s3" || o.c.Kind == "gcs" {
-		signS3(req, o.c, data, time.Now().UTC())
-	} else {
-		if method == http.MethodPut {
-			req.Header.Set("x-ms-blob-type", "BlockBlob")
-		}
-		if err = signAzure(req, o.c, time.Now().UTC()); err != nil {
-			return nil, storageUnavailable()
-		}
-	}
-	resp, err := o.client.Do(req)
-	if err != nil {
-		return nil, storageUnavailable()
-	}
-	defer resp.Body.Close()
-	if method == http.MethodDelete && resp.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, storageUnavailable()
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-	if err != nil || len(body) > limit {
 		return nil, storageUnavailable()
 	}
 	return body, nil
@@ -444,87 +379,14 @@ func (o *objectRecordingStore) Delete(ctx context.Context, org, id uuid.UUID, se
 	return err
 }
 func (o *objectRecordingStore) Probe(ctx context.Context) error { return storageProbe(ctx, o, o.c.Org) }
-func storageHMAC(key []byte, value string) []byte {
-	h := hmac.New(sha256.New, key)
-	_, _ = h.Write([]byte(value))
-	return h.Sum(nil)
-}
 
-// AWS SigV4 single-payload scheme, including payload digest (no UNSIGNED-PAYLOAD).
-// https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-header-based-auth.html
 func signS3(req *http.Request, c recordingStorageConfig, payload []byte, now time.Time) {
-	sum := sha256.Sum256(payload)
-	digest := hex.EncodeToString(sum[:])
-	stamp := now.Format("20060102T150405Z")
-	date := now.Format("20060102")
-	req.Header.Set("x-amz-date", stamp)
-	req.Header.Set("x-amz-content-sha256", digest)
-	names := []string{"host", "x-amz-content-sha256", "x-amz-date"}
-	if req.Header.Get("Range") != "" {
-		names = append(names, "range")
-	}
-	sort.Strings(names)
-	var canonical strings.Builder
-	for _, name := range names {
-		value := req.Header.Get(name)
-		if name == "host" {
-			value = req.URL.Host
-		}
-		canonical.WriteString(name + ":" + strings.Join(strings.Fields(value), " ") + "\n")
-	}
-	signed := strings.Join(names, ";")
-	request := req.Method + "\n" + req.URL.EscapedPath() + "\n" + req.URL.Query().Encode() + "\n" + canonical.String() + "\n" + signed + "\n" + digest
-	requestSum := sha256.Sum256([]byte(request))
-	scope := date + "/" + c.Region + "/s3/aws4_request"
-	toSign := "AWS4-HMAC-SHA256\n" + stamp + "\n" + scope + "\n" + hex.EncodeToString(requestSum[:])
-	key := storageHMAC([]byte("AWS4"+c.SecretAccessKey), date)
-	key = storageHMAC(key, c.Region)
-	key = storageHMAC(key, "s3")
-	key = storageHMAC(key, "aws4_request")
-	signature := hex.EncodeToString(storageHMAC(key, toSign))
-	clear(key)
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.AccessKeyID+"/"+scope+",SignedHeaders="+signed+",Signature="+signature)
+	objectstore.SignS3(req, c.objectConfig(), payload, now)
 }
 
-// Azure Blob SharedKey, modern empty-zero Content-Length convention.
-// https://learn.microsoft.com/en-us/rest/api/storageservices/authorize-with-shared-key
 func signAzure(req *http.Request, c recordingStorageConfig, now time.Time) error {
-	key, err := base64.StdEncoding.DecodeString(c.AccountKey)
-	if err != nil {
+	if err := objectstore.SignAzure(req, c.objectConfig(), now); err != nil {
 		return invalidStorage()
 	}
-	defer clear(key)
-	req.Header.Set("x-ms-date", now.Format(http.TimeFormat))
-	req.Header.Set("x-ms-version", "2023-11-03")
-	length := ""
-	if req.ContentLength > 0 {
-		length = strconv.FormatInt(req.ContentLength, 10)
-	}
-	values := []string{req.Method, req.Header.Get("Content-Encoding"), req.Header.Get("Content-Language"), length, req.Header.Get("Content-MD5"), req.Header.Get("Content-Type"), "", req.Header.Get("If-Modified-Since"), req.Header.Get("If-Match"), req.Header.Get("If-None-Match"), req.Header.Get("If-Unmodified-Since"), req.Header.Get("Range")}
-	var names []string
-	for k := range req.Header {
-		if strings.HasPrefix(strings.ToLower(k), "x-ms-") {
-			names = append(names, strings.ToLower(k))
-		}
-	}
-	sort.Strings(names)
-	var canonical strings.Builder
-	for _, name := range names {
-		canonical.WriteString(name + ":" + strings.Join(strings.Fields(req.Header.Get(name)), " ") + "\n")
-	}
-	resource := "/" + c.AccountName + req.URL.EscapedPath()
-	query := req.URL.Query()
-	names = nil
-	for k := range query {
-		names = append(names, strings.ToLower(k))
-	}
-	sort.Strings(names)
-	for _, k := range names {
-		v := query[k]
-		sort.Strings(v)
-		resource += "\n" + k + ":" + strings.Join(v, ",")
-	}
-	signature := base64.StdEncoding.EncodeToString(storageHMAC(key, strings.Join(values, "\n")+"\n"+canonical.String()+resource))
-	req.Header.Set("Authorization", "SharedKey "+c.AccountName+":"+signature)
 	return nil
 }

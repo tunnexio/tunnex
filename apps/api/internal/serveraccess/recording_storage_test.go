@@ -509,3 +509,10 @@ func TestFilesystemRecordingConcurrentDirectoryReplacement(t *testing.T) {
 		})
 	}
 }
+
+// BKP-UX-2 F8: the recording store refuses the metadata address at dial time.
+func TestRecordingClientRefusesMetadataAtDialTime(t *testing.T) {
+	if _, err := recordingHTTPClient.Get("http://169.254.169.254/latest/meta-data/"); err == nil {
+		t.Fatal("the recording client dialled the metadata address")
+	}
+}
