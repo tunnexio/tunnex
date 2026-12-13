@@ -33,6 +33,8 @@ import {
 import { formatBytes } from "../lib/hubsetview";
 import { ACTIVE_UPGRADE_STATES, age } from "../lib/upgradeview";
 import { BackupCloudSettings } from "./BackupCloudSettings";
+import { BackupAlertOrganization } from "./BackupAlertOrganization";
+import { BackupRestoreTest } from "./BackupRestoreTest";
 import { COPIED_NOTICE, CopyableValue } from "./CopyableValue";
 import { LoadRetry } from "./LoadRetry";
 import { Badge, Button, DataTable, Field, Input, Loading, Select } from "./ui";
@@ -300,6 +302,8 @@ export function BackupsSettings({ pollMs = 2000, startTimeoutMs = 120000, stallT
           </form>
         </section>
       )}
+      {backups && reported && <BackupRestoreTest backups={backups} onSaved={(next) => { applied.current = ++asked.current; apply(next); }} />}
+      {backups && reported && <BackupAlertOrganization backups={backups} onSaved={(next) => { applied.current = ++asked.current; apply(next); }} />}
 
       {backups && reported && (
         <div className="space-y-3">

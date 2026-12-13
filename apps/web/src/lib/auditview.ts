@@ -190,6 +190,10 @@ const ACCOUNT_ACTION_LABELS: Record<string, string> = {
   // BKP-UX-2 D4: the cloud copy destination. The rows hold no secret, endpoint or bucket.
   "control_plane.backup_destination_updated": "Cloud copy destination changed",
   "control_plane.backup_destination_tested": "Cloud copy destination tested",
+  // BKP-UX-3 D5: how often the server proves that its newest backup restores.
+  "control_plane.backup_restore_test_updated": "Restore test setting changed",
+  // BKP-UX-3 D9: the one organization that receives backup alerts.
+  "control_plane.backup_alert_org_updated": "Backup alert organization changed",
   // OBS-UX-1 D7: "Admin reset" did not say what was reset.
   "mfa.admin_reset": "Two-factor authentication reset by an administrator",
 };
@@ -314,6 +318,8 @@ export function auditDetailText(key: string, value: unknown, action?: string): s
   if (action === "sso.config_tested" && key === "outcome" && typeof value === "string")
     return ssoTestOutcomeText(value);
   if (action === "control_plane.backup_schedule_updated" && (key === "schedule" || key === "previous_schedule") && typeof value === "string")
+    return BACKUP_SCHEDULE_NAMES[value] ?? null;
+  if (action === "control_plane.backup_restore_test_updated" && (key === "restore_test" || key === "previous_restore_test") && typeof value === "string")
     return BACKUP_SCHEDULE_NAMES[value] ?? null;
   // Directory sync: the directory by its name, and its two yes-or-no facts in words.
   if (action?.startsWith("idp_sync.")) {
@@ -454,6 +460,14 @@ export function auditChangeLabel(row: AuditChange): string {
     if (row.action === "control_plane.backup_schedule_updated") {
       const before = backupScheduleWords(row, "previous_schedule", "previous_keep"), after = backupScheduleWords(row, "schedule", "keep");
       if (before && after) return `${label} · ${before} → ${after}`;
+    }
+    if (row.action === "control_plane.backup_restore_test_updated") {
+      const before = BACKUP_SCHEDULE_NAMES[detailText(row, "previous_restore_test") ?? ""], after = BACKUP_SCHEDULE_NAMES[detailText(row, "restore_test") ?? ""];
+      if (before && after) return `${label} · ${before} → ${after}`;
+    }
+    if (row.action === "control_plane.backup_alert_org_updated") {
+      const before = detailText(row, "previous_organization_name"), after = detailText(row, "organization_name");
+      if (after) return before ? `${label} · ${before} → ${after}` : `${label} · ${after}`;
     }
     const dump = detailText(row, "dump");
     if (row.action === "backup.restored" && dump) return `${label} · ${dump}`;

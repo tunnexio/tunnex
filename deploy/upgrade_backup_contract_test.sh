@@ -256,7 +256,7 @@ grep -Fq -- "$inst/upgrade.sh --export-key /root/tunnex-master.key" "$inst/out" 
 no_secret_in "$inst/out" "$inst/err" "$inst/backups" "$inst/upgrade-state"
 
 # D11: the index, exactly as the control plane parses it.
-[ "$(sed -n 's/=.*//p' "$idx" | tr '\n' ' ')" = 'dir timer bridge schedule keep state reason_code updated_at last_success_at last_failure_at last_failure_reason last_restore_at last_restore_dump item ' ] || fail "index keys: $(cat "$idx")"
+[ "$(sed -n 's/=.*//p' "$idx" | tr '\n' ' ')" = 'dir timer bridge schedule keep state reason_code updated_at last_success_at last_failure_at last_failure_reason last_restore_at last_restore_dump restore_test_at restore_test_result restore_test_reason restore_test_dump restore_test_seconds restore_test_skipped_at restore_test_skip_reason item ' ] || fail "index keys: $(cat "$idx")"
 ! grep -Evq '^[a-z_]+=[A-Za-z0-9:_.+/|-]*$' "$idx" || fail 'index has a value outside its alphabet'
 [ "$(index dir)" = "$inst/backups" ] && [ "$(index state)" = idle ] && [ -z "$(index reason_code)" ] || fail 'index state after success'
 [ "$(index timer)" = unavailable ] && [ "$(index bridge)" = unavailable ] && [ -z "$(index schedule)" ] && [ "$(index keep)" = 7 ] || fail 'index timer/schedule/keep before any scheduled run'
@@ -581,7 +581,8 @@ taken() { [ -s "$inst/backups/tunnex-$1-scheduled.dump" ] && [ -s "$inst/backups
 not_taken() { # NOW WHY SCHEDULE KEEP
   [ ! -e "$inst/backups/tunnex-$1-scheduled.dump" ] || fail "$2: a backup was taken"
   # BKP-UX-2 D8: a run that is not due may still retry the cloud copy of earlier backups.
-  [ "$(grep -v -e 'exec -T api backupctl upload ' -e 'exec -T api backupctl destination-id' "$log" | grep -c .)" = 1 ] && grep -Fq 'exec -T api backupctl schedule' "$log" || fail "$2: more than the setting was read: $(cat "$log")"
+  # BKP-UX-3 D5: the restore test then asks for its own setting (unreadable here: no test).
+  [ "$(grep -v -e 'exec -T api backupctl upload ' -e 'exec -T api backupctl destination-id' -e 'exec -T api backupctl restore-test-setting$' "$log" | grep -c .)" = 1 ] && grep -Fq 'exec -T api backupctl schedule' "$log" || fail "$2: more than the setting was read: $(cat "$log")"
   [ "$(index schedule)" = "$3" ] && [ "$(index keep)" = "$4" ] && [ "$(index state)" = idle ] || fail "$2: index says $(index schedule)/$(index keep)/$(index state)"
   [ "$(index updated_at)" = "$(printf '%s' "$1" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3T\4:\5:\6Z/')" ] || fail "$2: index was not refreshed"
   no_lock "$2: lock left behind"

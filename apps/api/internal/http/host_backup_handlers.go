@@ -150,6 +150,15 @@ func (s apiServer) hostBackupsBodyFor(ctx context.Context, tolerateIndex bool) (
 	}
 	body := api.HostBackups{State: api.HostBackupStateIdle, Items: []api.HostBackupItem{},
 		Schedule: api.HostBackupSchedule(setting.Schedule), Keep: setting.Keep}
+	// BKP-UX-3 D7: the restore-test setting, beside the schedule it defaults from.
+	restoreTest, err := s.hostBackupsRestoreTestSetting(ctx, setting.Schedule)
+	if err != nil {
+		return api.HostBackups{}, err
+	}
+	body.RestoreTest = restoreTest
+	if err := s.hostBackupsAlertOrganization(ctx, &body); err != nil {
+		return api.HostBackups{}, err
+	}
 	if s.hostUpgrade == nil || !s.hostUpgrade.Available() {
 		return body, nil
 	}
@@ -208,6 +217,7 @@ func (s apiServer) hostBackupsBodyFor(ctx context.Context, tolerateIndex bool) (
 		body.Items = append(body.Items, api.HostBackupItem{Name: item.Name, Kind: api.HostBackupItemKind(item.Kind),
 			TakenAt: item.TakenAt, SizeBytes: item.SizeBytes, Verified: item.Verified})
 	}
+	applyRestoreTestRecord(&body, index.RestoreTest)
 	s.applyHostBackupCloud(&body, time.Now())
 	return body, nil
 }

@@ -44,7 +44,7 @@ const S3: HostBackupDestination = {
   prefix: "tunnex", access_key_id: "AKIAEXAMPLE", credentials_configured: true, lock_days: 30, keep_in_cloud: 14,
 };
 const backups = (over: Partial<HostBackups> = {}): HostBackups => ({
-  available: true, directory: "/opt/tunnex/backups", schedule: "daily", keep: 7, timer: "on", state: "idle",
+  available: true, directory: "/opt/tunnex/backups", schedule: "daily", keep: 7, restore_test: "weekly", timer: "on", state: "idle",
   updated_at: ago(1), last_success_at: ago(1),
   items: [
     { name: "tunnex-20261213T100000Z-scheduled.dump", kind: "scheduled", taken_at: ago(1), size_bytes: 1000, verified: true, cloud: { uploaded_at: ago(1) } },
@@ -65,6 +65,8 @@ beforeEach(() => {
     if (path === "/api/v1/admin/backups") return { data: mocks.backups };
     if (path === "/api/v1/admin/backups/destination") return mocks.destinationError ?? { data: mocks.destination };
     if (path === "/api/v1/admin/upgrade") return { data: { available: true, state: "idle" } };
+    // BKP-UX-3: the alert organization part lists the caller's organizations.
+    if (path === "/api/v1/organizations") return { data: [{ id: "org-home", name: "Home" }] };
     throw new Error(`unexpected GET ${path}`);
   });
   mocks.post.mockImplementation(async (path: string) => { throw new Error(`unexpected POST ${path}`); });

@@ -395,6 +395,8 @@ RESTORE_SAFETY_BACKUP=true
 # BKP-UX-2: cloud copies.
 CLOUD_FETCH_NAME=
 CLOUD_DEST_FILE=
+# BKP-UX-3: restore test.
+RESTORE_TEST_DUMP=
 UPGRADE_OPTION=false
 MODE_OPTION=false
 usage() {
@@ -405,6 +407,7 @@ usage() {
     echo "       upgrade.sh --restore DUMP --manifest-file MANIFEST [--apply] [--no-safety-backup] [--directory DIR]"
     echo "       upgrade.sh --list-cloud [--destination-file FILE] [--directory DIR]"
     echo "       upgrade.sh --fetch NAME [--destination-file FILE] [--directory DIR]"
+    echo "       upgrade.sh --restore-test [DUMP] [--directory DIR]"
   } >&2
   exit 2
 }
@@ -432,6 +435,9 @@ while [ "$#" -gt 0 ]; do
     --list-cloud) set_mode list-cloud; shift;;
     --fetch) [ "$#" -ge 2 ] || usage; set_mode fetch; CLOUD_FETCH_NAME=$2; shift 2;;
     --destination-file) [ "$#" -ge 2 ] || usage; CLOUD_DEST_FILE=$2; MODE_OPTION=true; shift 2;;
+    # BKP-UX-3 D1: one restore test into a scratch database; DUMP is optional.
+    --restore-test) set_mode restore-test; shift
+      case "${1:-}" in ''|--*) ;; *) RESTORE_TEST_DUMP=$1; shift ;; esac ;;
     *) usage;;
   esac
 done
@@ -629,7 +635,13 @@ write_backup_index() {
   _wi_fail_at=$(backup_index_value last_failure_at)
   _wi_fail_reason=$(backup_index_value last_failure_reason)
   [ "${3:-}" != success ] || _wi_success=$_wi_now
-  if [ "$_wi_state" = keep ]; then
+  if [ "$_wi_state" = asis ]; then
+    # BKP-UX-3: a restore test writes only its own keys; the backup state and
+    # its reason stay exactly as found, a stale "running" included.
+    _wi_state=$(backup_index_value state)
+    _wi_reason=$(backup_index_value reason_code)
+    case "$_wi_state" in idle|running|failed) ;; *) _wi_state=idle _wi_reason= ;; esac
+  elif [ "$_wi_state" = keep ]; then
     # A prune, restore or unit install re-lists the files; the last result stays.
     _wi_state=$(backup_index_value state)
     _wi_reason=$(backup_index_value reason_code)
@@ -673,6 +685,7 @@ write_backup_index() {
     printf 'last_failure_reason=%s\n' "$_wi_fail_reason"
     printf 'last_restore_at=%s\n' "$_wi_restore_at"
     printf 'last_restore_dump=%s\n' "$_wi_restore_dump"
+    restore_test_index_lines
     backup_index_items
   } >"$_wi_next" 2>/dev/null &&
     chmod 0644 "$_wi_next" 2>/dev/null &&
@@ -987,10 +1000,11 @@ backup_mode() {
     echo "error: backup failed; the backups directory $BACKUP_DIR cannot be created or written. Run this command as the user that owns it (usually root)." >&2
     exit 13
   }
-  if ! backup_lock_acquire backup; then
+  if ! backup_lock_acquire backup && ! restore_test_yield_acquire backup; then
     case "$BACKUP_LOCK_OWNER" in
       upgrade) _bm_busy='an upgrade is running' ;;
       restore) _bm_busy='a restore is running' ;;
+      restore_test) _bm_busy='a restore test is running and did not stop in time' ;;
       *) _bm_busy='another backup is running' ;;
     esac
     if [ "$BACKUP_SCHEDULED" = true ]; then
@@ -1312,10 +1326,11 @@ restore_mode() {
   [ "$_rs_external" = false ] ||
     restore_refuse 'this installation uses an external database (TUNNEX_DATABASE_MODE=external), which this command does not write to. Restore the dump with your database tools; the verification above has passed (docs/backup-restore.md, "External database")'
   backup_dir_ready || restore_refuse "the backups directory $BACKUP_DIR cannot be created or written; run this command as the user that owns it (usually root)"
-  if ! backup_lock_acquire restore; then
+  if ! backup_lock_acquire restore && ! restore_test_yield_acquire restore; then
     case "$BACKUP_LOCK_OWNER" in
       upgrade) restore_refuse 'an upgrade is running' ;;
       restore) restore_refuse 'another restore is running' ;;
+      restore_test) restore_refuse 'a restore test is running and did not stop in time; try again in a few minutes' ;;
       *) restore_refuse 'a backup is running; try again when it has finished' ;;
     esac
   fi
@@ -1414,6 +1429,427 @@ SQL
   fi
   exit 0
 }
+
+# --- BKP-UX-3: ./upgrade.sh --restore-test [DUMP] (D1-D6) -------------------
+# Restores the newest verified backup (or DUMP) into a scratch database
+# <POSTGRES_DB>_drill_<stamp> in the bundled PostgreSQL, checks it and drops
+# it. The live database is never renamed, written or dropped: one function
+# drops a drill database, and it checks the name immediately before each DROP.
+RESTORE_TEST_YIELD="$BACKUP_DIR/.restore-test-yield"
+RT_SCHEDULED=false
+RT_DB=
+RT_STAGE=
+RT_PID=
+RT_DUMP_PATH=
+RT_DUMP_NAME=
+RT_STARTED=
+# What this run records (D6): '' (nothing), test or skip, and the values.
+RT_RECORD=
+RT_AT= RT_RESULT= RT_REASON= RT_SECONDS= RT_SKIP_AT= RT_SKIP_REASON=
+# The seven index keys, carried forward by every index write (D6). A skip keeps
+# the last test as it was.
+restore_test_index_lines() {
+  if [ "$RT_RECORD" = test ]; then
+    _rl_at=$RT_AT _rl_result=$RT_RESULT _rl_reason=$RT_REASON _rl_dump=$RT_DUMP_NAME _rl_seconds=$RT_SECONDS
+    _rl_skip_at= _rl_skip_reason=
+  else
+    _rl_at=$(backup_index_value restore_test_at)
+    _rl_result=$(backup_index_value restore_test_result)
+    _rl_reason=$(backup_index_value restore_test_reason)
+    _rl_dump=$(backup_index_value restore_test_dump)
+    _rl_seconds=$(backup_index_value restore_test_seconds)
+    _rl_skip_at=$(backup_index_value restore_test_skipped_at)
+    _rl_skip_reason=$(backup_index_value restore_test_skip_reason)
+    if [ "$RT_RECORD" = skip ]; then _rl_skip_at=$RT_SKIP_AT _rl_skip_reason=$RT_SKIP_REASON; fi
+  fi
+  case "$_rl_result" in passed|failed) ;; *) _rl_result= ;; esac
+  # A file name only, never a path; at most 128 bytes, or nothing.
+  case "$_rl_dump" in *[!A-Za-z0-9_.-]*|.*) _rl_dump= ;; esac
+  [ "${#_rl_dump}" -le 128 ] || _rl_dump=
+  case "$_rl_seconds" in *[!0-9]*) _rl_seconds= ;; esac
+  for _rl_value in "$_rl_at" "$_rl_reason" "$_rl_skip_at" "$_rl_skip_reason"; do
+    backup_safe "$_rl_value" || { _rl_at= _rl_result= _rl_reason= _rl_skip_at= _rl_skip_reason=; break; }
+  done
+  printf 'restore_test_at=%s\n' "$_rl_at"
+  printf 'restore_test_result=%s\n' "$_rl_result"
+  printf 'restore_test_reason=%s\n' "$_rl_reason"
+  printf 'restore_test_dump=%s\n' "$_rl_dump"
+  printf 'restore_test_seconds=%s\n' "$_rl_seconds"
+  printf 'restore_test_skipped_at=%s\n' "$_rl_skip_at"
+  printf 'restore_test_skip_reason=%s\n' "$_rl_skip_reason"
+}
+# D4: a waiter (an upgrade, a backup, a restore) that found the lock held by a
+# restore test asks it to stop. A backup or a restore waits here up to three
+# minutes, asking again every five seconds. The upgrade passes "nowait": it
+# asks on every pass of its own loop and keeps its own 15-minute limit.
+RT_YIELD_SAID=false
+restore_test_yield_acquire() {
+  [ "$BACKUP_LOCK_OWNER" = restore_test ] || return 1
+  printf '%s\n' "$1" >"$RESTORE_TEST_YIELD" 2>/dev/null || return 1
+  if [ "$RT_YIELD_SAID" = false ]; then
+    RT_YIELD_SAID=true
+    echo "a restore test is running; it is being stopped so that this $1 can run" >&2
+  fi
+  [ "${2:-}" != nowait ] || return 1
+  _ry_try=0
+  while [ "$_ry_try" -lt 36 ]; do
+    sleep 5
+    if backup_lock_acquire "$1"; then return 0; fi
+    [ "$BACKUP_LOCK_OWNER" = restore_test ] || return 1
+    printf '%s\n' "$1" >"$RESTORE_TEST_YIELD" 2>/dev/null || true
+    _ry_try=$((_ry_try + 1))
+  done
+  return 1
+}
+restore_test_is_drill_name() {
+  case "$1" in
+    "${RESTORE_DB}"_drill_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]t[0-9][0-9][0-9][0-9][0-9][0-9]z) return 0 ;;
+  esac
+  return 1
+}
+# D2: the only DROP. Never the live database, only a drill database's name.
+restore_test_drop() {
+  _rd_name=$1
+  [ -n "$RESTORE_DB" ] && [ "$_rd_name" != "$RESTORE_DB" ] && restore_test_is_drill_name "$_rd_name" || {
+    echo "error: refusing to drop \"$_rd_name\": it is not a restore test database" >&2
+    return 1
+  }
+  restore_psql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$_rd_name' AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
+  [ "$_rd_name" != "$RESTORE_DB" ] && restore_test_is_drill_name "$_rd_name" || return 1
+  restore_psql -c "DROP DATABASE IF EXISTS \"$_rd_name\"" >/dev/null 2>&1
+}
+# D1.3: drill databases a killed run left behind.
+restore_test_sweep() {
+  _rs_left=$(restore_psql -At -c "SELECT datname FROM pg_database WHERE datname ~ '^${RESTORE_DB}_drill_[0-9]{8}t[0-9]{6}z\$'" 2>/dev/null) || return 0
+  for _rs_name in $_rs_left; do
+    restore_test_is_drill_name "$_rs_name" || continue
+    restore_test_drop "$_rs_name" || echo "warning: the leftover restore test database \"$_rs_name\" could not be removed" >&2
+  done
+}
+restore_test_now_seconds() {
+  _ns=$(date -u '+%s' 2>/dev/null) || _ns=
+  case "$_ns" in ''|*[!0-9]*) _ns= ;; esac
+  printf '%s' "$_ns"
+}
+restore_test_reason_words() {
+  case "$1" in
+    backup_damaged) echo 'the backup file does not match the checksum recorded when it was taken' ;;
+    wrong_master_key) echo "this server's master key is not the one the backup was taken with" ;;
+    manifest_refused) echo "the backup's manifest was refused" ;;
+    schema_mismatch) echo 'the restored database does not have the schema version the backup recorded' ;;
+    sanity_check_failed) echo 'core tables are missing from the restored database' ;;
+    cleanup_failed) echo 'the temporary test database could not be removed afterwards' ;;
+    database_unreachable) echo 'the database could not be reached' ;;
+    no_backup) echo 'there is no verified backup to test' ;;
+    external_database) echo 'not available with an external database' ;;
+    disk_space_low) echo 'there is not enough free disk space for a temporary copy of the database' ;;
+    upgrade_running) echo 'an upgrade is running' ;;
+    backup_running) echo 'a backup is running' ;;
+    restore_running) echo 'a restore is running' ;;
+    api_unavailable) echo 'the control plane API is not running, so the backup could not be checked against the master key' ;;
+    identifiers_refused) echo 'POSTGRES_DB and POSTGRES_USER in .env may contain only letters, digits and underscores, at most 30 characters, for this test' ;;
+    *) echo 'the backup could not be restored into a temporary database' ;;
+  esac
+}
+# Drop the scratch database (when there is one), then record and say the result.
+restore_test_finish() {
+  _rf_kind=$1 _rf_reason=${2:-}
+  if [ "$RT_STAGE" = created ]; then
+    if restore_test_drop "$RT_DB"; then
+      RT_STAGE=
+    else
+      RT_STAGE=left
+      _rf_kind=failed _rf_reason=cleanup_failed
+    fi
+  fi
+  _rf_now=$(backup_now)
+  _rf_end=$(restore_test_now_seconds)
+  case "$_rf_kind" in
+    passed|failed)
+      RT_RECORD=test RT_AT=$_rf_now RT_RESULT=$_rf_kind RT_REASON=
+      [ "$_rf_kind" = passed ] || RT_REASON=$_rf_reason
+      RT_SECONDS=
+      if [ -n "$RT_STARTED" ] && [ -n "$_rf_end" ] && [ "$_rf_end" -ge "$RT_STARTED" ]; then RT_SECONDS=$((_rf_end - RT_STARTED)); fi ;;
+    *) RT_RECORD=skip RT_SKIP_AT=$_rf_now RT_SKIP_REASON=$_rf_reason ;;
+  esac
+  write_backup_index asis
+  rm -f "${RESTORE_TEST_YIELD:?}" 2>/dev/null || true
+  case "$_rf_kind" in
+    passed)
+      echo "restore test passed: $RT_DUMP_NAME was restored into a temporary database, checked (schema version $RT_SCHEMA) and removed${RT_SECONDS:+ in ${RT_SECONDS}s}"
+      _rf_status=0 ;;
+    failed)
+      echo "error: restore test failed; $(restore_test_reason_words "$_rf_reason")${RT_DUMP_NAME:+ (backup $RT_DUMP_NAME)}." >&2
+      case "$_rf_reason" in
+        cleanup_failed) echo "  The temporary database is \"$RT_DB\" in the postgres service. Run this command again: it removes leftover test databases first." >&2 ;;
+        wrong_master_key) echo '  Put back the master key this server had when the backup was taken, or take a new backup now (./upgrade.sh --backup).' >&2 ;;
+        *) echo "  Take a new backup (./upgrade.sh --backup) and run this command again. The detail is above; nothing on the live database was changed." >&2 ;;
+      esac
+      _rf_status=13 ;;
+    *)
+      echo "restore test skipped: $(restore_test_reason_words "$_rf_reason")."
+      _rf_status=13 ;;
+  esac
+  RT_DONE=true
+  [ "$RT_SCHEDULED" != true ] || _rf_status=0
+  exit "$_rf_status"
+}
+RT_DONE=false
+restore_test_exit() {
+  _rx_status=$?
+  trap - EXIT
+  if [ -n "$RT_PID" ]; then kill "$RT_PID" 2>/dev/null || true; fi
+  if [ "$RT_DONE" != true ] && [ "$RT_STAGE" = created ]; then
+    # Interrupted: an interrupted test is not a result, but a database left on
+    # the server's disk is, and is said.
+    if restore_test_drop "$RT_DB"; then
+      echo 'restore test interrupted; the temporary database was removed' >&2
+    else
+      RT_RECORD=test RT_AT=$(backup_now) RT_RESULT=failed RT_REASON=cleanup_failed RT_SECONDS=
+      write_backup_index asis
+      echo "warning: restore test interrupted; the temporary database \"$RT_DB\" could not be removed. Run ./upgrade.sh --restore-test again: it removes it first." >&2
+    fi
+  fi
+  backup_lock_release
+  exit "$_rx_status"
+}
+# D4: a waiter asked for the lock. Stop, clean up and record whose turn it is.
+restore_test_check_yield() {
+  [ -e "$RESTORE_TEST_YIELD" ] || return 0
+  case "$(head -c 32 "$RESTORE_TEST_YIELD" 2>/dev/null)" in
+    upgrade*) _cy_reason=upgrade_running ;;
+    restore*) _cy_reason=restore_running ;;
+    *) _cy_reason=backup_running ;;
+  esac
+  if [ -n "$RT_PID" ]; then kill "$RT_PID" 2>/dev/null || true; wait "$RT_PID" 2>/dev/null || true; RT_PID=; fi
+  echo "restore test stopped: $(restore_test_reason_words "$_cy_reason") and has priority" >&2
+  restore_test_finish skipped "$_cy_reason"
+}
+# A PostgreSQL size setting (SHOW max_wal_size: "1GB", "512MB", "64kB", or a
+# number of megabytes) in kB; nothing when it cannot be read.
+restore_test_size_kb() {
+  _sk=$(printf '%s' "$1" | tr -d ' ')
+  _sk_n=$(printf '%s' "$_sk" | sed -n 's/^\([0-9][0-9]*\)[A-Za-z]*$/\1/p')
+  [ -n "$_sk_n" ] && [ "${#_sk_n}" -le 9 ] || return 0
+  case "${_sk#"$_sk_n"}" in
+    kB) printf '%s' "$_sk_n" ;;
+    ''|MB) printf '%s' "$((_sk_n * 1024))" ;;
+    GB) printf '%s' "$((_sk_n * 1048576))" ;;
+    TB) printf '%s' "$((_sk_n * 1073741824))" ;;
+  esac
+}
+# D3: the host side at the lowest priority, for this shell and what it starts
+# from now on. The work itself is one connection and one transaction in the
+# database server, which the host cannot lower.
+restore_test_lower_priority() {
+  if command -v renice >/dev/null 2>&1; then renice -n 19 -p "$$" >/dev/null 2>&1 || true; fi
+  if command -v ionice >/dev/null 2>&1; then ionice -c 3 -p "$$" >/dev/null 2>&1 || true; fi
+}
+# Days between the UTC date of the last completed test and today; nothing when none.
+restore_test_age_days() {
+  _ta_at=$(backup_index_value restore_test_at)
+  case "$_ta_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;; *) return 0 ;; esac
+  awk -v a="$(printf '%s' "$_ta_at" | cut -c1-10 | tr -d -)" -v b="$(date -u '+%Y%m%d')" '
+    function days(d,  y, m, n) {
+      y = substr(d, 1, 4) + 0; m = substr(d, 5, 2) + 0; n = substr(d, 7, 2) + 0
+      if (m <= 2) { y--; m += 12 }
+      return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + n
+    }
+    BEGIN { print days(b) - days(a) }'
+}
+# D5: the setting, from the control plane; anything but one exact line is unreadable.
+restore_test_setting() {
+  _ts_out=$(compose exec -T api backupctl restore-test-setting 2>/dev/null) || _ts_out=
+  case "$_ts_out" in
+    restore_test=off|restore_test=weekly|restore_test=monthly) printf '%s' "${_ts_out#restore_test=}" ;;
+    *) printf unreadable ;;
+  esac
+}
+# The newest verified dump this helper wrote, of any kind.
+restore_test_newest_dump() {
+  [ -d "$BACKUP_DIR" ] || return 0
+  # A dump stamped later than now (a clock that was wrong) is not "newest".
+  _nd_now=$(date -u '+%Y%m%dT%H%M%SZ')
+  for _nd_file in "$BACKUP_DIR"/tunnex-*.dump; do
+    [ -f "$_nd_file" ] && [ ! -L "$_nd_file" ] || continue
+    printf '%s\n' "${_nd_file##*/}"
+  done | LC_ALL=C sort -r | while IFS= read -r _nd_name; do
+    case "$_nd_name" in
+      *[!A-Za-z0-9_.-]*) continue ;;
+      tunnex-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-?*.dump) ;;
+      *) continue ;;
+    esac
+    _nd_stamp=${_nd_name#tunnex-}; _nd_stamp=${_nd_stamp%%-*}
+    [ "$(printf '%s\n%s\n' "$_nd_stamp" "$_nd_now" | LC_ALL=C sort | tail -1)" = "$_nd_now" ] || continue
+    _nd_manifest="$BACKUP_DIR/${_nd_name%.dump}.manifest.json"
+    [ -s "$_nd_manifest" ] && [ ! -L "$_nd_manifest" ] || continue
+    printf '%s\n' "$_nd_name"
+    break
+  done
+}
+restore_test_mode() {
+  [ "${1:-}" != scheduled ] || RT_SCHEDULED=true
+  mode_require_install
+  backup_dir_ready || {
+    echo "error: restore test refused; the backups directory $BACKUP_DIR cannot be created or written. Run this command as the user that owns it (usually root)." >&2
+    exit 13
+  }
+  if ! backup_lock_acquire restore_test; then
+    # The daily run tries again tomorrow; the lock's owner is not news. Without
+    # the lock nothing is written: the index belongs to whoever holds it.
+    [ "$RT_SCHEDULED" = false ] || return 0
+    case "$BACKUP_LOCK_OWNER" in
+      restore_test) echo 'error: restore test refused; another restore test is running' >&2; exit 13 ;;
+      upgrade) _tm_busy=upgrade_running ;;
+      restore) _tm_busy=restore_running ;;
+      *) _tm_busy=backup_running ;;
+    esac
+    echo "restore test skipped: $(restore_test_reason_words "$_tm_busy"). Run it again when that has finished."
+    exit 13
+  fi
+  trap restore_test_exit EXIT
+  trap 'exit 130' INT TERM
+  # D4: only now, holding the lock, is an old request to give way removed; a
+  # waiter that is still waiting writes it again.
+  rm -f "${RESTORE_TEST_YIELD:?}" 2>/dev/null || true
+  # D1.1: BYODB, before anything asks the control plane. The test would have to
+  # create a database on the customer's server.
+  [ "$(dotenv_value TUNNEX_DATABASE_MODE)" != external ] || restore_test_finish skipped external_database
+  if [ "$RT_SCHEDULED" = true ]; then
+    # D5: only when it is due. A test that passed less than 7 days ago is not
+    # due whatever the setting, so the control plane is not even asked.
+    _tm_age=$(restore_test_age_days)
+    _tm_passed=false
+    if [ -n "$_tm_age" ] && [ "$_tm_age" -ge 0 ] && [ "$(backup_index_value restore_test_result)" = passed ]; then _tm_passed=true; fi
+    _tm_due=true
+    [ "$_tm_passed" = false ] || [ "$_tm_age" -ge 7 ] || _tm_due=false
+    # An unreadable setting (the API is down, an older image) is no test today.
+    _tm_setting=off
+    [ "$_tm_due" = false ] || _tm_setting=$(restore_test_setting)
+    case "$_tm_setting" in weekly) _tm_every=7 ;; monthly) _tm_every=30 ;; *) _tm_due=false ;; esac
+    # A failure is tried again at the next daily run.
+    [ "$_tm_due" = false ] || [ "$_tm_passed" = false ] || [ "$_tm_age" -ge "$_tm_every" ] || _tm_due=false
+    if [ "$_tm_due" = false ]; then
+      RT_DONE=true
+      backup_lock_release
+      return 0
+    fi
+    echo "running the $_tm_setting restore test"
+  fi
+  RT_STARTED=$(restore_test_now_seconds)
+  # D3: run by hand, this shell is the test; the scheduled run lowered itself
+  # before it started the test.
+  [ "$RT_SCHEDULED" = true ] || restore_test_lower_priority
+  # Only identifiers of letters, digits and underscores are ever written into SQL.
+  RESTORE_DB=$(dotenv_value POSTGRES_DB); RESTORE_DB=${RESTORE_DB:-tunnex}
+  RESTORE_USER=$(dotenv_value POSTGRES_USER); RESTORE_USER=${RESTORE_USER:-tunnex}
+  for _tm_id in "$RESTORE_DB" "$RESTORE_USER"; do
+    case "$_tm_id" in ''|*[!A-Za-z0-9_]*) restore_test_finish skipped identifiers_refused ;; esac
+    [ "${#_tm_id}" -le 30 ] || restore_test_finish skipped identifiers_refused
+  done
+  # D1.4: which dump.
+  if [ -n "$RESTORE_TEST_DUMP" ]; then
+    RT_DUMP_PATH=$RESTORE_TEST_DUMP
+    [ -f "$RT_DUMP_PATH" ] && [ ! -L "$RT_DUMP_PATH" ] && [ -r "$RT_DUMP_PATH" ] && [ -s "$RT_DUMP_PATH" ] || {
+      echo "error: restore test refused; $RT_DUMP_PATH is missing, empty, not readable or a symbolic link" >&2
+      exit 13
+    }
+    RT_MANIFEST="${RT_DUMP_PATH%.dump}.manifest.json"
+    case "$RT_DUMP_PATH" in *.dump) ;; *) RT_MANIFEST= ;; esac
+    [ -n "$RT_MANIFEST" ] && [ -s "$RT_MANIFEST" ] && [ ! -L "$RT_MANIFEST" ] || {
+      echo "error: restore test refused; the manifest of $RT_DUMP_PATH (the same name ending in .manifest.json) is missing" >&2
+      exit 13
+    }
+  else
+    _tm_newest=$(restore_test_newest_dump)
+    [ -n "$_tm_newest" ] || restore_test_finish skipped no_backup
+    RT_DUMP_PATH="$BACKUP_DIR/$_tm_newest"
+    RT_MANIFEST="$BACKUP_DIR/${_tm_newest%.dump}.manifest.json"
+  fi
+  RT_DUMP_NAME=$(printf '%s' "${RT_DUMP_PATH##*/}" | cut -c1-128)
+  case "$RT_DUMP_NAME" in *[!A-Za-z0-9_.-]*|.*) RT_DUMP_NAME= ;; esac
+  # D1.3: what a killed run left behind.
+  restore_test_sweep
+  restore_test_check_yield
+  # D1.5: the files.
+  RT_SCHEMA=$(sed -n 's/^[[:space:]]*"schema_version":[[:space:]]*\([0-9][0-9]*\),\{0,1\}[[:space:]]*$/\1/p' "$RT_MANIFEST" | head -1)
+  [ -n "$RT_SCHEMA" ] || restore_test_finish failed manifest_refused
+  _tm_recorded=$(sed -n 's/^[[:space:]]*"dump_sha256":[[:space:]]*"\([0-9a-f]\{64\}\)",\{0,1\}[[:space:]]*$/\1/p' "$RT_MANIFEST" | head -1)
+  _tm_sha=$(file_sha256 "$RT_DUMP_PATH")
+  if [ -n "$_tm_recorded" ]; then
+    [ "$_tm_sha" = "$_tm_recorded" ] || restore_test_finish failed backup_damaged
+  fi
+  # The fingerprint backupctl prints is never shown or stored; only whether it refused.
+  _tm_status=0
+  _tm_said=$(compose exec -T api backupctl verify --dump-sha256 "$_tm_sha" <"$RT_MANIFEST" 2>&1 >/dev/null) || _tm_status=$?
+  case "$_tm_status" in
+    0) ;;
+    2) restore_test_finish failed wrong_master_key ;;
+    *) case "$_tm_said" in
+         *REFUSING*) restore_test_finish failed manifest_refused ;;
+         *) restore_test_finish skipped api_unavailable ;;
+       esac ;;
+  esac
+  _tm_said=
+  restore_test_check_yield
+  # D1.6: free space where the database lives: the larger of twice the dump and
+  # the live database (the restored copy), plus max_wal_size (the one
+  # transaction's WAL in pg_wal on the same volume), plus 1 GB for index builds
+  # that spill to disk. Not knowing the free space or the live size is a skip.
+  _tm_free=$(compose exec -T postgres df -Pk /var/lib/postgresql/data 2>/dev/null | awk 'NR == 2 { print $4 }') || _tm_free=
+  _tm_live=$(restore_psql -At -c "SELECT pg_database_size('$RESTORE_DB')" 2>/dev/null) || _tm_live=
+  _tm_wal=$(restore_psql -At -c "SHOW max_wal_size" 2>/dev/null) || _tm_wal=
+  _tm_wal_kb=$(restore_test_size_kb "$_tm_wal")
+  [ -n "$_tm_wal_kb" ] || _tm_wal_kb=1048576
+  _tm_dump_bytes=$(wc -c <"$RT_DUMP_PATH" | tr -d ' ')
+  case "$_tm_free" in ''|*[!0-9]*) restore_test_finish skipped disk_space_low ;; esac
+  case "$_tm_live" in ''|*[!0-9]*) restore_test_finish skipped disk_space_low ;; esac
+  case "$_tm_dump_bytes" in ''|*[!0-9]*) restore_test_finish skipped disk_space_low ;; esac
+  _tm_need=$(((_tm_dump_bytes + 1023) / 1024 * 2))
+  [ "$(((_tm_live + 1023) / 1024))" -le "$_tm_need" ] || _tm_need=$(((_tm_live + 1023) / 1024))
+  _tm_need=$((_tm_need + _tm_wal_kb + 1048576))
+  [ "$_tm_free" -ge "$_tm_need" ] || restore_test_finish skipped disk_space_low
+  # D1.7: a new database with the live one's owner, encoding and locale.
+  RT_DB="${RESTORE_DB}_drill_$(date -u '+%Y%m%dt%H%M%Sz')"
+  restore_test_is_drill_name "$RT_DB" || { echo 'error: restore test refused; the clock gave an unexpected time stamp' >&2; exit 13; }
+  RT_STAGE=created
+  if ! restore_psql -f - >/dev/null 2>&1 <<SQL
+SELECT format('CREATE DATABASE %I OWNER %I TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L',
+              '$RT_DB', pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate, datctype)
+  FROM pg_database WHERE datname = '$RESTORE_DB' \gexec
+SQL
+  then
+    if database_reachable; then restore_test_finish failed restore_failed; fi
+    restore_test_finish failed database_unreachable
+  fi
+  restore_test_check_yield
+  # D1.8: one connection, one transaction. It runs in the background so that a
+  # waiter's request (D4) is seen within two seconds.
+  echo "restoring $RT_DUMP_NAME into a temporary database ($RT_DB)"
+  # The child closes the lock's descriptor first: a client left running after a
+  # yield must not keep the flock (the drop ends its server session).
+  ( exec 9>&-
+    compose exec -T postgres pg_restore --no-owner --single-transaction --exit-on-error \
+      --username "$RESTORE_USER" --dbname "$RT_DB" ) <"$RT_DUMP_PATH" >/dev/null 2>&1 &
+  RT_PID=$!
+  while kill -0 "$RT_PID" 2>/dev/null; do
+    restore_test_check_yield
+    sleep 2
+  done
+  _tm_status=0
+  wait "$RT_PID" || _tm_status=$?
+  RT_PID=
+  [ "$_tm_status" -eq 0 ] || restore_test_finish failed restore_failed
+  # D1.9: the schema the manifest recorded, clean, and the core tables readable.
+  _tm_schema=$(compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 --username "$RESTORE_USER" --dbname "$RT_DB" -At \
+    -c "SELECT count(*) || '|' || min(version) || '|' || bool_or(dirty) FROM schema_migrations" 2>/dev/null) || _tm_schema=
+  [ "$_tm_schema" = "1|$RT_SCHEMA|false" ] || restore_test_finish failed schema_mismatch
+  _tm_core=$(compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 --username "$RESTORE_USER" --dbname "$RT_DB" -At \
+    -c "SELECT (SELECT count(*) FROM organizations) >= 0 AND (SELECT count(*) FROM users) >= 0 AND (SELECT count(*) FROM memberships) >= 0 AND (SELECT count(*) FROM system_settings) >= 0" 2>/dev/null) || _tm_core=
+  [ "$_tm_core" = t ] || restore_test_finish failed sanity_check_failed
+  restore_test_finish passed
+}
+# END BKP-UX-3
 
 # --- backup units: daily timer and the "Back up now" request path (D9, D11) --
 # refresh_root_helpers ROOT_UPGRADE_DIR: the units start the root-owned copies
@@ -1712,12 +2148,22 @@ write_cloud_status() {
   rm -f "$_ws_next" 2>/dev/null || true
   echo "warning: the cloud copy state for the dashboard could not be updated ($CLOUD_STATUS_FILE)" >&2
 }
+# The process that runs the copy. A scheduled run copies inside a subshell
+# (BKP-UX-3 runs the backup and the restore test each in their own), where $$
+# is still the parent's pid: an upgrade must stop the copy, not its parent.
+# exec makes the child's parent this very (sub)shell in every POSIX shell.
+CLOUD_SELF=
+cloud_self_pid() {
+  CLOUD_SELF=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || CLOUD_SELF=
+  case "$CLOUD_SELF" in ''|*[!0-9]*) CLOUD_SELF=$$ ;; esac
+}
 cloud_lock_acquire() {
+  cloud_self_pid
   _ca_try=0
   while [ "$_ca_try" -lt 3 ]; do
     if mkdir "$CLOUD_LOCK" 2>/dev/null; then
       backup_boot_id >"$CLOUD_LOCK/boot"
-      printf '%s\n' "$$" >"$CLOUD_LOCK/pid"
+      printf '%s\n' "$CLOUD_SELF" >"$CLOUD_LOCK/pid"
       CLOUD_LOCK_HELD=true
       return 0
     fi
@@ -1746,7 +2192,7 @@ cloud_heartbeat_start() {
       sleep 60 &
       _ch_sleep=$!
       wait "$_ch_sleep" || exit 0
-      kill -0 "$$" 2>/dev/null || exit 0
+      kill -0 "${CLOUD_SELF:-$$}" 2>/dev/null || exit 0
       write_cloud_status heartbeat
     done
   ) &
@@ -2006,7 +2452,8 @@ cloud_stop_running_copy() {
   cloud_lock_live || return 0
   _sc_pid=$(cat "$CLOUD_LOCK/pid" 2>/dev/null || true)
   case "$_sc_pid" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$_sc_pid" != "$$" ] || return 0
+  cloud_self_pid
+  [ "$_sc_pid" != "$CLOUD_SELF" ] && [ "$_sc_pid" != "$$" ] || return 0
   echo 'a copy of a backup to the cloud is running; it is stopped and the next backup continues it'
   kill -TERM "$_sc_pid" 2>/dev/null || true
 }
@@ -2107,7 +2554,9 @@ cloud_fetch_mode() {
     exit 1
   fi
   backup_dir_ready || { echo "error: the backups directory $BACKUP_DIR cannot be created or written. Run this command as the user that owns it (usually root)." >&2; exit 1; }
-  if ! backup_lock_acquire fetch; then
+  # A restore test holding the lock is asked to stop (BKP-UX-3 D4); it
+  # records the fetch as "a backup is running", the nearest of its reasons.
+  if ! backup_lock_acquire fetch && ! restore_test_yield_acquire fetch; then
     echo 'error: fetch refused; a backup, an upgrade or a restore is running. Try again when it has finished. Nothing was written.' >&2
     exit 1
   fi
@@ -2158,7 +2607,22 @@ cloud_fetch_mode() {
 # END BKP-UX-2 CLOUD COPY
 
 case "$MODE" in
-  backup) backup_mode ;;
+  backup)
+    if [ "$BACKUP_SCHEDULED" = true ]; then
+      # BKP-UX-3 D5: after a scheduled run that ended well, the restore test,
+      # if it is due. Each runs in its own subshell with its own lock and
+      # traps; nothing the test does changes the backup's exit code.
+      set +e
+      ( set -e; backup_mode )
+      _bk_status=$?
+      if [ "$_bk_status" -eq 0 ]; then
+        restore_test_lower_priority
+        ( set -e; restore_test_mode scheduled )
+      fi
+      exit "$_bk_status"
+    fi
+    backup_mode ;;
+  restore-test) restore_test_mode ;;
   export-key) export_key_mode ;;
   restore) restore_mode ;;
   install-backup-units) install_units_mode ;;
@@ -2613,7 +3077,7 @@ backup_dir_ready || {
   exit 13
 }
 _lock_wait=0
-until backup_lock_acquire upgrade; do
+until backup_lock_acquire upgrade || restore_test_yield_acquire upgrade nowait; do
   _lock_wait=$((_lock_wait + 1))
   if [ "$BACKUP_LOCK_OWNER" = upgrade ] || [ "$BACKUP_LOCK_OWNER" = restore ] || [ "$_lock_wait" -gt 180 ]; then
     write_status failed backup_failed

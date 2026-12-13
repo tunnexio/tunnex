@@ -42,7 +42,8 @@ cloud() { # the backupctl cloud subcommand, its arguments after it
     upload)
       name=$(argument --name "$@"); size=$(argument --size "$@")
       [ -z "${MOCK_STARTED:-}" ] || : >"$MOCK_STARTED"
-      [ "${MOCK_SLOW_ON:-}" != "$name" ] || /bin/sleep 5
+      # shellcheck disable=SC2254
+      case "$name" in ${MOCK_SLOW_ON:-/}) /bin/sleep 5 ;; esac
       if [ "${MOCK_CLOUD}" = toolarge ]; then cat >/dev/null; printf '%s\n' 'The backup is larger than a cloud copy can be (156 GiB).' 'reason=cloud_too_large' >&2; exit 4; fi
       if [ "${MOCK_CLOUD}" = fail ] || { [ "${MOCK_CLOUD}" = fail-manifest ] && case "$name" in *.manifest.json) true ;; *) false ;; esac; }; then
         cat >/dev/null
@@ -137,7 +138,8 @@ run() { (cd "$inst" && PATH="$TMP/bin:$PATH" "$@"); }
 index() { sed -n "s/^$1=//p" "$idx"; }
 # The cloud copy's own state file beside the index (F4).
 cstat() { sed -n "s/^$1=//p" "$cst"; }
-BKPUX1_KEYS='dir timer bridge schedule keep state reason_code updated_at last_success_at last_failure_at last_failure_reason last_restore_at last_restore_dump item '
+# The index keys of BKP-UX-1 and the restore test keys of BKP-UX-3: no cloud key ever.
+BKPUX1_KEYS='dir timer bridge schedule keep state reason_code updated_at last_success_at last_failure_at last_failure_reason last_restore_at last_restore_dump restore_test_at restore_test_result restore_test_reason restore_test_dump restore_test_seconds restore_test_skipped_at restore_test_skip_reason item '
 index_is_bkpux1() { [ "$(sed -n 's/=.*//p' "$idx" | uniq | tr '\n' ' ')" = "$BKPUX1_KEYS" ] || fail "${1:-}: the index changed: $(cat "$idx")"; }
 dumps() { ls "$inst/backups" | grep '\.dump$' | LC_ALL=C sort -r; }
 no_secret_in() {
@@ -443,6 +445,27 @@ grep -Fq 'recorded as failed (cloud_failed)' "$inst/err" || fail "stop line: $(c
 run env MOCK_CLOUD=ok ./upgrade.sh --backup >/dev/null 2>&1 || fail 'backup after a stopped copy failed'
 grep -Fq 'uploaded|tunnex-20261210T100001Z-manual.dump|' "$state" || fail 'the stopped copy was not retried'
 index_is_bkpux1 'after a stopped copy'
+# A scheduled run copies inside a subshell (the backup and the restore test of
+# BKP-UX-3 each run in their own): the copy lock names the process that runs
+# the copy, so the upgrade's signal stops the copy and not its parent, and the
+# restore test does not start after a copy that was stopped.
+make_install stopsched
+(cd "$inst" && exec env PATH="$TMP/bin:$PATH" MOCK_CLOUD=ok MOCK_SLOW_ON='*-scheduled.dump' MOCK_STARTED="$inst/started" ./upgrade.sh --backup --scheduled >"$inst/out" 2>"$inst/err") &
+run_pid=$!
+tries=0
+until [ -e "$inst/started" ] || [ "$tries" -gt 100 ]; do /bin/sleep 0.1; tries=$((tries + 1)); done
+[ -e "$inst/started" ] || fail 'the slow scheduled copy did not start'
+/bin/sleep 0.3
+lock_pid=$(cat "$inst/backups/.cloud.lock.d/pid")
+[ -n "$lock_pid" ] && [ "$lock_pid" != "$run_pid" ] || fail "the copy lock names the scheduled run ($run_pid), not its copy ($lock_pid)"
+kill -0 "$lock_pid" || fail 'the copy lock names no live process'
+kill -TERM "$lock_pid"
+status=0; wait "$run_pid" || status=$?
+[ "$status" = 130 ] || fail "stopped scheduled copy exit $status: $(cat "$inst/err")"
+grep -q '^last_failure|.*|cloud_failed$' "$state" || fail "stopped scheduled copy not recorded: $(cat "$state")"
+[ ! -e "$inst/backups/.cloud.lock.d" ] || fail 'a stopped scheduled copy left its lock'
+! grep -Fq 'backupctl restore-test-setting' "$log" || fail 'the restore test ran after a stopped copy'
+/bin/sleep 5
 
 # F12: leftovers of an interrupted copy, a FIFO included, are removed after a
 # day; anything else is left alone.

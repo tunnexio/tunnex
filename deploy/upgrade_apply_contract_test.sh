@@ -1284,6 +1284,45 @@ grep -Fq 'error: upgrade blocked; another upgrade, backup or restore is running 
 grep -Fxq 'reason_code=backup_failed' "$copy_dir/status"
 [ -d "$copy_dir/backups/.lock.d" ] || bkp_fail 'the upgrade removed a lock it did not hold'
 ! grep -Fq pg_dump "$copy_dir/docker.log" || bkp_fail 'the upgrade backed up during a restore'
+# BKP-UX-3 D4: a restore test gives way to an upgrade. The upgrade asks once,
+# and goes on as soon as the test has let go of the lock.
+mkdir -p "$TMP/bin-fastsleep"
+printf '%s\n' '#!/bin/sh' 'exit 0' >"$TMP/bin-fastsleep/sleep"
+chmod 0755 "$TMP/bin-fastsleep/sleep"
+hold_restore_test_lock() {
+  mkdir -p "$copy_dir/backups/.lock.d"
+  printf '%s\n' "$1" >"$copy_dir/backups/.lock.d/pid"
+  printf '%s\n' restore_test >"$copy_dir/backups/.lock.d/kind"
+  : >"$copy_dir/backups/.lock.d/boot"
+}
+make_backup_install yielded
+/bin/sleep 60 & rt_holder=$!
+hold_restore_test_lock "$rt_holder"
+( while [ -d "$copy_dir/backups/.lock.d" ] && [ "$(cat "$copy_dir/backups/.lock.d/kind" 2>/dev/null)" = restore_test ]; do
+    if [ -e "$copy_dir/backups/.restore-test-yield" ]; then
+      grep -Fxq upgrade "$copy_dir/backups/.restore-test-yield" && rm -rf "${copy_dir:?}/backups/.lock.d"
+    fi
+    /bin/sleep 0.02
+  done ) &
+run_backup_upgrade env TUNNEX_BACKUP_LOCK=dir TUNNEX_UPGRADE_REQUEST_ID=yielded ./upgrade.sh --apply >"$copy_dir/output" 2>&1 ||
+  { kill "$rt_holder" 2>/dev/null; cat "$copy_dir/output" >&2; bkp_fail 'the upgrade did not run after the restore test gave way'; }
+kill "$rt_holder" 2>/dev/null || true
+wait 2>/dev/null || true
+grep -Fq 'a restore test is running; it is being stopped so that this upgrade can run' "$copy_dir/output" || bkp_fail 'the upgrade did not ask the restore test to stop'
+grep -Fq pg_dump "$copy_dir/docker.log" || bkp_fail 'the upgrade did not take its backup after the restore test gave way'
+# A test that never lets go: the upgrade asks once and keeps its own limit.
+make_backup_install stuck
+/bin/sleep 120 & rt_holder=$!
+hold_restore_test_lock "$rt_holder"
+if run_backup_upgrade env PATH="$TMP/bin-fastsleep:$TMP/bin-backup:$TMP/bin:$PATH" TUNNEX_BACKUP_LOCK=dir TUNNEX_UPGRADE_REQUEST_ID=stuck ./upgrade.sh --apply >"$copy_dir/output" 2>&1; then
+  kill "$rt_holder" 2>/dev/null; bkp_fail 'the upgrade ran while a restore test held the lock'
+fi
+kill "$rt_holder" 2>/dev/null || true
+wait 2>/dev/null || true
+grep -Fq 'error: upgrade blocked; another upgrade, backup or restore is running on this server. Nothing was changed.' "$copy_dir/output" || bkp_fail 'stuck restore test: wrong refusal'
+[ "$(grep -c 'it is being stopped so that this upgrade can run' "$copy_dir/output")" = 1 ] || bkp_fail 'the upgrade asked the restore test more than once'
+grep -Fxq upgrade "$copy_dir/backups/.restore-test-yield" || bkp_fail 'the yield request does not name the upgrade'
+! grep -Fq pg_dump "$copy_dir/docker.log" || bkp_fail 'the upgrade backed up while a restore test held the lock'
 
 # ---------------------------------------------------------------------------
 # UPG-2 U6, population 1: a v0.1.45 host with the dashboard runner and no App

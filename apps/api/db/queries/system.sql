@@ -102,3 +102,65 @@ WITH removed AS (
     RETURNING id
 )
 SELECT (SELECT count(*) FROM audited)::bigint AS audited;
+
+-- name: SetBackupRestoreTest :one
+-- BKP-UX-3 D5: the restore-test setting (off, weekly, monthly) and its deployment audit row are one
+-- statement. With no row (or a value that is not understood) the setting in effect is the default
+-- the caller passes as `effective`, so saving what is already in effect writes no audit row. Its own
+-- row: the schedule's value keeps the strict form older host scripts parse.
+WITH previous AS (
+    SELECT COALESCE((SELECT value FROM system_settings WHERE key = 'backup_restore_test' AND value IN ('off', 'weekly', 'monthly')),
+                    sqlc.arg('effective')::text) AS value
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_restore_test', sqlc.arg('value')::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT sqlc.arg('actor_user_id')::uuid, 'control_plane.backup_restore_test_updated', 'control_plane_backup', 'deployment',
+           jsonb_build_object('previous_restore_test', previous.value, 'restore_test', sqlc.arg('value')::text)
+    FROM previous
+    WHERE previous.value <> sqlc.arg('value')::text
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved;
+
+-- name: DefaultBackupAlertOrganization :one
+-- BKP-UX-3 D9: with no saved choice, backup alerts go to the oldest live organization an active
+-- deployment administrator owns: the one created at first setup on every ordinary install.
+SELECT o.id, o.name
+FROM organizations o
+JOIN memberships m ON m.org_id = o.id
+JOIN users u ON u.id = m.user_id
+WHERE o.deleted_at IS NULL AND u.cp_admin AND u.deleted_at IS NULL AND u.status = 'active'
+  AND m.role = 'owner' AND m.access_revoked_at IS NULL
+ORDER BY o.created_at, o.id
+LIMIT 1;
+
+-- name: SetBackupAlertOrganization :one
+-- lint:allow-deleted
+-- The organization lookups only name the previous and new organization in the audit row; the previous
+-- one may have been deleted since, and its name is still what the record should say. The handler has
+-- already refused a deleted target.
+-- BKP-UX-3 D9: the one organization that receives backup alerts, and its deployment audit row, in one
+-- statement. `effective` is the organization in effect before the change (the saved one or the
+-- default); choosing it again writes no audit row.
+WITH previous AS (
+    SELECT sqlc.arg('effective')::text AS value
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_alert_org', sqlc.arg('organization_id')::uuid::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT sqlc.arg('actor_user_id')::uuid, 'control_plane.backup_alert_org_updated', 'control_plane_backup', 'deployment',
+           jsonb_strip_nulls(jsonb_build_object(
+               'previous_organization_id', NULLIF(previous.value, ''),
+               'previous_organization_name', (SELECT name FROM organizations WHERE id::text = previous.value),
+               'organization_id', sqlc.arg('organization_id')::uuid::text,
+               'organization_name', (SELECT name FROM organizations WHERE id = sqlc.arg('organization_id')::uuid)))
+    FROM previous
+    WHERE previous.value <> sqlc.arg('organization_id')::uuid::text
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved;

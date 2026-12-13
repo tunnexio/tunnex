@@ -107,6 +107,8 @@ type Backups struct {
 	LastRestoreAt   time.Time
 	LastRestoreDump string
 	Items           []BackupItem
+	// RestoreTest is the last restore test the host recorded (BKP-UX-3 D6).
+	RestoreTest RestoreTestRecord
 }
 
 type BackupAuditFunc func(ctx context.Context, actor, requestID uuid.UUID) error
@@ -391,7 +393,8 @@ func readBackupIndex(indexPath string) (Backups, error) {
 				restoreDump = value
 			}
 		default:
-			accepted = false
+			// BKP-UX-3 D6: the restore test's keys; anything else is dropped.
+			accepted = index.RestoreTest.accept(key, value)
 		}
 		if accepted {
 			seen[key] = true
@@ -416,6 +419,7 @@ func readBackupIndex(indexPath string) (Backups, error) {
 	if !index.LastRestoreAt.IsZero() {
 		index.LastRestoreDump = restoreDump
 	}
+	index.RestoreTest = index.RestoreTest.normalized()
 	return index, nil
 }
 

@@ -19,7 +19,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const validRole = (value: unknown): value is Role => typeof value === "string" && HUMAN_ROLES.includes(value as Role);
 function validOccurrence(value: unknown, expectedState: AlertOccurrenceState): value is AlertOccurrence {
   return isRecord(value) && typeof value.id === "string" && value.id.length > 0 && typeof value.subject === "string"
-    && typeof value.resource_type === "string" && ["agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service", "ipsec_connection", "ai_workload", "user_group", "agent_group"].includes(value.resource_type)
+    && typeof value.resource_type === "string" && ["agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service", "ipsec_connection", "ai_workload", "user_group", "agent_group", "control_plane"].includes(value.resource_type)
     && typeof value.resource_id === "string" && value.resource_id.length > 0 && typeof value.resource_name === "string" && isAlertEventKey(value.event_key)
     && typeof value.severity === "string" && ["critical", "warning", "info"].includes(value.severity) && value.state === expectedState
     && typeof value.occurrence_count === "number" && Number.isSafeInteger(value.occurrence_count) && value.occurrence_count >= 0
@@ -32,10 +32,13 @@ function productLabel(row: AlertOccurrence): string {
   if (row.resource_type === "ipsec_connection") return "Site-to-site";
   // OBS-ALERT-1 D2: AI Gateway signals name the user group, workload or agent group they are about.
   if (row.resource_type === "ai_workload" || row.resource_type === "user_group" || row.resource_type === "agent_group") return "AI Gateway";
+  // BKP-UX-3 D10: the deployment's backups.
+  if (row.resource_type === "control_plane") return "Backups";
   return row.resource_type.charAt(0).toUpperCase() + row.resource_type.slice(1);
 }
 
-function resourceHref(row: AlertOccurrence): string | null {
+// BKP-UX-3 (review R12g): Settings, Backups opens only for a deployment administrator.
+function resourceHref(row: AlertOccurrence, serverAdmin = false): string | null {
   switch (row.resource_type) {
     case "ipsec_connection": return "/site-to-site";
     case "gateway": return `/gateways/${encodeURIComponent(row.resource_id)}`;
@@ -47,6 +50,7 @@ function resourceHref(row: AlertOccurrence): string | null {
     case "ai_workload":
     case "user_group":
     case "agent_group": return "/ai-gateway";
+    case "control_plane": return serverAdmin ? "/settings?section=backups" : null;
     default: return null;
   }
 }
@@ -67,6 +71,7 @@ function AlertsWorkspace() {
   const { state } = useAuth();
   const actorId = state.status === "authed" ? state.user.id : "";
   const emailVerified = state.status === "authed" && state.user.email_verified;
+  const serverAdmin = state.status === "authed" && Boolean(state.user.cp_admin);
   const [view, setView] = useState<View>("active");
   const [severity, setSeverity] = useState("all"), [query, setQuery] = useState("");
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(20);
@@ -157,7 +162,7 @@ function AlertsWorkspace() {
         {view === "active" && (delivery === "off" || delivery === "no-destination") && <p className="alerts-delivery-notice" data-testid="alerts-delivery-notice">{delivery === "off" ? "Automatic delivery is off." : "No destination is set up."} Alerts are listed here and are not sent anywhere.{canManage && <> <button type="button" onClick={() => changeView("management")}>{editsAlerts ? "Set up delivery in Management" : "See Management"}</button></>}</p>}
         <div className="alerts-inventory-toolbar"><Input type="search" aria-label="Search alerts" placeholder="Search alerts…" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} /><div className="alerts-filters" aria-label="Filter severity">{["all", "critical", "warning", "info"].map(value => <button type="button" key={value} aria-pressed={severity === value} onClick={() => { setSeverity(value); setPage(1); }}>{value === "all" ? "All severities" : value}</button>)}</div><span className="alerts-result-count">{filtered.length} {view === "active" ? "active" : "resolved"}</span></div>
         {shown.length > 0 ? <div className="alerts-table-scroll"><table className="alerts-native-table alerts-occurrence-table"><caption className="sr-only">{view === "active" ? "Active alerts" : "Resolved alert history"}</caption><thead><tr><th>Severity</th><th>Condition</th><th>Resource</th><th>{view === "active" ? "Last observed" : "Resolved"}</th></tr></thead><tbody>{shown.map(row => {
-          const href = resourceHref(row), label = row.resource_name || row.resource_id;
+          const href = resourceHref(row, serverAdmin), label = row.resource_name || row.resource_id;
           return <tr key={row.id}><td><span className="alert-severity" data-severity={row.severity}>{row.severity}</span></td><td><button type="button" className="alert-open" onClick={() => setInspectedId(row.id)}>{row.subject}</button></td><td>{href ? <Link className="alert-resource-link" to={href}>{label}</Link> : <span>{label}</span>}<span className="alert-secondary">{productLabel(row)}</span></td><td><span className="alert-observed" title={dateLabel(view === "active" ? row.last_observed_at : row.resolved_at)}>{view === "active" ? relativeAge(row.last_observed_at) : row.resolved_at ? relativeAge(row.resolved_at) : "Not reported"}</span></td></tr>;
         })}</tbody></table></div> : <AppAccessEmptyState icon={null} title={query.trim() ? "No alerts match this search." : severity !== "all" ? "No alerts match this severity." : view === "active" ? "No active conditions have been recorded." : "No resolved alerts recorded yet."} description={query.trim() || severity !== "all" ? "Try another search or view all severities." : undefined} action={query.trim() || severity !== "all" ? <Button variant="ghost" onClick={() => { setQuery(""); setSeverity("all"); setPage(1); }}>Clear filters</Button> : undefined} />}
         <AppAccessPagination page={currentPage} pageSize={pageSize} count={shown.length} hasNext={currentPage < lastPage} maxOffset={null} previousLabel="Previous alerts page" nextLabel="Next alerts page" onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1); }} />
@@ -165,8 +170,8 @@ function AlertsWorkspace() {
       </section>}
       {roleError && <p className="alerts-permission-note">Management permissions could not be checked. <button type="button" onClick={() => void loadRole()}>Retry permissions</button></p>}
     </>}
-    {inspected && view !== "management" && <Modal title={inspected.subject} placement="right" size="enrollment" onDismiss={() => setInspectedId(null)} actions={<Button variant="ghost" onClick={() => setInspectedId(null)}>Close</Button>}><div className="alert-occurrence-detail"><ResourceSummary title="Recorded condition" actions={<div className="alert-detail-state"><span className="alert-severity" data-severity={inspected.severity}>{inspected.severity}</span><span>{inspected.state === "firing" ? "Active condition" : "Resolved"}</span></div>} footer={resourceHref(inspected) ? <Link className="alert-detail-link" to={resourceHref(inspected)!}>Open {productLabel(inspected).toLowerCase()}</Link> : undefined}><dl className="alert-detail-facts tnx-resource-facts">{[
-      ["Resource", inspected.resource_name || inspected.resource_id], ["Product", productLabel(inspected)], ["First observed", dateLabel(inspected.first_observed_at)], ["Last observed", dateLabel(inspected.last_observed_at)], ["Occurrences", inspected.occurrence_count], ["Signal", inspected.event_key], ...(inspected.state === "resolved" ? [["Resolved", dateLabel(inspected.resolved_at)]] : []),
+    {inspected && view !== "management" && <Modal title={inspected.subject} placement="right" size="enrollment" onDismiss={() => setInspectedId(null)} actions={<Button variant="ghost" onClick={() => setInspectedId(null)}>Close</Button>}><div className="alert-occurrence-detail"><ResourceSummary title="Recorded condition" actions={<div className="alert-detail-state"><span className="alert-severity" data-severity={inspected.severity}>{inspected.severity}</span><span>{inspected.state === "firing" ? "Active condition" : "Resolved"}</span></div>} footer={resourceHref(inspected, serverAdmin) ? <Link className="alert-detail-link" to={resourceHref(inspected, serverAdmin)!}>Open {productLabel(inspected).toLowerCase()}</Link> : undefined}><dl className="alert-detail-facts tnx-resource-facts">{[
+      ["Resource", inspected.resource_name || inspected.resource_id], ["Product", productLabel(inspected)], ["First observed", dateLabel(inspected.first_observed_at)], ["Last observed", dateLabel(inspected.last_observed_at)], ["Occurrences", inspected.occurrence_count], ["Signal", inspected.event_key], ...(inspected.state === "resolved" ? [["Resolved", dateLabel(inspected.resolved_at)]] : []), ...(inspected.state === "firing" && typeof inspected.fields?.what_to_do === "string" && inspected.fields.what_to_do ? [["What to do", inspected.fields.what_to_do]] : []),
     ].map(([label, value]) => <div key={String(label)}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></ResourceSummary></div></Modal>}
   </div>;
 }

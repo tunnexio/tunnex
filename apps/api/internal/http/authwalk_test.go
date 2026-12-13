@@ -80,10 +80,12 @@ var walkBodies = map[string]string{
 	// ⛔ THE CROSS-TENANT SURFACE (S12.11). The walk CAUGHT these: both routes answered 400 to a sessionless
 	// caller, so an unauthenticated stranger was being told about request-body validation on the one surface
 	// that edits privileges in organizations the caller is not in.
-	"adminsetorgrole":          `{"role":"member"}`,
-	"adminsetcpadmin":          `{"granted":true}`,
-	"updategatewayendpoint":    `{"url":"https://agent.example.com:8443"}`,
-	"updatehostbackupschedule": `{"schedule":"daily","keep":7}`,
+	"adminsetorgrole":                   `{"role":"member"}`,
+	"adminsetcpadmin":                   `{"granted":true}`,
+	"updategatewayendpoint":             `{"url":"https://agent.example.com:8443"}`,
+	"updatehostbackupschedule":          `{"schedule":"daily","keep":7}`,
+	"updatehostbackuprestoretest":       `{"restore_test":"weekly"}`,
+	"updatehostbackupalertorganization": `{"organization_id":"00000000-0000-4000-8000-000000000001"}`,
 	// BKP-UX-2: "none" is a valid body that names no destination and reaches nothing.
 	"updatehostbackupdestination": `{"provider":"none"}`,
 	"testhostbackupdestination":   `{"provider":"none"}`,

@@ -160,6 +160,8 @@ jobs:
           sh deploy/upgrade_contract_test.sh && sh deploy/upgrade_apply_contract_test.sh && sh deploy/upgrade_runner_contract_test.sh
           sh deploy/upgrade_handoff_contract_test.sh
           sh deploy/upgrade_backup_contract_test.sh
+          sh deploy/upgrade_cloud_contract_test.sh
+          sh deploy/upgrade_restore_test_contract_test.sh
           TUNNEX_TEST_DOCKER_RUNTIME=1 sh deploy/host-files-image-contract_test.sh
 
       - name: Set up Helm for deployment contracts

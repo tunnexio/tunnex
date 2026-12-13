@@ -72,6 +72,10 @@ const ALLOWED: Record<string, string> = {
   "pages/CreateOrg.tsx":
     "Re-reads after a 201 to confirm read-your-writes before handing off to the shell. It is not " +
     "selecting a tenant to act on; it is verifying the one it just made exists.",
+  "components/BackupAlertOrganization.tsx":
+    "BKP-UX-3 D9: a deployment setting, not a tenant to act on. The deployment administrator picks, from " +
+    "the organizations they belong to, the one that receives backup alerts; the switcher's selection is " +
+    "irrelevant to it, and the server checks the choice.",
 };
 
 describe("the org seam", () => {

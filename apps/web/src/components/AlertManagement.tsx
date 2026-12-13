@@ -13,6 +13,9 @@ const labels: Record<AlertEventKey, string> = {
   "kubernetes.connector_degraded": "Connector degraded", "kubernetes.inventory_stale": "Inventory stale", "kubernetes.service_unavailable": "Service unavailable",
   "ai_workload.static_key_expiring": "Workload API key expiring",
   "ai.budget_threshold": "Daily cost limit 50%, 80% or 100% reached", "ai.price_unknown": "Model without a price used under a limit",
+  // BKP-UX-3 D10: the deployment's backups, for the deployment administrators' organizations.
+  "backup.failed": "Backup failed", "backup.overdue": "Backups overdue", "backup.schedule_not_running": "Backup schedule not running on the server",
+  "backup.restore_test_failed": "Restore test failed", "backup.restored": "Database restored from a backup",
 };
 const groups: Array<{ label: string; keys: AlertEventKey[] }> = [
   { label: "Gateways", keys: ["gateway.offline", "gateway.policy_degraded"] },
@@ -24,6 +27,7 @@ const groups: Array<{ label: string; keys: AlertEventKey[] }> = [
   { label: "AI agents", keys: ["agent.offline", "agent.denial_spike", "agent.access_expiring", "agent.rotation_failed", "agent.configuration_drift", "agent.mcp_approval_pending"] },
   { label: "AI workloads", keys: ["ai_workload.static_key_expiring"] },
   { label: "AI Gateway", keys: ["ai.budget_threshold", "ai.price_unknown"] },
+  { label: "Backups", keys: ["backup.failed", "backup.overdue", "backup.schedule_not_running", "backup.restore_test_failed", "backup.restored"] },
 ];
 const kinds: Record<AlertDestinationKind, string> = { webhook: "Webhook", slack: "Slack", teams: "Microsoft Teams", pagerduty: "PagerDuty", opsgenie: "Opsgenie", discord: "Discord", google_chat: "Google Chat", email: "Email" };
 const severities = ["info", "warning", "critical"];

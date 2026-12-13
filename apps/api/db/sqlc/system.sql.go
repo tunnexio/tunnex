@@ -38,6 +38,31 @@ func (q *Queries) ClearBackupDestination(ctx context.Context, arg ClearBackupDes
 	return audited, err
 }
 
+const defaultBackupAlertOrganization = `-- name: DefaultBackupAlertOrganization :one
+SELECT o.id, o.name
+FROM organizations o
+JOIN memberships m ON m.org_id = o.id
+JOIN users u ON u.id = m.user_id
+WHERE o.deleted_at IS NULL AND u.cp_admin AND u.deleted_at IS NULL AND u.status = 'active'
+  AND m.role = 'owner' AND m.access_revoked_at IS NULL
+ORDER BY o.created_at, o.id
+LIMIT 1
+`
+
+type DefaultBackupAlertOrganizationRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// BKP-UX-3 D9: with no saved choice, backup alerts go to the oldest live organization an active
+// deployment administrator owns: the one created at first setup on every ordinary install.
+func (q *Queries) DefaultBackupAlertOrganization(ctx context.Context) (DefaultBackupAlertOrganizationRow, error) {
+	row := q.db.QueryRow(ctx, defaultBackupAlertOrganization)
+	var i DefaultBackupAlertOrganizationRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
 const generateID = `-- name: GenerateID :one
 SELECT uuid_generate_v7() AS id
 `
@@ -96,6 +121,53 @@ func (q *Queries) RecordBackupRestore(ctx context.Context, arg RecordBackupResto
 	return audited, err
 }
 
+const setBackupAlertOrganization = `-- name: SetBackupAlertOrganization :one
+WITH previous AS (
+    SELECT $1::text AS value
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_alert_org', $2::uuid::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT $3::uuid, 'control_plane.backup_alert_org_updated', 'control_plane_backup', 'deployment',
+           jsonb_strip_nulls(jsonb_build_object(
+               'previous_organization_id', NULLIF(previous.value, ''),
+               'previous_organization_name', (SELECT name FROM organizations WHERE id::text = previous.value),
+               'organization_id', $2::uuid::text,
+               'organization_name', (SELECT name FROM organizations WHERE id = $2::uuid)))
+    FROM previous
+    WHERE previous.value <> $2::uuid::text
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved
+`
+
+type SetBackupAlertOrganizationParams struct {
+	Effective      string    `json:"effective"`
+	OrganizationID uuid.UUID `json:"organization_id"`
+	ActorUserID    uuid.UUID `json:"actor_user_id"`
+}
+
+type SetBackupAlertOrganizationRow struct {
+	Value   string `json:"value"`
+	Audited int64  `json:"audited"`
+}
+
+// lint:allow-deleted
+// The organization lookups only name the previous and new organization in the audit row; the previous
+// one may have been deleted since, and its name is still what the record should say. The handler has
+// already refused a deleted target.
+// BKP-UX-3 D9: the one organization that receives backup alerts, and its deployment audit row, in one
+// statement. `effective` is the organization in effect before the change (the saved one or the
+// default); choosing it again writes no audit row.
+func (q *Queries) SetBackupAlertOrganization(ctx context.Context, arg SetBackupAlertOrganizationParams) (SetBackupAlertOrganizationRow, error) {
+	row := q.db.QueryRow(ctx, setBackupAlertOrganization, arg.Effective, arg.OrganizationID, arg.ActorUserID)
+	var i SetBackupAlertOrganizationRow
+	err := row.Scan(&i.Value, &i.Audited)
+	return i, err
+}
+
 const setBackupDestination = `-- name: SetBackupDestination :one
 WITH saved AS (
     INSERT INTO system_settings (key, value) VALUES ('backup_destination', $1::text)
@@ -125,6 +197,47 @@ func (q *Queries) SetBackupDestination(ctx context.Context, arg SetBackupDestina
 	var audited int64
 	err := row.Scan(&audited)
 	return audited, err
+}
+
+const setBackupRestoreTest = `-- name: SetBackupRestoreTest :one
+WITH previous AS (
+    SELECT COALESCE((SELECT value FROM system_settings WHERE key = 'backup_restore_test' AND value IN ('off', 'weekly', 'monthly')),
+                    $1::text) AS value
+), saved AS (
+    INSERT INTO system_settings (key, value) VALUES ('backup_restore_test', $2::text)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    RETURNING value
+), audited AS (
+    INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+    SELECT $3::uuid, 'control_plane.backup_restore_test_updated', 'control_plane_backup', 'deployment',
+           jsonb_build_object('previous_restore_test', previous.value, 'restore_test', $2::text)
+    FROM previous
+    WHERE previous.value <> $2::text
+    RETURNING id
+)
+SELECT saved.value, (SELECT count(*) FROM audited)::bigint AS audited FROM saved
+`
+
+type SetBackupRestoreTestParams struct {
+	Effective   string    `json:"effective"`
+	Value       string    `json:"value"`
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+}
+
+type SetBackupRestoreTestRow struct {
+	Value   string `json:"value"`
+	Audited int64  `json:"audited"`
+}
+
+// BKP-UX-3 D5: the restore-test setting (off, weekly, monthly) and its deployment audit row are one
+// statement. With no row (or a value that is not understood) the setting in effect is the default
+// the caller passes as `effective`, so saving what is already in effect writes no audit row. Its own
+// row: the schedule's value keeps the strict form older host scripts parse.
+func (q *Queries) SetBackupRestoreTest(ctx context.Context, arg SetBackupRestoreTestParams) (SetBackupRestoreTestRow, error) {
+	row := q.db.QueryRow(ctx, setBackupRestoreTest, arg.Effective, arg.Value, arg.ActorUserID)
+	var i SetBackupRestoreTestRow
+	err := row.Scan(&i.Value, &i.Audited)
+	return i, err
 }
 
 const setBackupSchedule = `-- name: SetBackupSchedule :one

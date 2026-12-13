@@ -24,6 +24,9 @@ type ProductHealthSnapshot struct {
 	Events []Event
 	// RetainDedupKeys prevents missing/unknown evidence from resolving existing incidents.
 	RetainDedupKeys []string
+	// ResolvedSubjects, by dedup key, is the sentence a condition that is no
+	// longer observed is resolved with. Without one, "Resolved: <subject>".
+	ResolvedSubjects map[string]string
 }
 
 type ProductHealthSource interface {
@@ -109,6 +112,11 @@ func (s *ProductConditionScanner) reconcile(ctx context.Context, snapshot Produc
 		previous.Subject = resolvedSubject(previous.Subject)
 		if previous.Fields == nil {
 			previous.Fields = map[string]string{}
+		}
+		// The source may say why the condition is no longer reported: a
+		// proven recovery, or only that it no longer applies (BKP-UX-3 D10).
+		if sentence := strings.TrimSpace(snapshot.ResolvedSubjects[previous.DedupKey]); sentence != "" {
+			previous.Subject = resolvedSubject(sentence)
 		}
 		previous.Fields["resolution"] = "condition no longer observed"
 		if err := s.publisher.Publish(ctx, previous); err != nil {

@@ -5881,6 +5881,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups/alert-organization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose the one organization that receives backup alerts
+         * @description Requires `users.cp_admin`. BKP-UX-3 D9: backup alerts belong to the deployment and are recorded in one organization. Until one is chosen it is the oldest organization a deployment administrator owns (the one created at first setup). The caller must be an owner or administrator of the chosen organization. 400 `invalid_request` when the organization does not exist, 403 `alert_organization_not_allowed` when the caller does not administer it, 503 `host_backup_unavailable` without a host runner bridge. Alerts the previous organization had are closed with "No longer reported here". A change is recorded in the deployment audit log as `control_plane.backup_alert_org_updated`.
+         */
+        put: operations["updateHostBackupAlertOrganization"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/restore-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose how often the server proves that its newest backup restores
+         * @description Requires `users.cp_admin`. BKP-UX-3 D5: saves the deployment's restore-test setting (`off`, `weekly`, `monthly`). The server's daily timer reads it after the scheduled backup and restores the newest verified backup into a temporary database, checks it and removes it; the API never writes host configuration and cannot start a test. 400 `invalid_request` when the value is not allowed, 503 `host_backup_unavailable` when this installation has no host runner bridge at all. A change is recorded in the deployment audit log as `control_plane.backup_restore_test_updated`; saving the setting already in effect records nothing.
+         */
+        put: operations["updateHostBackupRestoreTest"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/gateway-endpoint": {
         parameters: {
             query?: never;
@@ -11586,11 +11626,11 @@ export interface components {
         /** @enum {string} */
         AlertSeverity: "info" | "warning" | "critical";
         /** @enum {string} */
-        AlertEventKey: "agent.offline" | "agent.denial_spike" | "agent.access_expiring" | "agent.rotation_failed" | "agent.configuration_drift" | "gateway.offline" | "gateway.policy_degraded" | "site.link_down" | "ipsec.tunnel_down" | "ipsec.connection_down" | "ipsec.status_unavailable" | "device.offline" | "device.posture_blocked" | "kubernetes.connector_degraded" | "kubernetes.inventory_stale" | "kubernetes.service_unavailable" | "agent.mcp_approval_pending" | "ai_workload.static_key_expiring" | "ai.budget_threshold" | "ai.price_unknown";
+        AlertEventKey: "agent.offline" | "agent.denial_spike" | "agent.access_expiring" | "agent.rotation_failed" | "agent.configuration_drift" | "gateway.offline" | "gateway.policy_degraded" | "site.link_down" | "ipsec.tunnel_down" | "ipsec.connection_down" | "ipsec.status_unavailable" | "device.offline" | "device.posture_blocked" | "kubernetes.connector_degraded" | "kubernetes.inventory_stale" | "kubernetes.service_unavailable" | "agent.mcp_approval_pending" | "ai_workload.static_key_expiring" | "ai.budget_threshold" | "ai.price_unknown" | "backup.failed" | "backup.overdue" | "backup.schedule_not_running" | "backup.restore_test_failed" | "backup.restored";
         /** @enum {string} */
         AlertOccurrenceState: "firing" | "resolved";
         /** @enum {string} */
-        AlertResourceType: "agent" | "gateway" | "site" | "device" | "kubernetes_cluster" | "kubernetes_service" | "ipsec_connection" | "ai_workload" | "user_group" | "agent_group";
+        AlertResourceType: "agent" | "gateway" | "site" | "device" | "kubernetes_cluster" | "kubernetes_service" | "ipsec_connection" | "ai_workload" | "user_group" | "agent_group" | "control_plane";
         AlertOccurrence: {
             /** Format: uuid */
             id: string;
@@ -15580,6 +15620,54 @@ export interface components {
                 reason_code: components["schemas"]["HostBackupCloudReasonCode"];
             };
         };
+        /**
+         * @description How often the server restores its newest verified backup into a temporary database to prove it restores (BKP-UX-3 D5). Until it is saved: `weekly` while scheduled backups are on, `off` when they are off.
+         * @enum {string}
+         */
+        HostBackupRestoreTest: "off" | "weekly" | "monthly";
+        HostBackupRestoreTestInput: {
+            restore_test: components["schemas"]["HostBackupRestoreTest"];
+        };
+        /** @description The one organization that receives backup alerts (BKP-UX-3 D9). */
+        HostBackupAlertOrganization: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        HostBackupAlertOrganizationInput: {
+            /** Format: uuid */
+            organization_id: string;
+        };
+        /**
+         * @description Why a restore test failed. A reason the control plane does not know is reported as `restore_failed`.
+         * @enum {string}
+         */
+        HostRestoreTestReasonCode: "backup_damaged" | "wrong_master_key" | "manifest_refused" | "restore_failed" | "schema_mismatch" | "sanity_check_failed" | "cleanup_failed" | "database_unreachable";
+        /**
+         * @description Why a restore test did not run.
+         * @enum {string}
+         */
+        HostRestoreTestSkipReasonCode: "no_backup" | "external_database" | "disk_space_low" | "upgrade_running" | "backup_running" | "restore_running" | "api_unavailable" | "identifiers_refused";
+        /** @description The last completed restore test. */
+        HostRestoreTestRecord: {
+            /**
+             * Format: date-time
+             * @description When it finished.
+             */
+            at: string;
+            /** @enum {string} */
+            result: "passed" | "failed";
+            reason_code?: components["schemas"]["HostRestoreTestReasonCode"];
+            /** @description File name of the dump it restored. Never a path. */
+            dump?: string;
+            duration_seconds?: number;
+        };
+        /** @description The last restore test that did not run, when it is newer than the last completed one. */
+        HostRestoreTestSkip: {
+            /** Format: date-time */
+            at: string;
+            reason_code: components["schemas"]["HostRestoreTestSkipReasonCode"];
+        };
         HostBackupItem: {
             /** @description Dump file name inside `directory`. Never a path. */
             name: string;
@@ -15608,6 +15696,10 @@ export interface components {
             schedule: components["schemas"]["HostBackupSchedule"];
             /** @description How many scheduled backups are kept (the saved setting; 7 until it is changed). */
             keep: number;
+            restore_test: components["schemas"]["HostBackupRestoreTest"];
+            last_restore_test?: components["schemas"]["HostRestoreTestRecord"];
+            last_restore_test_skip?: components["schemas"]["HostRestoreTestSkip"];
+            alert_organization?: components["schemas"]["HostBackupAlertOrganization"];
             /**
              * @description The daily timer on the server that runs the schedule. `on`: it runs. `off`: it is installed and an operator disabled it. `unavailable`: scheduled backups cannot run on this server. Absent until the host has written its index.
              * @enum {string}
@@ -25552,6 +25644,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostBackupDestinationTestResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateHostBackupAlertOrganization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostBackupAlertOrganizationInput"];
+            };
+        };
+        responses: {
+            /** @description The choice was saved. The same body as the GET. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackups"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateHostBackupRestoreTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostBackupRestoreTestInput"];
+            };
+        };
+        responses: {
+            /** @description The setting was saved. The same body as the GET. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostBackups"];
                 };
             };
             default: components["responses"]["Error"];
