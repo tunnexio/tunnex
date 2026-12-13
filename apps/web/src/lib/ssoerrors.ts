@@ -164,6 +164,8 @@ export type SsoTestResult = {
   provider: "google" | "microsoft" | null;
   /** "test" when the server marks the return as that of a test of Google or Microsoft sign-in. */
   flow: string | null;
+  /** The Okta or OpenID Connect connection the flow went through, when it was one. */
+  connectionId: string | null;
 };
 
 /**
@@ -184,13 +186,14 @@ export function readSsoTestResult(search: string): SsoTestResult | null {
     orgId: params.get("sso_org"),
     provider: provider === "google" || provider === "microsoft" ? provider : null,
     flow: params.get("sso_flow"),
+    connectionId: params.get("sso_connection"),
   };
 }
 
 /** The address without the parameters of a result that has been read. Path, other parameters and hash stay. */
 export function withoutSsoTestParams(address: string): string {
   const url = new URL(address, "http://local");
-  for (const key of ["sso_test", "sso_org", "sso_provider", "sso_flow"])
+  for (const key of ["sso_test", "sso_org", "sso_provider", "sso_flow", "sso_connection"])
     url.searchParams.delete(key);
   return `${url.pathname}${url.search}${url.hash}`;
 }
@@ -204,6 +207,29 @@ export function isProviderTestResult(
   returned: SsoTestResult | null,
 ): returned is SsoTestResult & { provider: "google" | "microsoft" } {
   return Boolean(returned) && returned!.flow === "test" && returned!.provider !== null;
+}
+
+/**
+ * Who shows a returned result. Three places read `sso_test`; each result has one owner, so it is shown
+ * once, and the owner takes its parameters out of the address so a reload does not show it again.
+ *
+ *   · "provider-row": a test of Google or Microsoft sign-in (`sso_flow=test`).
+ *   · "connections": the test of an Okta or OpenID Connect connection.
+ *   · "links": a link, of Google or Microsoft or through a connection.
+ *   · "connection-flow": a failure of a connection flow. The server returns the test and the link of
+ *     a connection to the same address, so a failure does not say which it was. The connections panel
+ *     shows it where there is one (an administrator); the link panel where there is not (a member,
+ *     who can only have started a link).
+ */
+export type SsoResultOwner = "provider-row" | "connections" | "links" | "connection-flow";
+
+export function ssoResultOwner(returned: SsoTestResult | null): SsoResultOwner | null {
+  if (!returned) return null;
+  if (isProviderTestResult(returned)) return "provider-row";
+  if (returned.provider !== null) return "links";
+  if (returned.result === "linked" || returned.result === "sso_link_required") return "links";
+  if (returned.result === "verified") return "connections";
+  return returned.connectionId !== null ? "connection-flow" : "links";
 }
 
 /**

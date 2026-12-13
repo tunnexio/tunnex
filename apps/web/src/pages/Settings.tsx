@@ -448,7 +448,19 @@ function SettingsWorkspace() {
               `divide-y`; a wrapping div collapses all of them into one child and every divider vanishes,
               which is what made these rows float with no separation. */}
           <MfaSettings />
-          {org && <SsoSelfLink key={`link-${org.id}`} orgId={org.id} />}
+          {/* Whether this person also has the connections panel decides who shows a failed connection
+              flow; it is not known until the roster and the edition are. */}
+          {org && (
+            <SsoSelfLink
+              key={`link-${org.id}`}
+              orgId={org.id}
+              connectionsPanel={
+                members === null || meta === null
+                  ? undefined
+                  : (isAdmin || can(myRoles, "mfa:view")) && meta.edition === "enterprise"
+              }
+            />
+          )}
 
             {org && isAdmin && meta?.edition === "enterprise" && (
               <><SsoSettings orgId={org.id} canEdit={emailVerified} publicBaseUrl={meta?.public_base_url} />
@@ -1263,6 +1275,17 @@ export function IdpSyncSection({
   const removeReasonId = useId();
   // The group picker is read again from the start whenever what it shows may have changed: a
   // credential was saved, a group was mapped, a group was un-mapped.
+  // A refused credential is said above the form's buttons and takes focus there: after a save the
+  // dialog is scrolled to the form, and the reason at the top of the dialog is out of view.
+  const formError = useRef<HTMLParagraphElement>(null);
+  const [formErrorShown, setFormErrorShown] = useState(0);
+  const formErrorFocused = useRef(0);
+  useEffect(() => {
+    // The alert is rendered once the check is over, so focus waits for it.
+    if (formErrorShown === formErrorFocused.current || !formError.current) return;
+    formErrorFocused.current = formErrorShown;
+    formError.current.focus();
+  });
   const [pickerReload, setPickerReload] = useState(0);
   const reloadPicker = () => setPickerReload((n) => n + 1);
   useEffect(() => {
@@ -1423,6 +1446,7 @@ export function IdpSyncSection({
     // typed: the form closes, the new credential stays, and the error is shown the ordinary way.
     setShowForm(credentialCheckFailed(health));
     await loadGroups(() => false);
+    if (credentialCheckFailed(health)) setFormErrorShown((n) => n + 1);
     });
   }
 
@@ -1578,7 +1602,7 @@ export function IdpSyncSection({
       ? ("microsoft-directory" as const)
       : provider === "google"
         ? ("google-directory" as const)
-        : null;
+        : ("okta-directory" as const);
 
   return (
     // ⛔ A ROW THAT OPENS A CONSOLE, NOT ONE THAT OPENS A FORM. Directory sync is health + sync-now +
@@ -1608,6 +1632,9 @@ export function IdpSyncSection({
       }
       actionLabel={state.kind === "configured" ? "Manage" : "Configure"}
       dialogTitle={`Directory sync, ${directoryLabel(provider)}`}
+      // Wide: the credential forms and their explanations wrap to half the lines, which is what
+      // lets the Okta form and the group picker fit a 900px window without scrolling.
+      dialogSize="wide"
       error={err}
       footerNote={
         !confirming && state.kind === "configured" && mapped.length > 0 ? (
@@ -1806,9 +1833,28 @@ export function IdpSyncSection({
         <form onSubmit={saveConfig} className="mt-3 space-y-3">
           {/* The secret, the tenant and the service-account JSON are never read back, so those fields
               start empty. The client ID is carried by the health read and is filled in. */}
-          <p className="text-xs text-slate-600">
-            {provider === "okta" ? "The private signing key is never returned. Replacing it preserves the current sync state and directory binding." : SECRET_NOTE}
-          </p>
+          {provider !== "okta" && <p className="text-xs text-slate-600">{SECRET_NOTE}</p>}
+          {/* Only when a key is stored: on a first configuration there is nothing to replace. */}
+          {provider === "okta" && state.kind === "configured" && (
+            <p className="text-xs text-slate-600">
+              The private signing key is never returned. Replacing it preserves the current sync state and directory binding.
+            </p>
+          )}
+          {/* Okta, in the order an administrator fills it: the connection (which gives the
+              organization), the client ID, the key, whether to start, and what it means. What the
+              Okta application needs is in "What the provider needs" above. */}
+          {provider === "okta" && <>
+            <p className="text-xs text-slate-400">Active users of mapped Okta groups are imported as members and sign in with Okta. An existing account has to be linked first.</p>
+            {connectionLoad === "loading" && <p role="status">Loading Okta connections…</p>}
+            {connectionLoad === "error" && <div role="alert">Could not load Okta connections. <Button type="button" onClick={() => setConnectionRetry((v) => v + 1)}>Retry connections</Button></div>}
+            <Field label="Okta SSO connection">
+              <select className="w-full rounded border border-white/10 bg-ink-950 p-2" required value={connectionId} disabled={!canEdit || busy !== null || state.kind === "configured" || connectionLoad !== "ready"} onChange={(e) => { setConnectionId(e.target.value); const c = oktaConnections.find((c) => c.id === e.target.value); setOktaOrgUrl(c ? new URL(c.issuer_url).origin : ""); }}>
+                <option value="">Select a tested, enabled connection</option>
+                {oktaConnections.map((c) => <option key={c.id} value={c.id} disabled={!c.enabled && c.id !== connectionId}>{c.name}{c.enabled ? "" : " (disabled)"}</option>)}
+              </select>
+            </Field>
+            {oktaOrgUrl && <p className="break-all text-xs text-slate-500" data-testid="okta-org-url">Okta organization: {oktaOrgUrl}</p>}
+          </>}
           {(provider === "microsoft" || provider === "okta") && <Field label={`${directoryLabel(provider)} directory client ID`}>
             <Input
               name={`${provider}-idp-client-id`}
@@ -1841,18 +1887,7 @@ export function IdpSyncSection({
             </Field>
           )}
           {provider === "okta" && <>
-            <p className="text-sm text-slate-400">Import active users from mapped Okta groups as members. New imported users sign in directly with Okta. Existing account conflicts require explicit account linking.</p>
-            {connectionLoad === "loading" && <p role="status">Loading Okta connections…</p>}
-            {connectionLoad === "error" && <div role="alert">Could not load Okta connections. <Button type="button" onClick={() => setConnectionRetry((v) => v + 1)}>Retry connections</Button></div>}
-            <Field label="Okta SSO connection">
-              <select className="w-full rounded border border-white/10 bg-ink-950 p-2" required value={connectionId} disabled={!canEdit || busy !== null || state.kind === "configured" || connectionLoad !== "ready"} onChange={(e) => { setConnectionId(e.target.value); const c = oktaConnections.find((c) => c.id === e.target.value); if (c) setOktaOrgUrl(new URL(c.issuer_url).origin); }}>
-                <option value="">Select a tested, enabled connection</option>
-                {oktaConnections.map((c) => <option key={c.id} value={c.id} disabled={!c.enabled && c.id !== connectionId}>{c.name}{c.enabled ? "" : " (disabled)"}</option>)}
-              </select>
-            </Field>
-            <Field label="Okta organization URL"><Input required value={oktaOrgUrl} readOnly placeholder="https://company.okta.com" /></Field>
-            <p className="text-xs text-slate-400">Use a separate Okta API Services app with an RSA signing key and read-only okta.users.read and okta.groups.read scopes. Grant the corresponding read-only admin permissions in Okta.</p>
-            <Field label="Private JWK"><textarea className="min-h-24 w-full rounded border border-white/10 bg-ink-950 p-2" required autoComplete="off" spellCheck={false} value={privateJwk} onChange={(e) => setPrivateJwk(e.target.value)} disabled={!canEdit || busy !== null} /></Field>
+            <Field label="Private JWK"><textarea className="min-h-16 w-full rounded border border-white/10 bg-ink-950 p-2" required autoComplete="off" spellCheck={false} value={privateJwk} onChange={(e) => setPrivateJwk(e.target.value)} disabled={!canEdit || busy !== null} /></Field>
             {state.kind !== "configured" && <label className="flex gap-2 text-sm"><input type="checkbox" checked={enableImport} onChange={(e) => setEnableImport(e.target.checked)} disabled={!canEdit || busy !== null} />Enable directory sync and automatic imports for mapped groups</label>}
             <p className="text-xs text-slate-400">Disabled or deleted directory users lose access. Licence expiry pauses new accounts and grants; revocations continue. The selected directory and SSO connection cannot be replaced after configuration.</p>
           </>}
@@ -1883,6 +1918,18 @@ export function IdpSyncSection({
           {busy === "check" && (
             <p role="status" className="text-xs text-slate-400">
               {CHECKING_CREDENTIAL}
+            </p>
+          )}
+          {/* The reason a credential was refused, where the administrator is after a save. */}
+          {errorIsState && busy === null && (
+            <p
+              ref={formError}
+              role="alert"
+              tabIndex={-1}
+              className="break-words text-sm text-danger focus:outline-none"
+              data-testid={`idp-form-error-${provider}`}
+            >
+              {syncError}
             </p>
           )}
           <div className="flex gap-2">

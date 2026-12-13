@@ -159,7 +159,8 @@ export type ProviderNeedsKey =
   | "microsoft-sso"
   | "google-sso"
   | "microsoft-directory"
-  | "google-directory";
+  | "google-directory"
+  | "okta-directory";
 
 export const PROVIDER_NEEDS: Record<ProviderNeedsKey, readonly string[]> = {
   "microsoft-sso": [
@@ -181,6 +182,14 @@ export const PROVIDER_NEEDS: Record<ProviderNeedsKey, readonly string[]> = {
     "The Admin SDK API enabled.",
     "A service account with domain-wide delegation for admin.directory.group.readonly and admin.directory.user.readonly.",
     "An administrator for the service account to act as.",
+    // Found in the walk: a new organization cannot make the key the form asks for.
+    "A key for the service account. New Google Cloud organizations block key creation (iam.managed.disableServiceAccountKeyCreation); an organization policy administrator must allow it on the project.",
+  ],
+  "okta-directory": [
+    "A separate API Services application, not the one used for sign-in.",
+    "Public key / Private key client authentication with this key, DPoP not required.",
+    "Okta API scopes okta.users.read and okta.groups.read.",
+    "A read-only administrator role for the application.",
   ],
 };
 
@@ -252,6 +261,10 @@ export function ssoRemoveErrorCopy(code: string | null | undefined): string {
     ? SSO_DISABLE_BEFORE_REMOVING
     : "Could not remove the sign-in settings.";
 }
+
+/** The server's own sentence for 409 `connection_in_use`, said before the removal is tried. */
+export const CONNECTION_USED_BY_DIRECTORY =
+  "Directory sync uses this connection. Remove directory sync for Okta first.";
 
 export const CONNECTION_REMOVE_CONSEQUENCE =
   "The connection and the links of the people who sign in through it are deleted. Nobody is deleted or deactivated.";

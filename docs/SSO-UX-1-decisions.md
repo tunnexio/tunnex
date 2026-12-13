@@ -194,9 +194,23 @@ in which it was typed.
 Reasons are sentences: "Microsoft Entra refused the client ID or secret.", "The
 application has no permission to read groups. Grant GroupMember.Read.All and
 User.Read.All (Application) and admin consent.", "The service-account JSON could
-not be read.", "Google refused the delegation. Authorise the service account's
-client ID for the two read-only scopes.", "Okta refused the client ID or key."
-"The directory could not be reached. It is tried again at the next sync."
+not be read.", "The directory could not be reached. It is tried again at the
+next sync.", and for Google and Okta a sentence for each cause seen in the walk:
+
+- "Google refused the delegation. Authorise the service account's client ID for
+  the two read-only scopes, and check the delegated administrator's address."
+- "The Admin SDK API is not enabled in the service account's Google Cloud
+  project."
+- "The delegated user may not read groups. Use a Workspace administrator."
+- "Okta refused the client ID or key. Check the client ID, and that this key is
+  registered on the application under Public key / Private key."
+- "The Okta application has not been granted okta.users.read and
+  okta.groups.read. Grant both under Okta API Scopes."
+- "The Okta application has no administrator role that can read users and
+  groups. Assign it a read-only administrator role."
+- "The Okta application requires DPoP, which directory sync does not use. Turn
+  off Require Demonstrating Proof of Possession on the application."
+
 What the provider answered is kept in the server log, not shown.
 
 While the check runs the dialog reads "Checking the credential…". Only a failed
@@ -238,12 +252,17 @@ to sync it." A paused Okta directory is not synced after a mapping.
 
 ### D11. The sign-in page says why
 
-The callbacks read the provider's `error`. `access_denied` is what most
-providers send when the person chooses Cancel, and what Okta sends for a person
-who is not assigned to the application. Its sentence covers both: "Company
-sign-in was cancelled or refused by your identity provider. Try again, or ask
-your administrator whether you are assigned to Tunnex there." The result of a
-test or a link in Settings reads the same. Anything else is
+The callbacks read the provider's `error`. `access_denied` is what a provider
+sends when the person chooses Cancel, and what some send when they refuse the
+person. Its sentence covers both: "Company sign-in was cancelled or refused by
+your identity provider. Try again, or ask your administrator whether you are
+assigned to Tunnex there." The result of a test or a link in Settings reads the
+same.
+
+Okta does not send a person who is not assigned to the application back at all.
+Seen in the walk: Okta stops on its own error page ("Bad Request … User is not
+assigned to the client application", error code `access_denied`) and never
+redirects to Tunnex, so no sentence of ours is shown and none can be. Anything else is
 `sso_provider_refused`: "Your identity provider refused this sign-in. Ask your
 administrator whether you are assigned to Tunnex there."
 
@@ -283,8 +302,13 @@ A short list above the fields, and "Setup guide" (opens
   GroupMember.Read.All and User.Read.All; admin consent.
 - Google directory: Admin SDK enabled; a service account with domain-wide
   delegation for `admin.directory.group.readonly` and
-  `admin.directory.user.readonly`; an administrator to act as.
-- Okta directory: unchanged text.
+  `admin.directory.user.readonly`; an administrator to act as; a key for the
+  service account, which a new Google Cloud organization blocks
+  (`iam.managed.disableServiceAccountKeyCreation`) until an organization policy
+  administrator allows it on the project.
+- Okta directory: a separate API Services application; Public key / Private key
+  client authentication, DPoP not required; the scopes `okta.users.read` and
+  `okta.groups.read`; a read-only administrator role.
 
 The note about the credential reads: "The secret is stored encrypted and is not
 shown again. Enter a new one to replace it."
@@ -346,7 +370,10 @@ that is not enabled.
   is disabled and that directory sync does not use. The confirmation says how
   many people sign in through it and how many of them have no password; those
   need an invitation or a password reset afterwards. The connection and its
-  links are deleted.
+  links are deleted. While directory sync for Okta is bound to the connection
+  the button is disabled with the reason "Directory sync uses this connection.
+  Remove directory sync for Okta first."; a refusal that still arrives is shown
+  in the confirmation.
 - Directory sync: "Remove directory sync" when no group is mapped. The stored
   credential and the configuration are deleted. The confirmation says what
   stops: "People already added keep their membership. Someone who is later
@@ -415,6 +442,23 @@ say that it scrolls.
   removing a connection) replaces the body of the dialog or the step of the
   wizard. "Back" returns to the form. Focus moves to the question. The sentences
   and the name to type are unchanged.
+- The directory dialog is the wide one, so the Okta credential form and the
+  group search fit. The list of groups is a short box that scrolls by itself,
+  and "Map group" stays in view.
+- The Okta credential form is in the order it is filled: the connection (the
+  organization is shown under it as text), the client ID, the private key,
+  whether to start, what it means. The sentence about replacing a key is shown
+  only when a key is stored.
+- A refused credential is also said directly above "Save credential", and takes
+  focus there: after a save the top of the dialog is out of view.
+- On the last step of a connection the text says what is true: "Company sign-in
+  through this connection is on." once it is enabled.
+- A result that returns to Settings is shown once, by its owner: the test of a
+  connection by the connections panel, a link by the link panel, a test of
+  Google or Microsoft on that provider's row. The owner then takes the result's
+  parameters out of the address. A failed connection flow does not say whether
+  it was a test or a link; the connections panel shows it where a person has
+  one, the link panel where they do not.
 - A body that still scrolls keeps a strip for the scrollbar, so it is never drawn
   over the fields. The content of every dialog is as wide as before.
 - While the credential form is open, "Sync now" and "Replace credential" are
@@ -456,6 +500,12 @@ say that it scrolls.
 - A transient failure of the credential check skips that poll for all groups of
   the directory, so removals wait for the next poll (10 minutes). Nothing is
   removed and nothing becomes "group gone".
+- Okta shows its own error page to a person who is not assigned to the
+  application and does not send them back, so Tunnex cannot say anything to them
+  (D11).
+- The test and the link of an Okta or OpenID Connect connection return to
+  Settings with the same address, so a failure does not say which of the two it
+  was (D20).
 - The Google group search matches the start of the name only, sends only the
   leading letters and digits to Google, and lists at most 100. In a large
   directory a group can be missed; "Enter an ID instead" maps it.
@@ -476,12 +526,12 @@ say that it scrolls.
 ## Verification
 
 Web: `apps/web/test/ssoux1.test.ts`, `ssoux1.test.tsx`, `ssoux1d15.test.ts`,
-`ssoux1d15.test.tsx`, `ssoux1walk.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
+`ssoux1d15.test.tsx`, `ssoux1walk.test.tsx`, `ssoux1okta.test.tsx` and the existing SSO, directory and credential tests. API: `ssoux1_*_test.go` in `internal/idpsync`,
 `internal/sso`, `internal/http`, and `internal/session`.
 
 Local results on 2026-12-12:
 
-- Web: type check, production build, full suite (295 files, 4118 tests) with
+- Web: type check, production build, full suite (296 files, 4140 tests) with
   Node 24 in an `en_US` locale. Three tests of the data-retention settings,
   which this change does not touch, fail in an `en_IN` locale ("500,000" is
   written "5,00,000").
@@ -505,8 +555,8 @@ Not run:
 
 ### Walk on 2026-12-13
 
-By hand in Chrome, against a real Entra tenant, on a local stack of this branch
-with a licence.
+By hand in Chrome, on a local stack of this branch with a licence: against a
+real Entra tenant, then a real Okta organization and a real Google Workspace.
 
 | Decision | Check | Result |
 |---|---|---|
@@ -521,6 +571,16 @@ with a licence.
 | D16 | Directory sync with a group mapped; un-map and removal; sign-in "Remove" | "Remove directory sync" disabled with its reason; un-map and removal with the name typed, then "Not configured"; "Remove" disabled with its reason while enabled, and the confirmation step for a disabled one |
 | D19 | The audit log after the above | the sign-in and directory rows have titles |
 | D20 | The configured Microsoft dialog at a window 900 pixels high | fits with no scrolling; the button row and the confirmation step as described; "Back" returns to the form |
+| Okta: connection | Save an Okta connection, test it, enable it | saved; the test returned "Sign-in verified. Review the connection below before enabling it."; enabled |
+| Okta: D9 | Directory credential with no key registered, without the scopes, without an administrator role, then with the role | refused each time, then accepted |
+| Okta: D10 | The group search; mapping "Platform Team" | groups listed and found by the start of the name; mapped; the search started again |
+| Okta: sync | Sync now with a mapped group | the Okta user security@tunnex.io imported as a member |
+| Okta: D16 | Remove a connection that directory sync is bound to | refused by the server |
+| Okta: D11 | Sign in as a person who is not assigned to the application | Okta stops on its own error page ("User is not assigned to the client application", `access_denied`) and does not return to Tunnex |
+| Google: D15, D6 | Test sign-in; enable without typing the secret again | the test worked; enabled |
+| Google: sign-in | admin@tunnex.app signs in with Google | signed in and became a member on first sign-in |
+| Google: D9 | Service-account JSON that is broken; the Admin SDK API off; the Admin SDK API on | "The service-account JSON could not be read."; "Google refused the delegation…", which was the wrong sentence for this cause; accepted |
+| Google: D10 | The group search; mapping "Platform Team" as "Google Platform Team"; Sync now | listed and mapped; the member added, count 1 |
 
 Found in the walk and fixed (D20, D19): actions below the fold of both dialogs;
 "Sync now" and "Replace credential" shown above an open credential form; the
@@ -529,9 +589,21 @@ keeping its text and the mapped group after a mapping; still saying "Already
 mapped" after an un-map; a confirmation appended under the form with its field
 and button out of view; and no audit row for mapping a group.
 
+Found in the Okta and Google walks and fixed: the result of a connection test
+shown twice, and its parameters left in the address; the last step of a
+connection still saying "Enable it when you're ready" after it was enabled;
+removing a connection that directory sync uses refused only after the name was
+typed, with a "Retry" that could not help; the Okta credential form not fitting,
+in the wrong order, and speaking of replacing a key on a first configuration;
+the reason for a refused credential out of view; "Map group" below the fold;
+the credential check giving one sentence for several causes (the Admin SDK API
+being off read "Google refused the delegation"); and nothing telling an
+administrator that a new Google Cloud organization blocks service-account keys.
+
 Not walked:
 
 - A real sign-in of a person who is not an administrator.
-- Google Workspace, Okta and a custom OpenID Connect provider.
+- A custom OpenID Connect provider.
+- The fixes found in the Okta and Google walks, after they were made.
 - A password manager extension, Android, iOS and an IME.
 - The end-to-end suite.

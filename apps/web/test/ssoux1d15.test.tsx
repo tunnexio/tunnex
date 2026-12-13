@@ -274,7 +274,6 @@ describe("D15: where the result of a test is shown", () => {
     await within(row).findByRole("button", { name: "Manage" });
     expect(within(row).queryByRole("status")).toBeNull();
     expect(screen.queryByText(worked)).toBeNull();
-    expect(window.location.search).toContain("sso_test=verified");
   });
 
   it("a failed LINK of the same provider is not the row's: it stays with the link panel", async () => {
@@ -290,7 +289,8 @@ describe("D15: where the result of a test is shown", () => {
     expect(within(row).queryByRole("status")).toBeNull();
     const link = within(screen.getByRole("region", { name: "Link company sign-in" }));
     expect(link.getByRole("status").textContent).toContain("cancelled or refused");
-    expect(window.location.search).toContain("sso_test=sso_consent_denied");
+    // Its owner, the link panel, has read it and cleaned the address.
+    await waitFor(() => expect(window.location.search).toBe("?section=authentication"));
   });
 
   it("a result for another organization or another provider is not this row's", async () => {
@@ -317,7 +317,8 @@ describe("D15: where the result of a test is shown", () => {
     const row = await screen.findByTestId("sso-row-microsoft");
     await within(row).findByRole("button", { name: "Manage" });
     expect(screen.queryByText(worked)).toBeNull();
-    expect(window.location.search).toContain("sso_test=verified");
+    // Its owner, the connections panel, has read it and cleaned the address.
+    await waitFor(() => expect(window.location.search).toBe("?section=authentication"));
   });
 });
 

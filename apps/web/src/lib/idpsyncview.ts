@@ -190,8 +190,13 @@ export const CREDENTIAL_CHECK_SENTENCES: ReadonlySet<string> = new Set([
   "Microsoft Entra refused the client ID or secret.",
   "The application has no permission to read groups. Grant GroupMember.Read.All and User.Read.All (Application) and admin consent.",
   "The service-account JSON could not be read.",
-  "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes.",
-  "Okta refused the client ID or key.",
+  "Google refused the delegation. Authorise the service account's client ID for the two read-only scopes, and check the delegated administrator's address.",
+  "The Admin SDK API is not enabled in the service account's Google Cloud project.",
+  "The delegated user may not read groups. Use a Workspace administrator.",
+  "Okta refused the client ID or key. Check the client ID, and that this key is registered on the application under Public key / Private key.",
+  "The Okta application has not been granted okta.users.read and okta.groups.read. Grant both under Okta API Scopes.",
+  "The Okta application has no administrator role that can read users and groups. Assign it a read-only administrator role.",
+  "The Okta application requires DPoP, which directory sync does not use. Turn off Require Demonstrating Proof of Possession on the application.",
   "The directory could not be reached. It is tried again at the next sync.",
 ]);
 

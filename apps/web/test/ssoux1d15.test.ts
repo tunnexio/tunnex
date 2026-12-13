@@ -7,6 +7,7 @@ import {
   SSO_TEST_WORKED,
   isProviderTestResult,
   readSsoTestResult,
+  ssoResultOwner,
   ssoLoginErrorText,
   ssoProviderTestText,
   withoutSsoTestParams,
@@ -81,16 +82,19 @@ describe("D15: the result of a test sign-in", () => {
       readSsoTestResult(
         "?section=authentication&sso_test=verified&sso_org=org-1&sso_provider=microsoft",
       ),
-    ).toEqual({ result: "verified", orgId: "org-1", provider: "microsoft", flow: null });
+    ).toEqual({ result: "verified", orgId: "org-1", provider: "microsoft", flow: null, connectionId: null });
     expect(
       readSsoTestResult(
         "?sso_provider=microsoft&sso_org=org-1&sso_test=verified&section=authentication&sso_flow=test",
       ),
-    ).toEqual({ result: "verified", orgId: "org-1", provider: "microsoft", flow: "test" });
+    ).toEqual({ result: "verified", orgId: "org-1", provider: "microsoft", flow: "test", connectionId: null });
     // A connection test or a link has no provider: it belongs to the connections and link panels.
     expect(
       readSsoTestResult("?section=authentication&sso_test=linked&sso_org=org-1"),
-    ).toEqual({ result: "linked", orgId: "org-1", provider: null, flow: null });
+    ).toEqual({ result: "linked", orgId: "org-1", provider: null, flow: null, connectionId: null });
+    expect(
+      readSsoTestResult("?sso_connection=c-1&sso_org=org-1&sso_test=verified")?.connectionId,
+    ).toBe("c-1");
     expect(readSsoTestResult("?section=authentication")).toBeNull();
     // Only the two providers that have this test.
     expect(
@@ -121,6 +125,33 @@ describe("D15: the result of a test sign-in", () => {
       isProviderTestResult(readSsoTestResult("?sso_flow=test&sso_test=verified&sso_org=org-1")),
     ).toBe(false);
     expect(isProviderTestResult(null)).toBe(false);
+  });
+
+  it("every result has one owner, so it is shown once", () => {
+    const owner = (query: string) => ssoResultOwner(readSsoTestResult(query));
+    // A test of Google or Microsoft sign-in: that provider's row.
+    expect(owner("?sso_flow=test&sso_provider=google&sso_org=o&sso_test=verified")).toBe("provider-row");
+    expect(owner("?sso_flow=test&sso_provider=google&sso_org=o&sso_test=sso_failed")).toBe("provider-row");
+    // A link of Google or Microsoft: the link panel, never the connections panel.
+    expect(owner("?sso_provider=google&sso_org=o&sso_test=linked")).toBe("links");
+    expect(owner("?sso_provider=google&sso_org=o&sso_test=sso_consent_denied")).toBe("links");
+    // A connection: its test belongs to the connections panel, its link to the link panel.
+    expect(owner("?sso_connection=c&sso_org=o&sso_test=verified")).toBe("connections");
+    expect(owner("?sso_connection=c&sso_org=o&sso_test=linked")).toBe("links");
+    expect(owner("?sso_connection=c&sso_org=o&sso_test=sso_link_required")).toBe("links");
+    // Any other failure of a connection flow is sent by both its test and its link with the same
+    // address: the connections panel shows it when there is one, the link panel when there is not.
+    expect(owner("?sso_connection=c&sso_org=o&sso_test=sso_consent_denied")).toBe("connection-flow");
+    expect(owner("?sso_connection=c&sso_org=o&sso_test=sso_failed")).toBe("connection-flow");
+    expect(owner("")).toBeNull();
+  });
+
+  it("the connection parameter is taken out of the address with the others", () => {
+    expect(
+      withoutSsoTestParams(
+        "/settings?section=authentication&sso_connection=c-1&sso_org=org-1&sso_test=verified",
+      ),
+    ).toBe("/settings?section=authentication");
   });
 
   it("the handled parameters are taken out of the address and nothing else is", () => {
@@ -368,6 +399,28 @@ describe("D19: the audit log names what happened to directory sync", () => {
     // A sign-in provider is not a directory: "microsoft" there is Microsoft sign-in, as recorded.
     expect(auditDetailText("provider", "microsoft", "sso.config_updated")).toBeNull();
     expect(auditDetailText("created", true, "something.else")).toBeNull();
+  });
+});
+
+describe("what Okta and Google need for directory sync", () => {
+  it("Okta has its list", async () => {
+    const { PROVIDER_NEEDS } = await import("../src/lib/ssoview");
+    expect(PROVIDER_NEEDS["okta-directory"]).toEqual([
+      "A separate API Services application, not the one used for sign-in.",
+      "Public key / Private key client authentication with this key, DPoP not required.",
+      "Okta API scopes okta.users.read and okta.groups.read.",
+      "A read-only administrator role for the application.",
+    ]);
+  });
+
+  it("Google names the key policy that blocks a new organization", async () => {
+    const { PROVIDER_NEEDS } = await import("../src/lib/ssoview");
+    const google = PROVIDER_NEEDS["google-directory"].join(" ");
+    expect(google).toMatch(/iam\.managed\.disableServiceAccountKeyCreation/);
+    expect(google).toMatch(/organization policy administrator/i);
+    expect(google).toMatch(/Admin SDK API enabled/);
+    expect(google).toMatch(/admin\.directory\.group\.readonly/);
+    expect(google).toMatch(/admin\.directory\.user\.readonly/);
   });
 });
 

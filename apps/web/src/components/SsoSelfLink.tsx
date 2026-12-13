@@ -2,12 +2,27 @@ import { useEffect, useState } from "react";
 import { api, apiErrorCode, apiErrorMessage } from "../lib/api";
 import type { components } from "@tunnex/shared";
 import { ssoResultMessages } from "./SsoConnections";
-import { isProviderTestResult, readSsoTestResult } from "../lib/ssoerrors";
+import {
+  readSsoTestResult,
+  ssoResultOwner,
+  withoutSsoTestParams,
+} from "../lib/ssoerrors";
 import { ssoProviderName } from "../lib/ssoview";
 
 type ProviderLink = components["schemas"]["SsoProviderLink"];
 
-export function SsoSelfLink({ orgId }: { orgId: string }) {
+export function SsoSelfLink({
+  orgId,
+  connectionsPanel,
+}: {
+  orgId: string;
+  /**
+   * Whether this person also has the connections panel on the page. A failed connection flow is the
+   * panel's to show where there is one and this panel's where there is not (`ssoResultOwner`).
+   * Undefined while that is not known yet; nothing that may be the panel's is claimed until it is.
+   */
+  connectionsPanel?: boolean;
+}) {
   const [items, setItems] = useState<components["schemas"]["SsoConnection"][]>(
     [],
   );
@@ -64,13 +79,27 @@ export function SsoSelfLink({ orgId }: { orgId: string }) {
       gone = true;
     };
   }, [orgId]);
-  // The result of a link or of a connection test for this organization. The result of a TEST of
-  // Google or Microsoft sign-in is shown on that provider's row only (SSO-UX-1 D15).
-  const returned = readSsoTestResult(window.location.search);
-  const result =
-    returned && returned.orgId === orgId && !isProviderTestResult(returned)
-      ? returned.result
-      : null;
+  // The result of a link this panel started. It is read once and its parameters are then taken out
+  // of the address, so a reload does not show it again. The test of a connection belongs to the
+  // connections panel and the test of Google or Microsoft to that provider's row.
+  const [result, setResult] = useState<string | null>(null);
+  useEffect(() => {
+    if (result !== null) return;
+    const returned = readSsoTestResult(window.location.search);
+    if (!returned || returned.orgId !== orgId) return;
+    const owner = ssoResultOwner(returned);
+    if (owner !== "links" && !(owner === "connection-flow" && connectionsPanel === false))
+      return;
+    setResult(returned.result);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      withoutSsoTestParams(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      ),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionsPanel, orgId]);
   if (!items.length && !providers.length && !error && !result) return null;
 
   async function link(start: () => Promise<{ data?: { redirect_url: string }; error?: unknown }>) {

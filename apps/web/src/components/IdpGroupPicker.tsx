@@ -190,7 +190,7 @@ export function IdpGroupPicker({
           aria-label={`Groups in ${directoryLabel}`}
           aria-busy={loading}
           data-testid={`idp-group-results-${provider}`}
-          className="max-h-56 space-y-0.5 overflow-y-auto rounded-md border border-line p-1"
+          className="max-h-36 space-y-0.5 overflow-y-auto rounded-md border border-line p-1"
         >
           {groups.map((group) => {
             const on = chosen?.id === group.id;

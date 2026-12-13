@@ -4,14 +4,16 @@ import {
   CONNECTION_DISABLE_BEFORE_REMOVING,
   CONNECTION_REMOVE_CONSEQUENCE,
   CONNECTION_USAGE_UNKNOWN,
+  CONNECTION_USED_BY_DIRECTORY,
   SSO_SECRET_REQUIRED,
   connectionCallbackUrl,
   connectionUsageSentence,
 } from "../lib/ssoview";
 import {
-  isProviderTestResult,
   readSsoTestResult,
   ssoResultMessages,
+  ssoResultOwner,
+  withoutSsoTestParams,
 } from "../lib/ssoerrors";
 import { ConfirmRemoval } from "./ConfirmRemoval";
 import { SiOkta, SiOpenid } from "react-icons/si";
@@ -32,6 +34,11 @@ export interface SsoConnectionTransport {
   usage(org: string, id: string): Promise<Usage>;
   /** Removes a disabled connection that directory sync does not use, with its links. */
   remove(org: string, id: string): Promise<void>;
+  /**
+   * The connection Okta directory sync is bound to, or null. Such a connection cannot be removed, and
+   * the panel says so before the confirmation and not after it.
+   */
+  directoryConnection?(org: string): Promise<string | null>;
 }
 function failure(error: unknown): never {
   throw new Error(
@@ -91,6 +98,19 @@ const liveTransport: SsoConnectionTransport = {
     );
     if (error) return failure(error);
   },
+  async directoryConnection(orgId) {
+    // Not configured, not permitted or not readable all mean "nothing known to be bound"; the server
+    // still refuses the removal of a bound connection.
+    try {
+      const { data } = await api.GET(
+        "/api/v1/organizations/{orgId}/idp-sync/{provider}/health",
+        { params: { path: { orgId, provider: "okta" } } },
+      );
+      return data?.sso_connection_id ?? null;
+    } catch {
+      return null;
+    }
+  },
 };
 // The sentences are in lib/ssoerrors, beside the sign-in page's, so the two stay in step.
 export { ssoResultMessages };
@@ -128,7 +148,32 @@ export function SsoConnections({
   // "failed" is a count that could not be read; neither is zero.
   const [removing, setRemoving] = useState(false);
   const [usage, setUsage] = useState<Usage | "failed" | null>(null);
+  const [removeError, setRemoveError] = useState("");
+  const [directoryBound, setDirectoryBound] = useState<string | null>(null);
   const removeReasonId = useId();
+  // The result of a connection flow for this organization (`ssoResultOwner`). Read once, when the
+  // panel is mounted; its parameters are then taken out of the address so a reload does not show
+  // the result again.
+  const [returned] = useState(() => {
+    const read = readSsoTestResult(window.location.search);
+    const owner = ssoResultOwner(read);
+    return read && read.orgId === orgId && (owner === "connections" || owner === "connection-flow")
+      ? read
+      : null;
+  });
+  useEffect(() => {
+    if (!returned) return;
+    const now = readSsoTestResult(window.location.search);
+    if (!now || now.result !== returned.result || now.orgId !== orgId) return;
+    window.history.replaceState(
+      window.history.state,
+      "",
+      withoutSsoTestParams(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      ),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   async function countUsage(id: string) {
     setUsage(null);
     try {
@@ -149,13 +194,11 @@ export function SsoConnections({
       .then((v) => {
         if (!cancelled) {
           setItems(v);
-          const params = new URLSearchParams(window.location.search);
-          const selected = v.find((c) => c.id === params.get("sso_connection"));
-          if (
-            selected &&
-            params.get("sso_org") === orgId &&
-            params.get("sso_test") !== "linked"
-          ) {
+          // The connection a returned test was of opens in the wizard.
+          const selected = returned
+            ? v.find((c) => c.id === returned.connectionId)
+            : undefined;
+          if (selected) {
             setCurrent(selected);
             setDraft({
               name: selected.name,
@@ -173,6 +216,15 @@ export function SsoConnections({
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    setDirectoryBound(null);
+    transport
+      .directoryConnection?.(orgId)
+      .then((id) => {
+        if (!cancelled) setDirectoryBound(id);
+      })
+      .catch(() => {
+        // Unknown is not "bound"; the server refuses a bound connection in any case.
       });
     return () => {
       cancelled = true;
@@ -217,7 +269,7 @@ export function SsoConnections({
   const callback =
     current?.callback_url ??
     connectionCallbackUrl(publicBaseUrl, window.location.origin);
-  const returned = readSsoTestResult(window.location.search);
+  const usedByDirectory = Boolean(current && directoryBound === current.id);
   return (
     <section className="sso-workspace" aria-label="Company single sign-on">
       <fieldset disabled={busy} className="sso-request-boundary">
@@ -240,9 +292,9 @@ export function SsoConnections({
             are sent.
           </div>
         )}
-        {/* The result of a connection test or a link. The result of a test of Google or Microsoft
-            sign-in is shown on that provider's row only (SSO-UX-1 D15). */}
-        {returned && returned.orgId === orgId && !isProviderTestResult(returned) && (
+        {/* The result of a connection test. A link's result is the link panel's, and a test of Google
+            or Microsoft sign-in is shown on that provider's row (SSO-UX-1 D15). */}
+        {returned && (
           <p role="status">
             {ssoResultMessages[returned.result] ?? ssoResultMessages.sso_failed}
           </p>
@@ -557,7 +609,9 @@ export function SsoConnections({
                   {preview
                     ? "Simulated verification for local design review."
                     : "The saved configuration passed an OIDC sign-in test."}{" "}
-                  Enable it when you’re ready to share company sign-in.
+                  {current.enabled
+                    ? "Company sign-in through this connection is on."
+                    : "Enable it when you’re ready to share company sign-in."}
                 </p>
                 <CopyableValue
                   variant="sso"
@@ -606,19 +660,24 @@ export function SsoConnections({
                 <button
                   type="button"
                   className="sso-danger"
-                  disabled={!canEdit || busy || current.enabled}
-                  aria-describedby={current.enabled ? removeReasonId : undefined}
+                  disabled={!canEdit || busy || current.enabled || usedByDirectory}
+                  aria-describedby={
+                    current.enabled || usedByDirectory ? removeReasonId : undefined
+                  }
                   onClick={() => {
                     setError("");
+                    setRemoveError("");
                     setRemoving(true);
                     void countUsage(current.id);
                   }}
                 >
                   Remove connection
                 </button>
-                {current.enabled && (
+                {(current.enabled || usedByDirectory) && (
                   <p id={removeReasonId} className="sso-hint">
-                    {CONNECTION_DISABLE_BEFORE_REMOVING}
+                    {usedByDirectory
+                      ? CONNECTION_USED_BY_DIRECTORY
+                      : CONNECTION_DISABLE_BEFORE_REMOVING}
                   </p>
                 )}
               </div>
@@ -633,8 +692,12 @@ export function SsoConnections({
                 busyLabel="Removing…"
                 busy={busy}
                 blocked={usage === null || usage === "failed"}
-                onConfirm={() =>
-                  run(async () => {
+                onConfirm={async () => {
+                  // A refusal is shown here, in the confirmation: it is about this removal, and
+                  // the panel's "Retry" would only read the list again.
+                  setBusy(true);
+                  setRemoveError("");
+                  try {
                     await transport.remove(orgId, current.id);
                     setItems((v) => v.filter((i) => i.id !== current.id));
                     setRemoving(false);
@@ -642,10 +705,19 @@ export function SsoConnections({
                     setCurrent(null);
                     setDraft(empty);
                     setNotice("Connection removed.");
-                  })
-                }
+                  } catch (e) {
+                    setRemoveError(
+                      e instanceof Error && e.message
+                        ? e.message
+                        : "Could not remove the connection.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
                 onCancel={() => setRemoving(false)}
               >
+                {removeError && <p role="alert">{removeError}</p>}
                 {usage === null ? (
                   <p role="status">Counting the people who sign in through it…</p>
                 ) : usage === "failed" ? (
