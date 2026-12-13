@@ -600,10 +600,22 @@ the credential check giving one sentence for several causes (the Admin SDK API
 being off read "Google refused the delegation"); and nothing telling an
 administrator that a new Google Cloud organization blocks service-account keys.
 
+Walked again after the fixes, same day, in Chrome against the rebuilt local
+stack: the Okta and Google "What the provider needs" boxes; "Remove connection"
+disabled with its reason while Okta directory sync uses the connection; and the
+Admin SDK API turned off in the real Google project. That last one still read
+"Google refused the delegation": Google's answer is about 3 KB and only its
+first 2 KB was read, so its error codes could not be parsed. The codes are now
+read from up to 64 KB of the answer and the server log keeps the first 2 KB.
+With that, "Sync now" read "The Admin SDK API is not enabled in the service
+account's Google Cloud project.", and succeeded again once the API was back on.
+
 Not walked:
 
 - A real sign-in of a person who is not an administrator.
 - A custom OpenID Connect provider.
-- The fixes found in the Okta and Google walks, after they were made.
+- The other fixes found in the Okta walk (result shown once, address cleaned,
+  enable-step text, a refused credential's reason in view), after they were made.
+- The DPoP sentence for Okta.
 - A password manager extension, Android, iOS and an IME.
 - The end-to-end suite.

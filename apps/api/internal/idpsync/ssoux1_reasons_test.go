@@ -82,6 +82,66 @@ func TestSSOUX1OktaReasonsFromTheRealAnswers(t *testing.T) {
 }
 
 // Google, split only where Google's documented `error` and `reason` values tell the cases apart.
+const ssoUX1GoogleAdminSDKOffMessage = "Admin SDK API has not been used in project 123456 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/admin.googleapis.com/overview?project=123456 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry."
+
+var ssoUX1GoogleAdminSDKOffAnswer = `{
+  "error": {
+    "code": 403,
+    "message": "` + ssoUX1GoogleAdminSDKOffMessage + `",
+    "errors": [
+      {
+        "message": "` + ssoUX1GoogleAdminSDKOffMessage + `",
+        "domain": "usageLimits",
+        "reason": "accessNotConfigured",
+        "extendedHelp": "https://console.developers.google.com"
+      }
+    ],
+    "status": "PERMISSION_DENIED",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "SERVICE_DISABLED",
+        "domain": "googleapis.com",
+        "metadata": {
+          "serviceTitle": "Admin SDK API",
+          "activationUrl": "https://console.developers.google.com/apis/api/admin.googleapis.com/overview?project=123456",
+          "consumer": "projects/123456",
+          "service": "admin.googleapis.com",
+          "containerInfo": "123456"
+        }
+      },
+      {
+        "@type": "type.googleapis.com/google.rpc.LocalizedMessage",
+        "locale": "en-US",
+        "message": "` + ssoUX1GoogleAdminSDKOffMessage + `"
+      },
+      {
+        "@type": "type.googleapis.com/google.rpc.Help",
+        "links": [
+          {
+            "description": "Google developers console API activation",
+            "url": "https://console.developers.google.com/apis/api/admin.googleapis.com/overview?project=123456"
+          }
+        ]
+      }
+    ]
+  }
+}`
+
+// The body kept for the server log stays bounded even though the codes are read from the whole body.
+func TestSSOUX1UpstreamLogBodyStaysBounded(t *testing.T) {
+	if len(ssoUX1GoogleAdminSDKOffAnswer) <= 2048 {
+		t.Fatalf("the real answer is %d bytes; this test needs one longer than the logged part", len(ssoUX1GoogleAdminSDKOffAnswer))
+	}
+	up := &upstreamError{msg: "google list groups: status 403", status: 403, body: upstreamBody(strings.NewReader(ssoUX1GoogleAdminSDKOffAnswer + strings.Repeat(" ", 1<<20)))}
+	if got := len(up.detail()); got > len(up.msg)+2+2048 {
+		t.Fatalf("detail is %d bytes, want the body bounded to 2048", got)
+	}
+	if !hasCode(upstreamCodes(up.body), "SERVICE_DISABLED") {
+		t.Fatal("the codes of the long answer were not read")
+	}
+}
+
 func TestSSOUX1GoogleReasonsFromDocumentedCodes(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
@@ -103,6 +163,11 @@ func TestSSOUX1GoogleReasonsFromDocumentedCodes(t *testing.T) {
 		// Groups read, HTTP 403, errors[].reason "accessNotConfigured" or details[].reason "SERVICE_DISABLED".
 		{"Admin SDK API not enabled: accessNotConfigured and SERVICE_DISABLED", 200, 403, "",
 			`{"error":{"code":403,"message":"Admin SDK API has not been used in project 123456 before or it is disabled.","errors":[{"message":"x","domain":"usageLimits","reason":"accessNotConfigured","extendedHelp":"https://console.developers.google.com"}],"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{"service":"admin.googleapis.com","consumer":"projects/123456"}}]}}`,
+			ReasonGoogleAdminSDKDisabled},
+		// The answer Google really gave on 2026-12-13 with the Admin SDK API turned off (project number
+		// replaced). It is about 3 KB: longer than the part kept for the server log, so the codes have to
+		// be read from the whole body.
+		{"Admin SDK API not enabled: the real, long answer", 200, 403, "", ssoUX1GoogleAdminSDKOffAnswer,
 			ReasonGoogleAdminSDKDisabled},
 		{"Admin SDK API not enabled: only SERVICE_DISABLED", 200, 403, "",
 			`{"error":{"code":403,"message":"x","status":"PERMISSION_DENIED","details":[{"reason":"SERVICE_DISABLED"}]}}`,

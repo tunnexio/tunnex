@@ -144,7 +144,7 @@ type upstreamError struct {
 	msg    string // "entra token: status 401"
 	token  bool   // the token request failed, not a directory read
 	status int    // 0 when no answer arrived
-	body   string // bounded; server log only
+	body   string // bounded; read for its error codes, its first part goes to the server log
 	cause  error
 }
 
@@ -155,7 +155,11 @@ func (e *upstreamError) Unwrap() error { return e.cause }
 func (e *upstreamError) detail() string {
 	switch {
 	case e.body != "":
-		return e.msg + ": " + e.body
+		body := e.body
+		if len(body) > upstreamLogLimit {
+			body = body[:upstreamLogLimit]
+		}
+		return e.msg + ": " + body
 	case e.cause != nil && e.cause.Error() != e.msg:
 		return e.msg + ": " + e.cause.Error()
 	}
@@ -255,9 +259,17 @@ func hasCode(codes []string, want ...string) bool {
 	return false
 }
 
-// upstreamBody reads a bounded part of a refusing response for the server log.
+// upstreamBodyLimit bounds how much of a refusing response is read. Its error codes are read from all of
+// it (Google's answer for a disabled API is about 3 KB, so a smaller cut leaves JSON that cannot be read);
+// the server log keeps only the first upstreamLogLimit bytes.
+const (
+	upstreamBodyLimit = 64 << 10
+	upstreamLogLimit  = 2048
+)
+
+// upstreamBody reads a bounded part of a refusing response, for its error codes and the server log.
 func upstreamBody(r io.Reader) string {
-	raw, _ := io.ReadAll(io.LimitReader(r, 2048))
+	raw, _ := io.ReadAll(io.LimitReader(r, upstreamBodyLimit))
 	return strings.TrimSpace(string(raw))
 }
 
