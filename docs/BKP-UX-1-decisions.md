@@ -245,6 +245,24 @@ Under Settings, Installation: "Backups".
 - Without the host bridge the section explains what is unavailable and shows
   the command line.
 
+### D13. A restore can be undone
+
+`--restore … --apply`, after `backupctl verify` passes and before anything is
+stopped or written, takes a verified backup of the database as it is now
+(`tunnex-<stamp>-prerestore.dump`, kind `pre_restore`, never pruned). If that
+backup cannot be taken, the restore refuses and nothing is changed. The output
+names the file and the command that puts the current state back.
+`--no-safety-backup` is for a database that cannot be dumped at all; it has to
+be typed, and the output says that no way back was kept.
+
+### D14. A restore leaves a record
+
+The host writes `last_restore_at` and `last_restore_dump` (file name only) into
+the index. The API returns them as `last_restore`, and writes one audit row,
+`backup.restored`, the first time it sees a restore it has not recorded. The
+Backups section says "Restored from <file> on <date>." The restored database
+cannot know it was restored; the index is how the control plane is told.
+
 ## Found and not changed here
 
 - No API or console button to take, list or download backups: downloading the
@@ -254,15 +272,64 @@ Under Settings, Installation: "Backups".
 - Kubernetes: no CronJob in the chart; the guide gives the commands.
 - No alert rule for a stale or failed backup; the Settings section says it.
 - `backup_state` in `/meta` stays a constant.
-- Copying backups off the host is the operator's.
+- Copying backups off the host is the operator's until BKP-UX-2 (object
+  storage: S3, Google Cloud Storage, Azure Blob, reusing the Server Access
+  recording store).
+- What a backup does not hold, and a lost server needs: `.env` (database
+  password, public address), TLS certificates, session recordings kept on the
+  filesystem, AI engine data outside the upgrade path. The guide lists them;
+  a full server recovery bundle is later work.
+- Backups are not encrypted as files. Sealed secrets stay sealed, but names,
+  email addresses, policies and the audit log are readable in the dump.
+- A backup is checked as a valid archive bound to the key; it is not restored
+  into a scratch database to prove it restores.
+- No point-in-time recovery: the most that can be lost is one schedule
+  interval.
+- The master key has no rotation and no external key service.
 
 ## Verification
 
-To be filled in: tests next to the existing ones
-(`deploy/upgrade_contract_test.sh`, `deploy/upgrade_apply_contract_test.sh`,
-`deploy/app-access/tests/test_restore.py`, `apps/api/cmd/backupctl`), and a walk
-on an isolated Compose stack: install, enroll a gateway, back up, restore on a
-second host with the key, gateway reconnects.
+### Host half (D1, D2, D3, D4, D6, D7, D9, D10, D11 host side)
+
+Contract tests, all with stubs for Docker, systemd, `df` and the clock. No
+daemon, database or root is used.
+
+- `deploy/upgrade_backup_contract_test.sh` (new): `--backup` (names, modes,
+  manifest bound to the dump SHA256, nothing but `exec` into this
+  installation, every failure reason code, no file kept after a failure);
+  free-space refusal before the dump; the index format and alphabet; the lock
+  (upgrade, restore, backup, stale lock); the units and the timer staying off
+  once disabled; the schedule setting (off, daily, weekly due and not due,
+  monthly due and not due, sixteen unreadable answers); retention from the
+  setting and from the `.env` fallback; the 20 item limit; the request through
+  the runner; `--export-key` (mode 0600, existing file, symlink, five spellings
+  of a path inside the backups directory); `--restore` (dry run, key mismatch
+  exit 2, wrong installation, App Access and Local Sharing refusals, external
+  database, order of stop, restore, start, health; a failed restore; a stopped
+  API on a new server). Each run checks that neither the key nor its
+  fingerprint reaches output, the index or the backups directory.
+- `deploy/upgrade_runner_contract_test.sh`: the backup request is refused for
+  any extra key, any value outside the character set, a wrong or repeated key,
+  more than 4096 bytes, a symbolic link or a directory; the helper gets
+  `--backup` and nothing else; an upgrade request goes first.
+- `deploy/upgrade_apply_contract_test.sh`: the pre-upgrade backup reaches the
+  index as `pre_upgrade`; a privileged upgrade installs the units and does not
+  re-enable a disabled timer; an unprivileged one installs none; an upgrade
+  stops with `disk_space_low` before the dump; an upgrade does not start during
+  a restore.
+- `deploy/install-version-provenance_test.sh`, `deploy/install-host-bootstrap_test.sh`,
+  `deploy/install-local-bundle_test.py`: the installer asks the helper for the
+  units after the runner exists, names the master key in its closing summary,
+  and a local bundle keeps the backup commands without an upgrade path.
+- `deploy/app-access/tests/test_restore.py`: the named refusal, and that no
+  text the runner did not write is ever printed.
+
+Not done on a real stack, and owed before release: install, enroll a gateway,
+back up, export the key, restore on a second host with the key, gateway
+reconnects; one timer run on a systemd host; `backupctl schedule` against the
+real API image; the Kubernetes commands in `docs/backup-restore.md`.
+
+### Console (D8, D12)
 
 Console (D8, D12): `apps/web/test/bkpux1.test.tsx` and two wiring tests in
 `apps/web/test/settingswiring.test.tsx`. They cover each state of the status
@@ -279,3 +346,7 @@ administrator, and the finished upgrade's Details with the directory, without
 it when the backups call fails, and no backups read while Details is closed.
 Run under `en_US.UTF-8` with `tsc --noEmit` clean. Not yet seen in a browser
 against a real host: that is part of the walk above.
+
+### API (D5, D11)
+
+To be filled in by its owner (`apps/api/cmd/backupctl` and the API handlers).
