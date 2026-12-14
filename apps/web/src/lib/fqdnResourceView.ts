@@ -1,3 +1,4 @@
+import type { components } from "@tunnex/shared";
 import type { FQDNResource, LicenseStatus } from "./api";
 
 /** FQDN-UX-1 view helpers over the generated FQDNResource contract. */
@@ -71,7 +72,7 @@ export function stateLabel(state: FQDNResourceState): string {
 }
 
 /** Every state ends with what the administrator does next. */
-export function nextStep(resource: Pick<FQDNResource, "state" | "application_ipsec_path" | "dropped_addresses">): string {
+export function nextStep(resource: Pick<FQDNResource, "state" | "application_ipsec_path" | "dropped_addresses"> & Partial<Pick<FQDNResource, "has_history">>): string {
   switch (resource.state) {
     case "waiting_for_feature": return "Nothing is looked up while FQDN access is off. Turn on FQDN access; rules become ready after the first lookup.";
     case "outside_approved_ranges": {
@@ -83,7 +84,7 @@ export function nextStep(resource: Pick<FQDNResource, "state" | "application_ips
     }
     case "draft": return "This resource has no site and gateway yet, so it allows no traffic. Edit it and choose where it is looked up.";
     case "unconfigured": return "The selected gateway has no DNS profile for this hostname. Add one under DNS configuration.";
-    case "resolving": return "The first lookup is running. Refresh in a minute.";
+    case "resolving": return resource.has_history ? "A new lookup is running. Refresh in a minute." : "The first lookup is running. Refresh in a minute.";
     case "healthy": return "Rules that use this resource allow traffic to its resolved addresses. Check them before changing it.";
     case "stale": return "The last lookup is out of date, so it allows no traffic. Check that the gateway is online and can reach its DNS server.";
     case "nxdomain": return "The DNS server says this hostname does not exist. Check the spelling and the DNS record.";
@@ -116,3 +117,19 @@ export function resolvedThrough(resource: Pick<FQDNResource, "resolved_by_gatewa
   if (selected && by.id !== selected.gateway_id) return `Resolved through ${name} while ${selected.gateway_name} is offline`;
   return detail ? `Resolved through ${name}` : null;
 }
+
+/** D25: an administrator change is being applied. Only Ready and Resolving say so. */
+export function updatingNote(resource: Pick<FQDNResource, "state" | "updating">): string | null {
+  if (!resource.updating) return null;
+  if (resource.state === "healthy") return "Updating… Applying your change; current addresses stay allowed until the new lookup finishes.";
+  if (resource.state === "resolving") return "Applying your change. The new lookup is running; refresh in a minute.";
+  return null;
+}
+
+type RuleReference = components["schemas"]["FQDNResourceRuleReference"];
+const SOURCE_WORDS: Record<RuleReference["source_kind"], string> = { group: "group", user: "user", site: "site", cidr: "addresses", agent: "agent", agent_group: "agent group" };
+/** D24: a rule as people know it, "group Engineering → Acme internal app". */
+export function ruleReferenceLabel(rule: RuleReference, resourceName: string) {
+  return `${SOURCE_WORDS[rule.source_kind] ?? rule.source_kind} ${rule.source_name || "(removed)"} → ${resourceName}${rule.enabled ? "" : " (off)"}`;
+}
+export const moreRules = (listed: number, total: number) => total > listed ? `and ${total - listed} more` : null;

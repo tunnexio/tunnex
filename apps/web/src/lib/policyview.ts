@@ -3,6 +3,7 @@
 // unit-tested directly (kit-minimum — no component-render harness). The Access page
 // and its sections are thin shells that call these.
 import { can } from "./rbac";
+import { stateLabel, type FQDNResourceState } from "./fqdnResourceView";
 import {
   K8S_API_PORT_LABEL,
   K8S_API_SOURCE_REASON,
@@ -1517,7 +1518,8 @@ export function destinationOptions(i: {
       kind: "fqdn_resource",
       tag: "fqdn",
       label: resource.name,
-      detail: `${resource.fqdn} · ${resource.state}`,
+      // FQDN-UX-1 D21: the console state words (Ready, Resolving…), never the raw API value.
+      detail: `${resource.fqdn} · ${stateLabel(resource.state as FQDNResourceState)}`,
       section: DST_SCOPED,
     })),
     // K8N-3: a cluster's Kubernetes API is its own kind, never one more Service. It can be chosen only for
@@ -1590,7 +1592,7 @@ export function ruleEffectSummary(i: {
   const wide = i.dstKind === "group" || i.dstKind === "site";
   if (i.dstKind === "fqdn_resource") {
     return {
-      text: `${subject} → FQDN resource ${i.dstLabel} will be stored as a rule reference. The server resolves and projects generation status after save; this preview does not claim enforcement or traffic availability.`,
+      text: `${subject} → FQDN resource ${i.dstLabel}. The hostname is looked up after you save; the rule allows traffic once the resource is Ready and FQDN access and Zero Trust enforcement are on.`,
       wide: false,
     };
   }

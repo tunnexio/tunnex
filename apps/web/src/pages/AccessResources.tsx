@@ -17,7 +17,7 @@ import { api, apiErrorCode, apiErrorMessage, loadOne, type FQDNResolverContextCo
 import { useAuth } from "../lib/auth";
 import { useOrg } from "../lib/useOrg";
 import { can } from "../lib/rbac";
-import { archivedFromDelete, asFQDNResources, resolvedThrough, droppedSentence, graceSentence, graceUntil, partiallyDropped, FQDN_LABEL_MAX, FQDN_NAME_MAX, hasHistory, liveResources, nextStep, readableTime, stateFilterValues, stateLabel, withinLimit, type FQDNResourceState, type FQDNResourceView } from "../lib/fqdnResourceView";
+import { archivedFromDelete, asFQDNResources, moreRules, ruleReferenceLabel, updatingNote, resolvedThrough, droppedSentence, graceSentence, graceUntil, partiallyDropped, FQDN_LABEL_MAX, FQDN_NAME_MAX, hasHistory, liveResources, nextStep, readableTime, stateFilterValues, stateLabel, withinLimit, type FQDNResourceState, type FQDNResourceView } from "../lib/fqdnResourceView";
 
 /** Canonical Access Resources workspace. Group management intentionally lives elsewhere. */
 export default function AccessResources() {
@@ -221,7 +221,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     setSelected(resource ?? null); setName(resource?.name ?? ""); setFqdn(resource?.fqdn ?? ""); setLabel(resource?.label ?? ""); setProtocol(resource?.protocol ?? "any");
     setPortScope(resource?.port_low == null ? "all" : resource.port_high == null || resource.port_high === resource.port_low ? "single" : "range");
     setPortLow(resource?.port_low == null ? "" : String(resource.port_low)); setPortHigh(resource?.port_high == null ? "" : String(resource.port_high));
-    setSiteId(nextSite); setGatewayId(nextGateway); setResolverConfig(null); setResolverMissing(false); setResolverError(""); setDialog(resource ? "edit" : "create");
+    setPendingEdit(null); setSiteId(nextSite); setGatewayId(nextGateway); setResolverConfig(null); setResolverMissing(false); setResolverError(""); setDialog(resource ? "edit" : "create");
   };
   useEffect(() => { if (createToken > 0 && consumedCreate.current !== createToken && canManage && resources !== null) { consumedCreate.current = createToken; openForm(); } }, [createToken, canManage, resources, sites, nodes]);
   // The detail page's Edit and Archive land here with ?edit= or ?archive=, so both flows stay in one place.
@@ -264,6 +264,10 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     return () => { resolverRequest.current += 1; };
   }, [dialog, gatewayId, orgId, siteId]);
   const resolverProfileMatch = resolverConfig ? matchResolverProfile(fqdn, resolverConfig) : null;
+  // D24: when an edit replaces the resolved addresses, the affected rules are named before Save.
+  const [pendingEdit, setPendingEdit] = useState<{ key: string; preview: FQDNResourceMutationPreview } | null>(null);
+  const editKey = JSON.stringify([name.trim(), fqdn.trim(), label.trim(), protocol, portScope, portLow, portHigh, siteId, gatewayId]);
+  const confirmEdit = pendingEdit && pendingEdit.key === editKey ? pendingEdit.preview : null;
   const nameValid = !!name.trim() && withinLimit(name, FQDN_NAME_MAX), labelValid = withinLimit(label, FQDN_LABEL_MAX);
   const parsedLow = portLow === "" ? null : Number(portLow);
   const parsedHigh = portHigh === "" ? null : Number(portHigh);
@@ -300,7 +304,13 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
       expected_impact_token: null,
     };
     let ok = false;
-    if (selected) {
+    if (selected && confirmEdit) {
+      ok = await mutate(() => api.PATCH("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}", {
+        params: { path: { orgId, resourceId: selected.id } },
+        body: { ...body, expected_impact_token: confirmEdit.expected_impact_token },
+      }), "Could not update the FQDN resource.");
+      if (ok) setPendingEdit(null);
+    } else if (selected) {
       setBusy(true); setError("");
       try {
         const previewResult = await api.POST("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}/impact", {
@@ -317,6 +327,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
           setError(preview.refusal_reason ?? "This change was refused. Review the rules that use this resource and try again.");
           return;
         }
+        if (preview.enforcement_inputs_changed && preview.referencing_rule_count > 0) { setPendingEdit({ key: editKey, preview }); return; }
         ok = await mutate(() => api.PATCH("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}", {
           params: { path: { orgId, resourceId: selected.id } },
           body: { ...body, expected_impact_token: preview.expected_impact_token },
@@ -395,7 +406,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
       <DataTable variant="flat" caption="FQDN resources inventory" rows={visible} rowKey={(resource) => resource.id} failed={false} filterable={false} pageSize={0} empty={<AppAccessEmptyState icon={null} title={resources.length === 0 ? "No FQDN resources yet" : "No matching FQDN resources"} description={resources.length === 0 ? "Set up a DNS profile on a gateway, then add the hostnames people need to reach." : "Try another hostname or state."} action={resources.length === 0 && canManage ? <a className="access-resource-link" href="#private-dns-heading">Configure private DNS resolver</a> : q || status !== "all" ? <Button variant="ghost" onClick={() => { setPage(1); updateQuery({ q: "", status: "all" }); }}>Clear filters</Button> : undefined} />} columns={[
         { key: "name", header: "Resource", cell: (resource) => <div className="access-resource-cell"><button className="access-resource-name" onClick={() => openDetail(resource)}>{resource.name}</button><small>{resource.fqdn} · {fqdnPortScope(resource)}</small></div> },
         { key: "context", header: "Looked up by", cell: (resource) => <div className="access-resource-cell">{resource.resolver_context ? <><span>{resource.resolver_context.site_name}</span><small>{resource.resolver_context.gateway_name}</small></> : "No site yet"}</div> },
-        { key: "state", header: "State", cell: (resource) => <div className="access-resource-cell"><StateBadge state={resource.state} />{resource.state === "healthy" ? <><small>{resource.answer_count} resolved {resource.answer_count === 1 ? "address" : "addresses"}</small>{resolvedThrough(resource, false) && <small>{resolvedThrough(resource, false)}</small>}{graceUntil(resource) && <small className="text-warn">{graceSentence(graceUntil(resource)!)}</small>}{partiallyDropped(resource) && <small className="text-warn">{droppedSentence(resource.dropped_addresses)}</small>}</> : <small>{nextStep(resource)}</small>}</div> },
+        { key: "state", header: "State", cell: (resource) => <div className="access-resource-cell"><StateBadge state={resource.state} />{updatingNote(resource) && <small>{updatingNote(resource)}</small>}{resource.state === "healthy" ? <><small>{resource.answer_count} resolved {resource.answer_count === 1 ? "address" : "addresses"}</small>{resolvedThrough(resource, false) && <small>{resolvedThrough(resource, false)}</small>}{graceUntil(resource) && <small className="text-warn">{graceSentence(graceUntil(resource)!)}</small>}{partiallyDropped(resource) && <small className="text-warn">{droppedSentence(resource.dropped_addresses)}</small>}</> : <small>{nextStep(resource)}</small>}</div> },
         { key: "actions", header: "Actions", cell: (resource) => <AppAccessRowMenu label={`Actions for ${resource.name}`} actions={[{ key: "view", label: `View ${resource.name}`, onSelect: () => openDetail(resource) }, ...(canManage ? [{ key: "edit", label: `Edit ${resource.name}`, disabledReason: busy ? "Wait for the current action." : undefined, onSelect: () => openForm(resource) }, { key: "delete", label: `${hasHistory(resource) ? "Archive" : "Delete"} ${resource.name}`, danger: true, disabledReason: busy ? "Wait for the current action." : undefined, onSelect: () => { void openDelete(resource); } }] : [])]} /> },
       ]} />
       <AppAccessPagination maxOffset={null} page={currentPage} pageSize={pageSize} count={visible.length} hasNext={currentPage * pageSize < filtered.length} busy={busy} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
@@ -407,12 +418,13 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
       actions={<>
         <Button variant="ghost" disabled={busy} onClick={closeForm}>Cancel</Button>
         <Button disabled={busy || resolverLoading || !resolverConfig || !resolverProfileMatch || !nameValid || !labelValid || !fqdn.trim() || !portsValid} onClick={() => void save()}>
-          {dialog === "edit" ? "Save resource" : "Create resource"}
+          {dialog === "edit" ? confirmEdit ? "Confirm and save" : "Save resource" : "Create resource"}
         </Button>
       </>}
     ><div className="access-resource-editor">
       <p>One exact hostname, looked up through the DNS profile of the site and gateway you choose.</p>
       <ErrorText>{error}</ErrorText>
+      {confirmEdit && selected && <div role="alert" className="space-y-2 rounded-md border border-warn/40 bg-warn/5 p-3 text-sm"><p className="text-ink-heading">This change replaces the resolved addresses. These rules stop allowing traffic until the new lookup finishes:</p><ul className="space-y-1 text-xs">{confirmEdit.referencing_rules.map(rule => <li key={rule.id}>{ruleReferenceLabel(rule, selected.name)}</li>)}</ul>{moreRules(confirmEdit.referencing_rules.length, confirmEdit.referencing_rule_count) && <p className="text-xs text-ink-tertiary">{moreRules(confirmEdit.referencing_rules.length, confirmEdit.referencing_rule_count)}</p>}<p className="text-xs text-ink-tertiary">Select Confirm and save to continue, or change the form to cancel.</p></div>}
       <ZeroTrustRequirement orgId={orgId} role={role} />
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-ink-heading">Identity</legend>
@@ -448,7 +460,10 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
           <Field label="Gateway"><Select value={gatewayId} disabled={busy || !siteId || !!selected?.application_ipsec_path} onChange={(event) => setGatewayId(event.target.value)}><option value="">Select a Gateway</option>{formGateways.map((gateway) => <option key={gateway.id} value={gateway.id}>{gateway.name}</option>)}</Select></Field>
         </div>
         {siteId && formGateways.length === 0 ? <div role="alert" className="rounded-md border border-dashed border-line p-3 text-sm text-ink-tertiary"><p>{sites.find(item => item.id === siteId)?.name ?? "This site"} has no gateway yet, so nothing can be looked up there.</p><Link className="access-resource-link" to="/gateways?enroll=1">Enroll a gateway</Link></div> : resolverLoading ? <Loading label="Finding the DNS profile…" /> : resolverError ? <div><ErrorText>{resolverError}</ErrorText></div> : resolverConfig ? resolverProfileMatch ? <div className="access-resource-copy">
-          <div className="flex items-center gap-3"><div><p className="font-medium text-ink-heading">{providerName(resolverProfileMatch.profile.provider_hint)} resolver selected automatically</p><p className="text-xs text-ink-tertiary">Profile {resolverProfileMatch.profile.name} · {resolverProfileMatch.matchedSuffix ? `matches ${resolverProfileMatch.matchedSuffix}` : "legacy catch-all"} · version {resolverConfig.version} · {resolverProfileMatch.profile.endpoints.length} {resolverProfileMatch.profile.endpoints.length === 1 ? "endpoint" : "endpoints"}</p></div></div>
+          <div className="flex items-center gap-3"><div>{resolverProfileMatch.profile.static_records?.length
+            // FQDN-UX-1 D20: a DNS-records profile answers from its own records; it has no resolver endpoints.
+            ? <p className="font-medium text-ink-heading">DNS records profile {resolverProfileMatch.profile.name} · {resolverProfileMatch.matchedSuffix ? `matches ${resolverProfileMatch.matchedSuffix}` : "legacy catch-all"} · {resolverProfileMatch.profile.static_records.length} {resolverProfileMatch.profile.static_records.length === 1 ? "record" : "records"}</p>
+            : <><p className="font-medium text-ink-heading">{providerName(resolverProfileMatch.profile.provider_hint)} resolver selected automatically</p><p className="text-xs text-ink-tertiary">Profile {resolverProfileMatch.profile.name} · {resolverProfileMatch.matchedSuffix ? `matches ${resolverProfileMatch.matchedSuffix}` : "legacy catch-all"} · version {resolverConfig.version} · {resolverProfileMatch.profile.endpoints.length} {resolverProfileMatch.profile.endpoints.length === 1 ? "endpoint" : "endpoints"}</p></>}</div></div>
         </div> : fqdn.trim() ? <div role="alert" className="rounded-md border border-danger/50 bg-danger/5 p-3 text-sm"><p className="font-medium text-danger">No resolver profile matches this hostname.</p><p className="mt-1 text-ink-tertiary">Fail closed: no DNS request will be sent. Add a matching DNS zone suffix to a profile, or choose another site and gateway.</p></div> : <p className="text-xs text-ink-tertiary">Enter an exact hostname to select its most-specific resolver profile.</p> : resolverMissing ? <div role="alert" className="rounded-md border border-dashed border-line p-3 text-sm text-ink-tertiary">
           <p>This gateway has no DNS profile yet. Add one, then come back to create the resource.</p>
           <Button size="sm" variant="ghost" onClick={() => { setDialog(null); const heading = document.getElementById("private-dns-heading"); const settings = heading?.closest("details"); if (settings) settings.open = true; heading?.scrollIntoView({ behavior: "smooth" }); }}>Configure private DNS resolver</Button>
@@ -563,6 +578,7 @@ function FQDNResourceDetailWorkspace() {
     <section aria-label="FQDN resource details" className="access-resource-content">
       <ResourceSummary title="Lookup and access" actions={<div className="access-resource-actions"><StateBadge state={resource.state} /><span className="access-resource-context">{fqdnPortScope(resource)}</span></div>} footer={<Button variant="ghost" onClick={() => navigate(back)}>Back to Resources</Button>}><div className="access-resource-detail-content">
       <p className="access-resource-copy">{nextStep(resource)}</p>
+      {updatingNote(resource) && <p role="status" className="access-resource-copy">{updatingNote(resource)}</p>}
       {resolvedThrough(resource, true) && <p className="access-resource-copy">{resolvedThrough(resource, true)}</p>}
       {graceUntil(resource) && <p role="status" className="access-resource-copy text-warn">{graceSentence(graceUntil(resource)!)}</p>}
       {partiallyDropped(resource) && <p role="status" className="access-resource-copy text-warn">{droppedSentence(resource.dropped_addresses)}</p>}

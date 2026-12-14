@@ -392,16 +392,12 @@ export function Gateways({
                 maxLength={100}
               />
             </Field>
+            {/* FQDN-UX-1 D26: devices dial this address; an empty field leaves them unable to connect. */}
+            <Field label="Public address">
+              <Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="203.0.113.7:51820" maxLength={100} />
+            </Field>
+            <p className="text-xs text-ink-tertiary">Devices connect to this gateway directly through its public address on UDP port 51820, written as host:51820 (for example 203.0.113.7:51820). Leave it empty only for a gateway behind NAT that is reached through another gateway, with Cross-gateway client connectivity on in Settings › Features. You can add it later by re-creating the container with -e TUNNEX_NODE_ENDPOINT=&lt;public-ip&gt;:51820.</p>
           </div>
-          <details className="gw-enroll-advanced">
-            <summary>Advanced connectivity</summary>
-            <div className="gw-enroll-advanced-body">
-              <Field label="Public endpoint (optional)">
-                <Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="203.0.113.7:51820" maxLength={100} />
-              </Field>
-              <p>Add an IP address and port only when peers can dial this gateway directly. Leave blank for a NAT'd spoke that dials the hub.</p>
-            </div>
-          </details>
         </div>
       )}
 
@@ -561,8 +557,8 @@ export function Gateways({
           <details className="gw-enroll-secret-details">
             <summary>Network and installation details</summary>
             <div>
-              {!pinnedEndpoint && <p>No public endpoint is set. This gateway is a NAT'd spoke: it dials the hub, and other peers cannot dial it directly.</p>}
-              {pinnedEndpoint && <p>Public endpoint: <code>{pinnedEndpoint}</code>. Peers must be able to reach this address.</p>}
+              {!pinnedEndpoint && <p>No public address is set. Devices cannot connect to this gateway directly; they reach it through another gateway only if it is behind NAT and Cross-gateway client connectivity is on. To add one, re-create the container with <code>-e TUNNEX_NODE_ENDPOINT=&lt;public-ip&gt;:51820</code>.</p>}
+              {pinnedEndpoint && <p>Public address: <code>{pinnedEndpoint}</code>. Devices must be able to reach this address on UDP 51820.</p>}
               <p>Installing on the same host as Tunnex Server? Use the co-located compose form in <code>docs/deploy-cloud-gateway.md</code> with this same token.</p>
             </div>
           </details>

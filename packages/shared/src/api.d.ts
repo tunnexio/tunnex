@@ -12056,6 +12056,8 @@ export interface components {
                 id: string;
                 name: string;
             } | null;
+            /** @description FQDN-UX-1 D25: true while a lookup the administrator caused is running: a DNS profile edit (the pending lookup uses a different resolver configuration than the active answers) or a hostname, ports or gateway edit. Routine refreshes do not set it. With state healthy, access keeps working meanwhile (show Ready with Updating); with state resolving, the active answers no longer authorize traffic (for example their DNS profile was replaced) until the new lookup publishes. */
+            updating: boolean;
             /** @description True once the resource has resolver history (answer generations or gateway DNS requests). DELETE then archives instead of deleting. */
             has_history: boolean;
             /** @description Active-generation answer count; never an inferred DNS result. */
@@ -12246,6 +12248,8 @@ export interface components {
             referencing_rule_count: number;
             /** @description Bounded policy rule identities blocking deletion, projected by the server for truthful recovery UI. */
             referencing_rule_ids: string[];
+            /** @description FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name). */
+            referencing_rules: components["schemas"]["FQDNResourceRuleReference"][];
             /** @description True when more referenced rules exist than the bounded identity list returns. */
             rule_ids_truncated: boolean;
             /** @description True when a live FQDN generation exists; an enforcement edit or archive withdraws it. */
@@ -12305,6 +12309,8 @@ export interface components {
             expected_impact_token?: string | null;
             referencing_rule_count: number;
             referencing_rule_ids: string[];
+            /** @description FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name), for the edit confirmation. */
+            referencing_rules: components["schemas"]["FQDNResourceRuleReference"][];
             rule_ids_truncated: boolean;
             generation_withdrawal_required: boolean;
             /** @description FQDN-UX-1 D4: true for an enforcement edit even with rules or a live generation; the save withdraws the active generation and a new resolve starts. False for an archived resource, or an AWS IPsec application-path resource still named by rules. */

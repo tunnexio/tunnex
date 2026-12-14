@@ -251,8 +251,9 @@ describe("Gateway enrollment ceremony", () => {
     fireEvent.change(screen.getByLabelText("Gateway name (optional)"), {
       target: { value: "edge-london" },
     });
-    fireEvent.click(screen.getByText("Advanced connectivity"));
-    fireEvent.change(screen.getByLabelText("Public endpoint (optional)"), {
+    expect(screen.getByText(/Devices connect to this gateway directly through its public address/)).toBeTruthy();
+    expect(screen.getByText(/behind NAT.*reached through another gateway/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Public address"), {
       target: { value: "203.0.113.7:51820" },
     });
     expect(mocks.apiPost).not.toHaveBeenCalled();

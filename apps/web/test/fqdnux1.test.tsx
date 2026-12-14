@@ -53,7 +53,7 @@ import { HostnameAccessDialog } from "../src/components/HostnameAccessDialog";
 import { FQDNEnforcementSetting } from "../src/components/FQDNEnforcementSetting";
 import { PrivateDNSResolvers } from "../src/components/PrivateDNSResolvers";
 
-const resource = (over: Record<string, unknown> = {}) => ({ id: "fqdn-1", org_id: "org-a", destination_kind: "fqdn", name: "Orders", fqdn: "orders.internal.example.com", protocol: "tcp", port_low: 443, port_high: 443, state: "healthy", answer_count: 1, resolver_context: { site_id: "site-a", site_name: "Site A", gateway_id: "gw-a", gateway_name: "Gateway A" }, generation: 3, effective_ttl_seconds: 300, refreshed_at: "2026-12-14T10:00:00Z", last_good_at: "2026-12-14T10:00:00Z", dropped_addresses: [], archived_at: null, has_history: true, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-14T10:00:00Z", ...over });
+const resource = (over: Record<string, unknown> = {}) => ({ id: "fqdn-1", org_id: "org-a", destination_kind: "fqdn", name: "Orders", fqdn: "orders.internal.example.com", protocol: "tcp", port_low: 443, port_high: 443, state: "healthy", answer_count: 1, resolver_context: { site_id: "site-a", site_name: "Site A", gateway_id: "gw-a", gateway_name: "Gateway A" }, generation: 3, effective_ttl_seconds: 300, refreshed_at: "2026-12-14T10:00:00Z", last_good_at: "2026-12-14T10:00:00Z", dropped_addresses: [], archived_at: null, has_history: true, updating: false, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-14T10:00:00Z", ...over });
 const list = (entry = "/access/resources?type=fqdn") => render(<MemoryRouter initialEntries={[entry]}><Routes><Route path="/access/resources" element={<AccessResources />} /><Route path="/access/resources/fqdn/:resourceId" element={<FQDNResourceDetail />} /></Routes></MemoryRouter>);
 const site = { id: "site-a", name: "Office" } as Site;
 const gateway = { id: "gw-a", name: "Office gateway", site_id: "site-a", status: "active" } as Node;
@@ -333,3 +333,82 @@ describe("FQDN-UX-1 D17 resolver failover", () => {
     expect(await screen.findByText("Resolved through Gateway A")).toBeTruthy();
   });
 });
+
+describe("FQDN-UX-1 walk findings D20-D22", () => {
+  it("names a DNS-records profile as records, not as a resolver with 0 endpoints", async () => {
+    resolver = { id: "dns-a", version: 1, site_id: "site-a", gateway_id: "gw-a", profiles: [{ id: "p", name: "Acme Sydney DNS", provider_hint: "on_premises", zone_suffixes: ["corp.internal"], endpoints: [], legacy_default: false, static_records: [{ name: "app.corp.internal", type: "A", value: "10.0.0.5", ttl: 300 }] }] };
+    list();
+    fireEvent.click(await screen.findByRole("button", { name: "Create resource" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Create FQDN resource/ }));
+    const form = within(await screen.findByRole("dialog", { name: "Create FQDN resource" }));
+    fireEvent.change(form.getByLabelText("Exact hostname"), { target: { value: "app.corp.internal" } });
+    expect(await form.findByText("DNS records profile Acme Sydney DNS · matches corp.internal · 1 record")).toBeTruthy();
+    expect(form.queryByText(/resolver selected automatically/)).toBeNull();
+    expect(form.queryByText(/0 endpoints/)).toBeNull();
+  });
+
+  it("says first lookup only when the resource has never resolved", async () => {
+    const { nextStep } = await import("../src/lib/fqdnResourceView");
+    expect(nextStep({ ...resource({ state: "resolving", has_history: false }) } as never)).toMatch(/^The first lookup is running/);
+    expect(nextStep({ ...resource({ state: "resolving", has_history: true }) } as never)).toMatch(/^A new lookup is running/);
+  });
+});
+
+describe("FQDN-UX-1 D25 updating", () => {
+  it("keeps Ready with an Updating note while an administrator change is applied", async () => {
+    rows = [resource({ updating: true })];
+    list();
+    const table = await screen.findByRole("table", { name: "FQDN resources inventory" });
+    expect(within(table).getByText("Ready")).toBeTruthy();
+    expect(within(table).getByText(/Updating… Applying your change; current addresses stay allowed until the new lookup finishes/)).toBeTruthy();
+  });
+
+  it("shows Resolving with Applying your change, and nothing for other states", async () => {
+    rows = [resource({ state: "resolving", updating: true, answer_count: 0 }), resource({ id: "fqdn-2", name: "Billing", state: "stale", updating: true })];
+    list();
+    const table = await screen.findByRole("table", { name: "FQDN resources inventory" });
+    const resolvingRow = within(table).getByRole("button", { name: "Orders" }).closest("tr")!;
+    expect(within(resolvingRow).getByText("Resolving")).toBeTruthy();
+    expect(resolvingRow.textContent).toMatch(/Applying your change/);
+    const staleRow = within(table).getByRole("button", { name: "Billing" }).closest("tr")!;
+    expect(staleRow.textContent).not.toMatch(/Applying your change|Updating/);
+  });
+
+  it("shows the Updating note on the detail page", async () => {
+    rows = [resource({ updating: true })];
+    list("/access/resources/fqdn/fqdn-1");
+    expect(await screen.findByText(/Updating… Applying your change/)).toBeTruthy();
+  });
+});
+
+describe("FQDN-UX-1 D24 edit names the affected rules", () => {
+  it("lists the rules by source before Save when the resolved addresses will be replaced", async () => {
+    rows = [resource()];
+    vi.mocked(api.POST).mockResolvedValueOnce({ data: { resource_id: "fqdn-1", enforcement_inputs_changed: true, expected_impact_token: "tok", referencing_rule_count: 34, referencing_rule_ids: [], referencing_rules: [{ id: "r1", source_kind: "group", source_name: "Engineering", enabled: true }, { id: "r2", source_kind: "user", source_name: "Rajan", enabled: true }], rule_ids_truncated: true, generation_withdrawal_required: true, mutation_allowed: true, refusal_reason: null } } as never);
+    vi.mocked(api.PATCH).mockClear();
+    list("/access/resources?type=fqdn&edit=fqdn-1");
+    const form = within(await screen.findByRole("dialog", { name: "Edit FQDN resource" }));
+    await form.findByText(/resolver selected automatically/);
+    fireEvent.change(form.getByLabelText("Exact hostname"), { target: { value: "orders2.internal.example.com" } });
+    fireEvent.click(form.getByRole("button", { name: "Save resource" }));
+    expect(await form.findByText("group Engineering → Orders")).toBeTruthy();
+    expect(form.getByText("user Rajan → Orders")).toBeTruthy();
+    expect(form.getByText("and 32 more")).toBeTruthy();
+    expect(api.PATCH).not.toHaveBeenCalled();
+    fireEvent.click(form.getByRole("button", { name: "Confirm and save" }));
+    await waitFor(() => expect(api.PATCH).toHaveBeenCalledTimes(1));
+    expect((vi.mocked(api.PATCH).mock.calls as unknown as Array<[string, { body: object }]>)[0][1].body).toMatchObject({ expected_impact_token: "tok", fqdn: "orders2.internal.example.com" });
+  });
+
+  it("saves at once when no rule is affected", async () => {
+    rows = [resource()];
+    vi.mocked(api.POST).mockResolvedValueOnce({ data: { resource_id: "fqdn-1", enforcement_inputs_changed: false, expected_impact_token: null, referencing_rule_count: 0, referencing_rule_ids: [], referencing_rules: [], rule_ids_truncated: false, generation_withdrawal_required: false, mutation_allowed: true, refusal_reason: null } } as never);
+    vi.mocked(api.PATCH).mockClear();
+    list("/access/resources?type=fqdn&edit=fqdn-1");
+    const form = within(await screen.findByRole("dialog", { name: "Edit FQDN resource" }));
+    await form.findByText(/resolver selected automatically/);
+    fireEvent.click(form.getByRole("button", { name: "Save resource" }));
+    await waitFor(() => expect(api.PATCH).toHaveBeenCalledTimes(1));
+  });
+});
+

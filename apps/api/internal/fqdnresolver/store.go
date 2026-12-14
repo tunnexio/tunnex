@@ -148,13 +148,14 @@ func (s *PostgresStore) NextRefreshAt(ctx context.Context) (time.Time, error) {
   WHEN g.state='active' AND g.last_good_at < g.resolved_at THEN g.resolved_at + g.effective_ttl
   WHEN g.state='active' THEN g.activated_at + g.effective_ttl * 0.8
   WHEN g.state='withdrawn' AND g.failure_code='resource_edited' THEN g.ended_at
+  WHEN g.state='withdrawn' AND `+withdrawnUnderStaleConfigSQL+` THEN clock_timestamp()
   WHEN g.state='withdrawn' THEN g.ended_at + $1::interval
   WHEN g.id IS NULL THEN clock_timestamp()
  END AS deadline
  FROM fqdn_resources r
  JOIN organizations o ON o.id=r.org_id AND o.deleted_at IS NULL AND o.fqdn_resources_enabled
  LEFT JOIN LATERAL (
-  SELECT id,state,activated_at,effective_ttl,ended_at,failure_code,last_good_at,resolved_at FROM fqdn_resource_answer_generations
+  SELECT id,org_id,state,activated_at,effective_ttl,ended_at,failure_code,last_good_at,resolved_at,resolver_config_id,resolver_node_id FROM fqdn_resource_answer_generations
   WHERE org_id=r.org_id AND resource_id=r.id ORDER BY generation DESC LIMIT 1
  ) g ON true
  WHERE r.resolver_site_id IS NOT NULL AND r.resolver_node_id IS NOT NULL
@@ -237,7 +238,7 @@ WHERE r.resolver_site_id IS NOT NULL AND r.resolver_node_id IS NOT NULL
     OR EXISTS (
       SELECT 1 FROM fqdn_resource_answer_generations g
       WHERE g.org_id=r.org_id AND g.resource_id=r.id AND g.state='withdrawn'
-        AND (g.failure_code='resource_edited' OR g.ended_at + $2::interval <= $1)
+        AND (g.failure_code='resource_edited' OR g.ended_at + $2::interval <= $1 OR `+withdrawnUnderStaleConfigSQL+`)
         AND g.generation=(SELECT max(x.generation) FROM fqdn_resource_answer_generations x WHERE x.org_id=r.org_id AND x.resource_id=r.id)
     )
   )
@@ -411,6 +412,13 @@ const configProfilesJSONSQL = `COALESCE((
            ) ORDER BY p.ordinal)
            FROM fqdn_resolver_context_profiles p WHERE p.config_id=c.id AND p.org_id=c.org_id
          ),'[]'::jsonb)`
+
+// withdrawnUnderStaleConfigSQL (FQDN-UX-1 D23) is true for a withdrawn generation g of resource r when the
+// selected gateway now has an active resolver configuration other than the one g was withdrawn under: a
+// DNS profile was saved, so the resource is due at once instead of after the retry. With no active
+// configuration it is false, so a resource with nothing to resolve with never spins; a D17 failover
+// withdrawal (made under the standby's configuration) keeps the normal retry.
+const withdrawnUnderStaleConfigSQL = `(EXISTS (SELECT 1 FROM fqdn_resolver_context_configs sc WHERE sc.org_id=r.org_id AND sc.site_id=r.resolver_site_id AND sc.gateway_id=r.resolver_node_id AND sc.state='active' AND sc.id IS DISTINCT FROM g.resolver_config_id) AND g.resolver_node_id=r.resolver_node_id)`
 
 // resolverGatewayLiveSQL is the D17 liveness test of a gateway: enrolled, not revoked, and reported within
 // the 90-second window the FQDN DNS capability checks already use.

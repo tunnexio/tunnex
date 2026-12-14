@@ -617,7 +617,10 @@ describe("Access — FQDN-UX-1 D15 rule builder guidance", () => {
     withAuth(<Access />);
     const dialog = await openAddRule();
     fireEvent.focus(within(dialog).getByRole("combobox", { name: "Destination" }));
-    fireEvent.click(await within(dialog).findByRole("button", { name: /Orders API/ }));
+    const option = await within(dialog).findByRole("button", { name: /Orders API/ });
+    expect(option.textContent).toContain("orders.example.com · Ready");
+    expect(option.textContent).not.toMatch(/healthy/);
+    fireEvent.click(option);
     const warning = await within(dialog).findByTestId("fqdn-rule-warning");
     await waitFor(() => expect(warning.textContent).toMatch(/FQDN access is off/));
     await waitFor(() => expect(warning.textContent).toMatch(/Zero Trust enforcement is off/));
@@ -702,7 +705,8 @@ describe("Access — FQDN destination status is the server projection", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select Engineering" }));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const dialog = screen.getByRole("dialog", { name: "Edit rule" });
-    expect(within(dialog).getAllByText(/server resolves and projects generation status after save/i).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(/hostname is looked up after you save/i).length).toBeGreaterThan(0);
+    expect(dialog.textContent).not.toMatch(/projects generation|generation status/i);
     fireEvent.click(within(dialog).getByRole("button", { name: "Review rule" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 

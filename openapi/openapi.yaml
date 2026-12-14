@@ -14019,7 +14019,7 @@ components:
     # readers silently miscompile a hostname as an address prefix.
     FQDNResource:
       type: object
-      required: [id, org_id, name, destination_kind, fqdn, protocol, state, answer_count, dropped_addresses, has_history, created_at, updated_at]
+      required: [id, org_id, name, destination_kind, fqdn, protocol, state, answer_count, dropped_addresses, has_history, updating, created_at, updated_at]
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
@@ -14064,6 +14064,7 @@ components:
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
+        updating: { type: boolean, description: "FQDN-UX-1 D25: true while a lookup the administrator caused is running: a DNS profile edit (the pending lookup uses a different resolver configuration than the active answers) or a hostname, ports or gateway edit. Routine refreshes do not set it. With state healthy, access keeps working meanwhile (show Ready with Updating); with state resolving, the active answers no longer authorize traffic (for example their DNS profile was replaced) until the new lookup publishes." }
         has_history: { type: boolean, description: "True once the resource has resolver history (answer generations or gateway DNS requests). DELETE then archives instead of deleting." }
         answer_count: { type: integer, minimum: 0, description: "Active-generation answer count; never an inferred DNS result." }
         effective_ttl_seconds: { type: integer, nullable: true, minimum: 30, maximum: 3600 }
@@ -14251,12 +14252,13 @@ components:
 
     FQDNResourceImpact:
       type: object
-      required: [resource_id, referencing_rule_count, referencing_rule_ids, rule_ids_truncated, generation_withdrawal_required]
+      required: [resource_id, referencing_rule_count, referencing_rule_ids, referencing_rules, rule_ids_truncated, generation_withdrawal_required]
       additionalProperties: false
       properties:
         resource_id: { type: string, format: uuid }
         referencing_rule_count: { type: integer, minimum: 0, description: "Server-computed active policy-rule impact; never browser-inferred." }
         referencing_rule_ids: { type: array, maxItems: 32, items: { type: string, format: uuid }, description: "Bounded policy rule identities blocking deletion, projected by the server for truthful recovery UI." }
+        referencing_rules: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/FQDNResourceRuleReference" }, description: "FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name)." }
         rule_ids_truncated: { type: boolean, description: "True when more referenced rules exist than the bounded identity list returns." }
         generation_withdrawal_required: { type: boolean, description: "True when a live FQDN generation exists; an enforcement edit or archive withdraws it." }
 
@@ -14311,7 +14313,7 @@ components:
 
     FQDNResourceMutationPreview:
       type: object
-      required: [resource_id, enforcement_inputs_changed, referencing_rule_count, referencing_rule_ids, rule_ids_truncated, generation_withdrawal_required, mutation_allowed, refusal_reason]
+      required: [resource_id, enforcement_inputs_changed, referencing_rule_count, referencing_rule_ids, referencing_rules, rule_ids_truncated, generation_withdrawal_required, mutation_allowed, refusal_reason]
       additionalProperties: false
       properties:
         resource_id: { type: string, format: uuid }
@@ -14319,6 +14321,7 @@ components:
         expected_impact_token: { type: string, nullable: true, description: "Present for an enforcement-changing preview and required by its corresponding PATCH." }
         referencing_rule_count: { type: integer, minimum: 0 }
         referencing_rule_ids: { type: array, maxItems: 32, items: { type: string, format: uuid } }
+        referencing_rules: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/FQDNResourceRuleReference" }, description: "FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name), for the edit confirmation." }
         rule_ids_truncated: { type: boolean }
         generation_withdrawal_required: { type: boolean }
         mutation_allowed: { type: boolean, description: "FQDN-UX-1 D4: true for an enforcement edit even with rules or a live generation; the save withdraws the active generation and a new resolve starts. False for an archived resource, or an AWS IPsec application-path resource still named by rules." }

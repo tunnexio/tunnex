@@ -573,3 +573,99 @@ func TestUX1FailoverGenerationIsHealthyAndNamesGateway(t *testing.T) {
 		t.Fatalf("a live failover generation must count as live: %+v %v (setting %+v)", impact, err, setting)
 	}
 }
+
+// D24: the edit preview names the rules the edit affects.
+func TestUX1EditPreviewNamesAffectedRules(t *testing.T) {
+	f := newUX1Fixture(t, true)
+	r := f.resource("Orders", "orders.corp.test")
+	f.publish(r.ID, time.Now().Add(-time.Second), "5 minutes", "10.20.0.10")
+	f.groupRule(r.ID, "Engineering")
+	in := Input{Name: "Orders", FQDN: "billing.corp.test", Protocol: "tcp", PortLow: intPtr(443), PortHigh: intPtr(443), Context: &Context{SiteID: f.site, GatewayID: f.gateway}}
+	p, err := f.svc.Preview(f.ctx, f.org, r.ID, in)
+	if err != nil || len(p.ReferencingRules) != 1 || p.ReferencingRules[0].SourceName != "Engineering" || p.ReferencingRules[0].SourceKind != "group" {
+		t.Fatalf("preview must name the affected rules: %+v err=%v", p.ReferencingRules, err)
+	}
+	if i, err := f.svc.Impact(f.ctx, f.org, r.ID); err != nil || len(i.ReferencingRules) != 1 || i.ReferencingRules[0].SourceName != "Engineering" {
+		t.Fatalf("impact must name the rules: %+v err=%v", i.ReferencingRules, err)
+	}
+}
+
+// D25: while a lookup the administrator caused (a new DNS profile, or an
+// edited hostname, ports or gateway) runs, the resource says it is updating;
+// a routine refresh does not. Healthy stays healthy while the active answers
+// authorize traffic.
+func TestUX1HealthyWhileUpdating(t *testing.T) {
+	f := newUX1Fixture(t, true)
+	r := f.resource("Orders", "orders.corp.test")
+	f.publish(r.ID, time.Now().Add(-time.Second), "5 minutes", "10.20.0.10")
+	ask := func(resource uuid.UUID, host string, config *uuid.UUID, version int64) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		if config == nil {
+			f.exec(`INSERT INTO fqdn_gateway_dns_requests(request_id,protocol_version,org_id,resource_id,site_id,gateway_id,hostname,record_types,deadline) VALUES($1,1,$2,$3,$4,$5,$6,'["A"]',now()+interval '30 seconds')`, id, f.org, resource, f.site, f.gateway, host)
+		} else {
+			f.exec(`INSERT INTO fqdn_gateway_dns_requests(request_id,protocol_version,org_id,resource_id,site_id,gateway_id,hostname,record_types,deadline,resolver_config_id,resolver_config_version,resolver_endpoints) VALUES($1,1,$2,$3,$4,$5,$6,'["A"]',now()+interval '30 seconds',$7,$8,'[{"address":"10.53.0.53","port":53,"transport":"udp"}]')`, id, f.org, resource, f.site, f.gateway, host, *config, version)
+		}
+		return id
+	}
+	if got, _ := f.svc.Get(f.ctx, f.org, r.ID); got.State != "healthy" || got.Updating {
+		t.Fatalf("settled: %+v", got)
+	}
+	// Routine refresh: same configuration as the active answers.
+	routine := ask(r.ID, "orders.corp.test", &f.config, 1)
+	if got, _ := f.svc.Get(f.ctx, f.org, r.ID); got.State != "healthy" || got.Updating {
+		t.Fatalf("a routine refresh is not an update: state=%s updating=%v", got.State, got.Updating)
+	}
+	f.exec(`UPDATE fqdn_gateway_dns_requests SET state='expired',expired_at=now() WHERE request_id=$1`, routine)
+
+	// DNS profile edit: the pending lookup uses the new configuration.
+	cfg, err := f.svc.SetResolverProfiles(f.ctx, f.org, f.site, f.gateway, uuid.Nil, "ux1-test", "", []ResolverProfile{{Name: "Corp DNS", ProviderHint: "on_premises", ZoneSuffixes: []string{"corp.test"}, Endpoints: []ResolverEndpoint{{Address: "10.53.0.54", Port: 53, Transport: "udp"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ask(r.ID, "orders.corp.test", &cfg.ID, cfg.Version)
+	// Whatever the policy snapshot decides for the old answers, the list
+	// agrees: healthy while they still authorize traffic, else resolving.
+	want := "resolving"
+	if f.snapshotIDs()[r.ID] {
+		want = "healthy"
+	}
+	got, _ := f.svc.Get(f.ctx, f.org, r.ID)
+	if got.State != want || !got.Updating {
+		t.Fatalf("after a profile edit: state=%s (want %s) updating=%v", got.State, want, got.Updating)
+	}
+	if want == "healthy" {
+		if d, _ := f.svc.Detail(f.ctx, f.org, r.ID); !d.Resource.Updating || len(d.ActiveAnswers) != 1 {
+			t.Fatalf("detail while updating: %+v", d)
+		}
+	}
+	// An overdue request is not a running lookup.
+	f.exec(`UPDATE fqdn_gateway_dns_requests SET deadline=now()-interval '1 second' WHERE request_id=$1`, request)
+	if got, _ := f.svc.Get(f.ctx, f.org, r.ID); got.Updating {
+		t.Fatal("an overdue request is not an update in progress")
+	}
+
+	// Hostname edit: the old answers are withdrawn and the new lookup runs.
+	edited := f.resource("Billing", "billing.corp.test")
+	f.publish(edited.ID, time.Now().Add(-time.Second), "5 minutes", "10.20.0.11")
+	in := Input{Name: "Billing", FQDN: "pay.corp.test", Protocol: "tcp", PortLow: intPtr(443), PortHigh: intPtr(443), Context: &Context{SiteID: f.site, GatewayID: f.gateway}}
+	p, err := f.svc.Preview(f.ctx, f.org, edited.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.ExpectedImpactToken = p.ExpectedImpactToken
+	if _, err := f.svc.Update(f.ctx, f.org, edited.ID, in, uuid.Nil, "ux1-test", ""); err != nil {
+		t.Fatal(err)
+	}
+	ask(edited.ID, "pay.corp.test", &cfg.ID, cfg.Version)
+	if got, _ := f.svc.Get(f.ctx, f.org, edited.ID); got.State != "resolving" || !got.Updating {
+		t.Fatalf("after a hostname edit: state=%s updating=%v", got.State, got.Updating)
+	}
+
+	// A first lookup is resolving, not updating.
+	first := f.resource("Fresh", "fresh.corp.test")
+	ask(first.ID, "fresh.corp.test", &cfg.ID, cfg.Version)
+	if got, _ := f.svc.Get(f.ctx, f.org, first.ID); got.State != "resolving" || got.Updating {
+		t.Fatalf("first lookup: %+v", got)
+	}
+}

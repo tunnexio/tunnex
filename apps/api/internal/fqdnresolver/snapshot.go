@@ -52,7 +52,8 @@ type ActiveGenerationReader interface {
 //   - g is active and bound to the resource's current site, resolved by its selected gateway or (D17) by a
 //     failover gateway of that site (never for IPsec-resolved or application-path resources);
 //   - the gateway is active, bound to that site, and not revoked;
-//   - the generation's resolver configuration is still the active one, its profile still matches the
+//   - the generation's resolver configuration is still the active one (or, D25, was replaced less than 60 s
+//     ago by a configuration that still serves the hostname), its profile still matches the
 //     hostname by the longest suffix (or is the legacy default with no suffix match), and an IPsec
 //     profile or application path is still valid;
 //   - resolved_at + effective_ttl is still in the future by the DATABASE clock (a D12 grace generation
@@ -82,7 +83,20 @@ const SnapshotEligibleSQL = `(g.state='active'
      AND profile.id=COALESCE(g.resolver_profile_id,cfg.id)
    WHERE cfg.id=g.resolver_config_id AND cfg.org_id=g.org_id
      AND cfg.site_id=g.resolver_site_id AND cfg.gateway_id=g.resolver_node_id
-     AND cfg.state='active'
+     AND (cfg.state='active' OR (
+       -- D25: a saved DNS profile retired this configuration. Its generation keeps access until the
+       -- replacement generation publishes, at most 60 s after the replacement, and only while the
+       -- gateway's new active configuration still has a profile whose suffix serves this hostname.
+       -- Never for IPsec-resolved or application-path resources.
+       cfg.state='retired' AND cfg.retired_at + interval '60 seconds' > clock_timestamp()
+       AND r.application_ipsec_connection_id IS NULL AND profile.ipsec_connection_id IS NULL
+       AND EXISTS (
+         SELECT 1 FROM fqdn_resolver_context_configs nc
+           JOIN fqdn_resolver_context_profile_suffixes ns ON ns.config_id=nc.id AND ns.org_id=nc.org_id
+          WHERE nc.org_id=g.org_id AND nc.site_id=g.resolver_site_id AND nc.gateway_id=g.resolver_node_id AND nc.state='active'
+            AND (lower(r.fqdn)=ns.suffix OR lower(r.fqdn) LIKE '%.'||ns.suffix)
+       )
+     ))
      AND (profile.ipsec_connection_id IS NULL OR fqdn_ipsec_resolver_profile_valid(profile.id,profile.org_id))
      AND (g.resolver_node_id=r.resolver_node_id OR profile.ipsec_connection_id IS NULL)
      AND (
@@ -172,7 +186,7 @@ JOIN nodes n
 JOIN fqdn_resolver_context_configs cfg
  ON cfg.id=g.resolver_config_id AND cfg.org_id=g.org_id
  AND cfg.site_id=g.resolver_site_id AND cfg.gateway_id=g.resolver_node_id
- AND cfg.state='active'
+ AND cfg.state IN ('active','retired') -- SnapshotEligibleSQL decides (D25)
 JOIN fqdn_resolver_context_profiles profile
   ON profile.config_id=cfg.id AND profile.org_id=cfg.org_id
  AND profile.id=COALESCE(g.resolver_profile_id,cfg.id)

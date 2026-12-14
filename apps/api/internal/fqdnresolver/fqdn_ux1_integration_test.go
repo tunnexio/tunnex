@@ -479,3 +479,125 @@ func TestFQDNUX1ResolverFailoverToCompatibleSiteGateway(t *testing.T) {
 		t.Fatal("an incompatible gateway must never resolve for the selected one")
 	}
 }
+
+// D23: saving a DNS profile (a new active resolver configuration on the gateway) makes a resource whose
+// latest generation was withdrawn under the old configuration due at once, not after the 30 s retry. A
+// withdrawal under the current configuration still waits the retry, and so does one with no configuration.
+func TestFQDNUX1ProfileSaveMakesWithdrawnResourceDueAtOnce(t *testing.T) {
+	f := newUX1Fixture(t)
+	w := f.work("profile-save")
+	if err := f.store.Withdraw(f.ctx, w, WithdrawalOutsideApprovedRanges, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	isDue := func() bool {
+		t.Helper()
+		due, err := f.store.Due(f.ctx, f.clock(), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range due {
+			if d.ResourceID == w.ResourceID {
+				return true
+			}
+		}
+		return false
+	}
+	if isDue() {
+		t.Fatal("a fresh withdrawal under the current configuration must wait the retry")
+	}
+	// Save the profile: retire version 1, activate version 2 (one transaction, as the API does).
+	next, profile := uuid.New(), uuid.New()
+	tx, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE fqdn_resolver_context_configs SET state='retired',retired_at=now() WHERE id=$1`, []any{f.config}},
+		{`INSERT INTO fqdn_resolver_context_configs(id,org_id,site_id,gateway_id,version,state) VALUES($1,$2,$3,$4,2,'active')`, []any{next, f.org, f.site, f.gateway}},
+		{`INSERT INTO fqdn_resolver_context_profiles(id,config_id,org_id,ordinal,name,provider_hint) VALUES($1,$2,$3,0,'Private DNS','azure')`, []any{profile, next, f.org}},
+		{`INSERT INTO fqdn_resolver_context_profile_suffixes(profile_id,config_id,org_id,suffix) VALUES($1,$2,$3,'private.test')`, []any{profile, next, f.org}},
+		{`INSERT INTO fqdn_resolver_context_profile_endpoints(profile_id,org_id,ordinal,address,port,transport) VALUES($1,$2,0,'10.53.0.54',53,'udp')`, []any{profile, f.org}},
+	} {
+		if _, err := tx.Exec(f.ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !isDue() {
+		t.Fatal("a profile save must make the withdrawn resource due at once")
+	}
+	if next, err := f.store.NextRefreshAt(f.ctx); err != nil || next.After(f.clock()) {
+		t.Fatalf("the scheduler must wake at once after a profile save, next=%s %v", next, err)
+	}
+	// Withdrawn again under the new configuration: back to the normal retry wait.
+	w.ExpectedGeneration = 1
+	w.ResolverConfig.ID, w.ResolverConfig.Version, w.ResolverConfig.ProfileID = next.String(), 2, profile.String()
+	if err := f.store.Withdraw(f.ctx, w, WithdrawalOutsideApprovedRanges, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if isDue() {
+		t.Fatal("a withdrawal under the new configuration must wait the retry again")
+	}
+	// No active configuration at all: not due every tick.
+	f.exec(`UPDATE fqdn_resolver_context_configs SET state='retired',retired_at=now() WHERE id=$1`, next)
+	if isDue() {
+		t.Fatal("with no active configuration the resource must not spin")
+	}
+}
+
+// D25: saving a DNS profile retires the old configuration. A generation resolved under it keeps access
+// until the replacement generation publishes, at most 60 s after the replacement (and never past its own
+// TTL), and only while the new configuration still has a profile on that gateway whose suffix matches
+// the hostname. Removing the suffix stops it at once.
+func TestFQDNUX1ProfileSaveKeepsAccessUntilReplacement(t *testing.T) {
+	f := newUX1Fixture(t)
+	w := f.work("keep")
+	if err := f.store.Publish(f.ctx, w, Generation{TTL: time.Hour, ResolvedAt: f.clock(), Addresses: []netip.Addr{addr("10.53.0.80")}}); err != nil {
+		t.Fatal(err)
+	}
+	save := func(version int64, suffix string, retiredAgo time.Duration) uuid.UUID {
+		t.Helper()
+		next, profile := uuid.New(), uuid.New()
+		tx, err := f.pool.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(f.ctx)
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`UPDATE fqdn_resolver_context_configs SET state='retired',retired_at=clock_timestamp()-$2::interval WHERE org_id=$1 AND gateway_id=$3 AND state='active'`, []any{f.org, retiredAgo.String(), f.gateway}},
+			{`INSERT INTO fqdn_resolver_context_configs(id,org_id,site_id,gateway_id,version,state) VALUES($1,$2,$3,$4,$5,'active')`, []any{next, f.org, f.site, f.gateway, version}},
+			{`INSERT INTO fqdn_resolver_context_profiles(id,config_id,org_id,ordinal,name,provider_hint) VALUES($1,$2,$3,0,'Private DNS','azure')`, []any{profile, next, f.org}},
+			{`INSERT INTO fqdn_resolver_context_profile_suffixes(profile_id,config_id,org_id,suffix) VALUES($1,$2,$3,$4)`, []any{profile, next, f.org, suffix}},
+			{`INSERT INTO fqdn_resolver_context_profile_endpoints(profile_id,org_id,ordinal,address,port,transport) VALUES($1,$2,0,'10.53.0.54',53,'udp')`, []any{profile, f.org}},
+		} {
+			if _, err := tx.Exec(f.ctx, q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	save(2, "private.test", 0)
+	if _, ok := f.active(w.ResourceID); !ok {
+		t.Fatal("a profile edit that still serves the hostname must keep access until the new generation")
+	}
+	f.exec(`UPDATE fqdn_resolver_context_configs SET retired_at=clock_timestamp()-interval '61 seconds' WHERE id=$1`, f.config)
+	if _, ok := f.active(w.ResourceID); ok {
+		t.Fatal("the old generation must stop 60 s after the replacement")
+	}
+	f.exec(`UPDATE fqdn_resolver_context_configs SET retired_at=clock_timestamp() WHERE id=$1`, f.config)
+	save(3, "other.test", 0) // version 2 retires now; version 3 no longer serves private.test
+	if _, ok := f.active(w.ResourceID); ok {
+		t.Fatal("a profile that no longer serves the hostname must stop access at once")
+	}
+}

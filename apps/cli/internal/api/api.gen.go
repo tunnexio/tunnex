@@ -6860,6 +6860,9 @@ type FQDNResource struct {
 	// State Precedence: archived > draft > unconfigured > waiting_for_feature > lifecycle outcome. unconfigured means a Site/Gateway pair is selected but has no active server-managed DNS configuration. waiting_for_feature means the organization has not turned FQDN access on, so nothing resolves or compiles. healthy means the policy compiler would compile the active answers now (same eligibility as the policy snapshot: fresh TTL, active unrevoked gateway, current resolver configuration, feature on). outside_approved_ranges means every answer was refused (outside the site's approved routed ranges, or a Tunnex-owned address); see dropped_addresses. archived resources appear only on direct reads.
 	State     FQDNResourceState `json:"state"`
 	UpdatedAt time.Time         `json:"updated_at"`
+
+	// Updating FQDN-UX-1 D25: true while a lookup the administrator caused is running: a DNS profile edit (the pending lookup uses a different resolver configuration than the active answers) or a hostname, ports or gateway edit. Routine refreshes do not set it. With state healthy, access keeps working meanwhile (show Ready with Updating); with state resolving, the active answers no longer authorize traffic (for example their DNS profile was replaced) until the new lookup publishes.
+	Updating bool `json:"updating"`
 }
 
 // FQDNResourceDestinationKind Exactly one destination kind. This contract is only for normalized FQDN destinations; static CIDR resources retain the existing Resource contract.
@@ -6921,7 +6924,10 @@ type FQDNResourceImpact struct {
 
 	// ReferencingRuleIds Bounded policy rule identities blocking deletion, projected by the server for truthful recovery UI.
 	ReferencingRuleIds []openapi_types.UUID `json:"referencing_rule_ids"`
-	ResourceId         openapi_types.UUID   `json:"resource_id"`
+
+	// ReferencingRules FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name).
+	ReferencingRules []FQDNResourceRuleReference `json:"referencing_rules"`
+	ResourceId       openapi_types.UUID          `json:"resource_id"`
 
 	// RuleIdsTruncated True when more referenced rules exist than the bounded identity list returns.
 	RuleIdsTruncated bool `json:"rule_ids_truncated"`
@@ -6940,6 +6946,9 @@ type FQDNResourceMutationPreview struct {
 	MutationAllowed      bool                 `json:"mutation_allowed"`
 	ReferencingRuleCount int                  `json:"referencing_rule_count"`
 	ReferencingRuleIds   []openapi_types.UUID `json:"referencing_rule_ids"`
+
+	// ReferencingRules FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name), for the edit confirmation.
+	ReferencingRules []FQDNResourceRuleReference `json:"referencing_rules"`
 
 	// RefusalReason Plain sentence when mutation_allowed is false.
 	RefusalReason    *string            `json:"refusal_reason"`

@@ -489,3 +489,44 @@ describe("S20 Gateway detail lifecycle", () => {
     expect(screen.queryByRole("button", { name: "Revoke gateway" })).toBeNull();
   });
 });
+
+describe("FQDN-UX-1 D26 gateway without a public address", () => {
+  const noEndpoint = { id: "gw-3", name: "edge-sydney", status: "active", agent_version: "1.4.0", enrolled_at: "2026-08-01T00:00:00Z", last_seen_at: "2099-08-24T00:00:00Z", site_id: "site-1", egress_mode: "dual_stack", endpoint: null };
+  const withOrg = (org: Record<string, unknown>) => { hookResult = { ...hookResult, org, state: { ...readyState, nodes: [...readyState.nodes, noEndpoint], homedCounts: { ...readyState.homedCounts, "gw-3": 0 } } }; };
+  const listRow = () => { render(<MemoryRouter><Gateways /></MemoryRouter>); return screen.getAllByText("edge-sydney")[0].closest("tr")!; };
+
+  it("says devices cannot connect when cross-gateway connectivity is off, with the fix", () => {
+    withOrg({ id: "org-1", name: "Acme", cross_gateway_clients_enabled: false });
+    const row = listRow();
+    expect(within(row).getByText("No public address · devices cannot connect")).toBeTruthy();
+    expect(row.textContent).toMatch(/TUNNEX_NODE_ENDPOINT=<public-ip>:51820/);
+  });
+
+  it("is neutral for a NAT'd spoke reached through another gateway", () => {
+    withOrg({ id: "org-1", name: "Acme", cross_gateway_clients_enabled: true });
+    const row = listRow();
+    expect(within(row).getByText("No public address · reached through other gateways")).toBeTruthy();
+    expect(row.textContent).not.toMatch(/cannot connect|TUNNEX_NODE_ENDPOINT/);
+  });
+
+  it("says cannot connect when no other active gateway has a public address", () => {
+    withOrg({ id: "org-1", name: "Acme", cross_gateway_clients_enabled: true });
+    hookResult.state = { ...hookResult.state, nodes: [noEndpoint, readyState.nodes[1]] };
+    expect(within(listRow()).getByText("No public address · devices cannot connect")).toBeTruthy();
+  });
+
+  it("never claims cannot connect when the setting cannot be read", () => {
+    withOrg({ id: "org-1", name: "Acme" });
+    const row = listRow();
+    expect(within(row).getByText("No public address · reached through other gateways")).toBeTruthy();
+    expect(row.textContent).not.toMatch(/cannot connect/);
+    expect(row.textContent).toMatch(/TUNNEX_NODE_ENDPOINT=<public-ip>:51820/);
+  });
+
+  it("uses the same wording on the detail page", () => {
+    withOrg({ id: "org-1", name: "Acme", cross_gateway_clients_enabled: false });
+    render(<MemoryRouter initialEntries={["/gateways/gw-3"]}><Routes><Route path="/gateways/:gatewayId" element={<GatewayDetail />} /></Routes></MemoryRouter>);
+    expect(screen.getByText("No public address · devices cannot connect")).toBeTruthy();
+    expect(screen.getByText(/TUNNEX_NODE_ENDPOINT=<public-ip>:51820/)).toBeTruthy();
+  });
+});

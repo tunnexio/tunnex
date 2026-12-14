@@ -171,7 +171,7 @@ it("continues a confirmed partial save without duplicating DNS, resource or comp
 
 it("reuses an exact bound resource and current rule, without changing its scope", async () => {
   dns = resolverConfig();
-  resources = [{ org_id: "org-a", name: "Existing", destination_kind: "fqdn", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", dropped_addresses: [], archived_at: null, has_history: true, id: "existing-resource", fqdn: record.name, protocol: "tcp", port_low: 443, port_high: 443, resolver_context: { site_id: "site-a", gateway_id: "gw-a", site_name: "Office", gateway_name: "Office gateway" }, application_ipsec_path: { connection_id: "connection-a", configuration_revision: 1 }, state: "healthy", answer_count: 2 } as HostnameResource];
+  resources = [{ org_id: "org-a", name: "Existing", destination_kind: "fqdn", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", dropped_addresses: [], archived_at: null, has_history: true, updating: false, id: "existing-resource", fqdn: record.name, protocol: "tcp", port_low: 443, port_high: 443, resolver_context: { site_id: "site-a", gateway_id: "gw-a", site_name: "Office", gateway_name: "Office gateway" }, application_ipsec_path: { connection_id: "connection-a", configuration_revision: 1 }, state: "healthy", answer_count: 2 } as HostnameResource];
   policies = [{ id: "existing-rule", src_kind: "user", src_user_id: "rajan", dst_kind: "fqdn_resource", dst_fqdn_resource_id: "existing-resource", enabled: true } as PolicyRule];
   mounted(record); await fill(); fireEvent.click(screen.getByRole("button", { name: "Save hostname access" }));
   await screen.findByText("DNS, hostname resource and access rules saved.");

@@ -41,6 +41,26 @@ export interface GatewayGroup {
   rows: GatewayRow[];
 }
 
+/** FQDN-UX-1 D26: devices dial the gateway's public address; without one they cannot connect. */
+export const NO_PUBLIC_ADDRESS = "No public address · devices cannot connect";
+export const NO_PUBLIC_ADDRESS_RELAYED = "No public address · reached through other gateways";
+export const NO_PUBLIC_ADDRESS_FIX = "Re-create the gateway container with -e TUNNEX_NODE_ENDPOINT=<public-ip>:51820.";
+
+/**
+ * A gateway behind NAT (a spoke that dials out) legitimately has no public address: devices reach it through
+ * another gateway when cross-gateway client connectivity is on and some other active gateway has an address.
+ * An unreadable setting never produces a false "cannot connect"; it keeps the neutral words plus the fix.
+ */
+export function missingAddress(
+  gateway: { id: string; status: string },
+  nodes: ReadonlyArray<{ id: string; status: string; endpoint?: string | null }>,
+  crossGateway: boolean | undefined,
+): { label: string; fix: string | null } {
+  if (crossGateway === undefined) return { label: NO_PUBLIC_ADDRESS_RELAYED, fix: NO_PUBLIC_ADDRESS_FIX };
+  const relay = crossGateway && nodes.some(node => node.id !== gateway.id && node.status === "active" && !!node.endpoint);
+  return relay ? { label: NO_PUBLIC_ADDRESS_RELAYED, fix: null } : { label: NO_PUBLIC_ADDRESS, fix: NO_PUBLIC_ADDRESS_FIX };
+}
+
 /** Report the advertised host without presenting a DNS name as a discovered IP. */
 export function gatewayAddress(endpoint?: string | null): string | null {
   if (!endpoint) return null;

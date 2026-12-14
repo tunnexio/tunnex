@@ -72,6 +72,13 @@ type Resource struct {
 	// ResolvedByGateway is the gateway that produced the active generation:
 	// the selected one, or (D17) a failover gateway of the same site.
 	ResolvedByGateway *GatewayRef
+	// Updating is true while a lookup the administrator caused is running
+	// (D25): an unexpired pending gateway DNS request that uses a different
+	// resolver configuration than the active answers (a DNS profile edit), or
+	// that follows a hostname, ports or gateway edit (latest generation
+	// withdrawn as resource_edited). A routine refresh is not an update. The
+	// state still says whether access works meanwhile.
+	Updating bool
 	// Projection inputs are deliberately private: List/Get/Detail share these
 	// facts so their public health claim cannot drift from compiler eligibility.
 	latestGenerationID *uuid.UUID
@@ -101,8 +108,10 @@ type ResolverProfileSelection struct {
 	ConfigVersion                     int64
 }
 type Impact struct {
-	ReferencingRuleCount         int
-	ReferencingRuleIDs           []uuid.UUID
+	ReferencingRuleCount int
+	ReferencingRuleIDs   []uuid.UUID
+	// ReferencingRules names the same rules (D24): source kind and name.
+	ReferencingRules             []RuleReference
 	RuleIDsTruncated             bool
 	GenerationWithdrawalRequired bool
 }
@@ -403,12 +412,16 @@ type queryRower interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func impactFor(ctx context.Context, q queryRower, org, id uuid.UUID) (i Impact, err error) {
+func impactFor(ctx context.Context, q resolverConfigQuerier, org, id uuid.UUID) (i Impact, err error) {
 	err = q.QueryRow(ctx, `SELECT (SELECT count(*) FROM policy_rules p WHERE p.org_id=$1 AND p.dst_kind='fqdn_resource' AND p.dst_fqdn_resource_id=$2), COALESCE(ARRAY(SELECT p.id FROM policy_rules p WHERE p.org_id=$1 AND p.dst_kind='fqdn_resource' AND p.dst_fqdn_resource_id=$2 ORDER BY p.id LIMIT 32), ARRAY[]::uuid[]), EXISTS(SELECT 1 FROM fqdn_resource_answer_generations g WHERE g.org_id=$1 AND g.resource_id=$2 AND `+fqdnresolver.SnapshotEligibleSQL+`) FROM fqdn_resources r WHERE r.org_id=$1 AND r.id=$2`, org, id).Scan(&i.ReferencingRuleCount, &i.ReferencingRuleIDs, &i.GenerationWithdrawalRequired)
 	if err == pgx.ErrNoRows {
 		return i, apierr.NotFound("fqdn_resource_not_found", "FQDN resource not found")
 	}
+	if err != nil {
+		return i, err
+	}
 	i.RuleIDsTruncated = i.ReferencingRuleCount > len(i.ReferencingRuleIDs)
+	i.ReferencingRules, err = ruleReferences(ctx, q, org, id, 32)
 	return i, err
 }
 
@@ -825,7 +838,7 @@ func writeAudit(ctx context.Context, tx pgx.Tx, org, actor uuid.UUID, actorSyste
 // resourceQuery carries the latest stored lifecycle row. Compiler eligibility
 // is not re-derived here: projectState takes it from the policy snapshot's own
 // query (fqdnresolver.ActiveGenerationsWithQuery), so the two cannot drift (D7).
-const resourceQuery = `SELECT r.id,r.org_id,r.name,r.fqdn,r.protocol,r.port_low,r.port_high,r.label,r.created_at,r.updated_at,s.id,s.name,n.id,n.name,g.id,g.generation,g.state,g.failure_code,g.effective_ttl,g.resolved_at,g.last_good_at,COALESCE((SELECT count(*) FROM fqdn_resource_generation_answers a WHERE a.generation_id=g.id),0), EXISTS(SELECT 1 FROM fqdn_resolver_context_configs c WHERE c.org_id=r.org_id AND c.site_id=r.resolver_site_id AND c.gateway_id=r.resolver_node_id AND c.state='active' AND (EXISTS(SELECT 1 FROM fqdn_resolver_context_endpoints e WHERE e.config_id=c.id AND e.org_id=c.org_id) OR EXISTS(SELECT 1 FROM fqdn_resolver_context_profiles sp WHERE sp.config_id=c.id AND sp.org_id=c.org_id AND jsonb_array_length(COALESCE(to_jsonb(sp)->'static_records','[]'::jsonb))>0))), r.archived_at,(EXISTS(SELECT 1 FROM fqdn_resource_answer_generations h WHERE h.org_id=r.org_id AND h.resource_id=r.id) OR EXISTS(SELECT 1 FROM fqdn_gateway_dns_requests h WHERE h.org_id=r.org_id AND h.resource_id=r.id) OR EXISTS(SELECT 1 FROM fqdn_resource_rule_references h WHERE h.org_id=r.org_id AND h.resource_id=r.id)),COALESCE(ARRAY(SELECT host(d) FROM unnest(g.dropped_addresses) d ORDER BY d),ARRAY[]::text[]),g.resolver_profile_id,p.name,p.provider_hint,COALESCE(g.resolver_match_suffix,''),gc.version,r.application_ipsec_connection_id,r.application_ipsec_configuration_revision,(SELECT x.resolver_node_id FROM fqdn_resource_answer_generations x WHERE x.org_id=r.org_id AND x.resource_id=r.id AND x.state='active'),(SELECT rn.name FROM fqdn_resource_answer_generations x JOIN nodes rn ON rn.id=x.resolver_node_id AND rn.org_id=x.org_id WHERE x.org_id=r.org_id AND x.resource_id=r.id AND x.state='active') FROM fqdn_resources r LEFT JOIN sites s ON s.id=r.resolver_site_id LEFT JOIN nodes n ON n.id=r.resolver_node_id LEFT JOIN LATERAL (SELECT * FROM fqdn_resource_answer_generations x WHERE x.org_id=r.org_id AND x.resource_id=r.id ORDER BY x.generation DESC LIMIT 1) g ON true LEFT JOIN fqdn_resolver_context_profiles p ON p.id=g.resolver_profile_id AND p.org_id=g.org_id LEFT JOIN fqdn_resolver_context_configs gc ON gc.id=g.resolver_config_id AND gc.org_id=g.org_id`
+const resourceQuery = `SELECT r.id,r.org_id,r.name,r.fqdn,r.protocol,r.port_low,r.port_high,r.label,r.created_at,r.updated_at,s.id,s.name,n.id,n.name,g.id,g.generation,g.state,g.failure_code,g.effective_ttl,g.resolved_at,g.last_good_at,COALESCE((SELECT count(*) FROM fqdn_resource_generation_answers a WHERE a.generation_id=g.id),0), EXISTS(SELECT 1 FROM fqdn_resolver_context_configs c WHERE c.org_id=r.org_id AND c.site_id=r.resolver_site_id AND c.gateway_id=r.resolver_node_id AND c.state='active' AND (EXISTS(SELECT 1 FROM fqdn_resolver_context_endpoints e WHERE e.config_id=c.id AND e.org_id=c.org_id) OR EXISTS(SELECT 1 FROM fqdn_resolver_context_profiles sp WHERE sp.config_id=c.id AND sp.org_id=c.org_id AND jsonb_array_length(COALESCE(to_jsonb(sp)->'static_records','[]'::jsonb))>0))), r.archived_at,(EXISTS(SELECT 1 FROM fqdn_resource_answer_generations h WHERE h.org_id=r.org_id AND h.resource_id=r.id) OR EXISTS(SELECT 1 FROM fqdn_gateway_dns_requests h WHERE h.org_id=r.org_id AND h.resource_id=r.id) OR EXISTS(SELECT 1 FROM fqdn_resource_rule_references h WHERE h.org_id=r.org_id AND h.resource_id=r.id)),COALESCE(ARRAY(SELECT host(d) FROM unnest(g.dropped_addresses) d ORDER BY d),ARRAY[]::text[]),g.resolver_profile_id,p.name,p.provider_hint,COALESCE(g.resolver_match_suffix,''),gc.version,r.application_ipsec_connection_id,r.application_ipsec_configuration_revision,(SELECT x.resolver_node_id FROM fqdn_resource_answer_generations x WHERE x.org_id=r.org_id AND x.resource_id=r.id AND x.state='active'),(SELECT rn.name FROM fqdn_resource_answer_generations x JOIN nodes rn ON rn.id=x.resolver_node_id AND rn.org_id=x.org_id WHERE x.org_id=r.org_id AND x.resource_id=r.id AND x.state='active'),EXISTS(SELECT 1 FROM fqdn_gateway_dns_requests q WHERE q.org_id=r.org_id AND q.resource_id=r.id AND q.state='pending' AND q.deadline>=now() AND (EXISTS(SELECT 1 FROM fqdn_resource_answer_generations x WHERE x.org_id=r.org_id AND x.resource_id=r.id AND x.state='active' AND q.resolver_config_id IS NOT NULL AND q.resolver_config_id<>x.resolver_config_id) OR (g.state='withdrawn' AND g.failure_code='` + failureResourceEdited + `'))) FROM fqdn_resources r LEFT JOIN sites s ON s.id=r.resolver_site_id LEFT JOIN nodes n ON n.id=r.resolver_node_id LEFT JOIN LATERAL (SELECT * FROM fqdn_resource_answer_generations x WHERE x.org_id=r.org_id AND x.resource_id=r.id ORDER BY x.generation DESC LIMIT 1) g ON true LEFT JOIN fqdn_resolver_context_profiles p ON p.id=g.resolver_profile_id AND p.org_id=g.org_id LEFT JOIN fqdn_resolver_context_configs gc ON gc.id=g.resolver_config_id AND gc.org_id=g.org_id`
 
 type scanner interface{ Scan(...any) error }
 
@@ -842,7 +855,7 @@ func scan(row scanner) (Resource, error) {
 	var appRevision *int64
 	var resolvedBy *uuid.UUID
 	var resolvedByName *string
-	err := row.Scan(&r.ID, &r.OrgID, &r.Name, &r.FQDN, &r.Protocol, &r.PortLow, &r.PortHigh, &r.Label, &r.CreatedAt, &r.UpdatedAt, &siteID, &siteName, &gatewayID, &gatewayName, &r.latestGenerationID, &r.Generation, &r.latestState, &r.latestFailure, &ttl, &refreshed, &r.LastGoodAt, &r.AnswerCount, &r.resolverConfigured, &r.ArchivedAt, &r.HasHistory, &r.DroppedAddresses, &profileID, &profileName, &profileProvider, &matchedSuffix, &profileConfigVersion, &appID, &appRevision, &resolvedBy, &resolvedByName)
+	err := row.Scan(&r.ID, &r.OrgID, &r.Name, &r.FQDN, &r.Protocol, &r.PortLow, &r.PortHigh, &r.Label, &r.CreatedAt, &r.UpdatedAt, &siteID, &siteName, &gatewayID, &gatewayName, &r.latestGenerationID, &r.Generation, &r.latestState, &r.latestFailure, &ttl, &refreshed, &r.LastGoodAt, &r.AnswerCount, &r.resolverConfigured, &r.ArchivedAt, &r.HasHistory, &r.DroppedAddresses, &profileID, &profileName, &profileProvider, &matchedSuffix, &profileConfigVersion, &appID, &appRevision, &resolvedBy, &resolvedByName, &r.Updating)
 	if err != nil {
 		return r, err
 	}
@@ -963,9 +976,15 @@ func projectState(r *Resource, e eligibility) {
 		if r.latestState != nil {
 			switch *r.latestState {
 			case "active":
-				if r.generationEligible {
+				switch {
+				case r.generationEligible:
 					state = "healthy"
-				} else {
+				case r.Updating:
+					// D25: the active answers no longer authorize traffic (for
+					// example their DNS profile was replaced) and the lookup
+					// that replaces them is running.
+					state = "resolving"
+				default:
 					state = "stale"
 				}
 			case "pending":
@@ -1002,6 +1021,9 @@ func projectState(r *Resource, e eligibility) {
 		}
 	}
 	r.State = state
+	if r.ArchivedAt != nil || r.Context == nil || !e.enabled {
+		r.Updating = false
+	}
 	// A healthy resource keeps the answers refused alongside the accepted ones,
 	// so the console can warn about a partial drop.
 	if state != stateOutsideApproved && state != "healthy" {
