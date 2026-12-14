@@ -455,7 +455,7 @@ func (q *Queries) ExtendPolicyRule(ctx context.Context, arg ExtendPolicyRulePara
 
 const getFQDNResourceForPolicy = `-- name: GetFQDNResourceForPolicy :one
 SELECT id FROM fqdn_resources
-WHERE id = $1 AND org_id = $2
+WHERE id = $1 AND org_id = $2 AND archived_at IS NULL
 `
 
 type GetFQDNResourceForPolicyParams struct {
@@ -465,6 +465,7 @@ type GetFQDNResourceForPolicyParams struct {
 
 // ── policy_rules (allow grants) ─────────────────────────────────────────────────
 // A policy destination may only name a resource owned by this organization.
+// FQDN-UX-1 D3: an archived resource is not a destination (it left the picker).
 func (q *Queries) GetFQDNResourceForPolicy(ctx context.Context, arg GetFQDNResourceForPolicyParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, getFQDNResourceForPolicy, arg.ID, arg.OrgID)
 	var id uuid.UUID

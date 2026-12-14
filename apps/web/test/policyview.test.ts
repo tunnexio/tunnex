@@ -271,21 +271,26 @@ describe("D-a6 rule label — NEVER omit; DELETED ≠ UNRESOLVED", () => {
 
   it("keeps active, unavailable, and all no-traffic FQDN projections distinct", () => {
     expect(fqdnDestinationPresentation("active_generation")).toMatchObject({
-      label: "FQDN ACTIVE GENERATION",
+      label: "FQDN READY",
       tone: "positive",
     });
     for (const status of ["feature_unavailable", "opt_in_disabled", "generation_pending", "generation_unavailable"] as const) {
       expect(fqdnDestinationPresentation(status)?.label).toContain("NO TRAFFIC");
     }
     expect(fqdnDestinationPresentation("generation_withdrawn")).toMatchObject({
-      label: "FQDN GENERATION WITHDRAWN · NO TRAFFIC",
+      label: "FQDN ADDRESSES WITHDRAWN · NO TRAFFIC",
       tone: "danger",
     });
     expect(fqdnDestinationPresentation("projection_unavailable")).toMatchObject({
-      label: "FQDN PROJECTION UNAVAILABLE · ENFORCEMENT UNKNOWN",
+      label: "FQDN STATUS UNKNOWN",
       tone: "muted",
     });
     expect(fqdnDestinationPresentation("projection_unavailable")?.title).not.toMatch(/active|healthy/i);
+    // FQDN-UX-1 D15: no internal words reach the console.
+    for (const status of ["active_generation", "feature_unavailable", "opt_in_disabled", "generation_pending", "generation_withdrawn", "generation_unavailable", "projection_unavailable"] as const) {
+      const shown = fqdnDestinationPresentation(status);
+      expect(`${shown?.label} ${shown?.title}`).not.toMatch(/generation|projection/i);
+    }
   });
 });
 

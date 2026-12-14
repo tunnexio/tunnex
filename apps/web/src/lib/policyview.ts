@@ -275,52 +275,52 @@ export function fqdnDestinationPresentation(
       return null;
     case "active_generation":
       return {
-        label: "FQDN ACTIVE GENERATION",
-        searchText: "fqdn active generation",
-        title: "The server reports a current selected-resolver FQDN generation. This alone does not prove a connection is permitted; rule lifecycle and Zero Trust enforcement still apply.",
+        label: "FQDN READY",
+        searchText: "fqdn ready resolved addresses",
+        title: "The hostname has current resolved addresses. This alone does not prove a connection is permitted; rule lifecycle and Zero Trust enforcement still apply.",
         tone: "positive",
       };
     case "feature_unavailable":
       return {
-        label: "FQDN FEATURE UNAVAILABLE · NO TRAFFIC",
-        searchText: "fqdn feature unavailable no traffic",
-        title: "The server reports that the FQDN resource capability is unavailable. This destination grants no traffic.",
+        label: "FQDN NOT IN PLAN · NO TRAFFIC",
+        searchText: "fqdn not in plan feature unavailable no traffic",
+        title: "FQDN access is not in the current plan. It is included in the Trial, Starter, Growth and Scale plans. This rule allows no traffic.",
         tone: "attention",
       };
     case "opt_in_disabled":
       return {
-        label: "FQDN OPT-IN DISABLED · NO TRAFFIC",
-        searchText: "fqdn opt-in disabled no traffic",
-        title: "The server reports that organization FQDN enforcement opt-in is disabled. This destination grants no traffic.",
+        label: "FQDN ACCESS OFF · NO TRAFFIC",
+        searchText: "fqdn access off no traffic",
+        title: "FQDN access is turned off for this organization. Turn it on in Features; this rule allows no traffic until then.",
         tone: "attention",
       };
     case "generation_pending":
     case "pending_compiler":
       return {
-        label: "FQDN GENERATION PENDING · NO TRAFFIC",
-        searchText: "fqdn generation pending no traffic",
-        title: "The server reports this FQDN generation is not active yet. This destination grants no traffic.",
+        label: "FQDN WAITING FOR FIRST LOOKUP · NO TRAFFIC",
+        searchText: "fqdn waiting for first lookup pending no traffic",
+        title: "The hostname has not resolved yet. This rule allows no traffic until the first lookup succeeds.",
         tone: "attention",
       };
     case "generation_withdrawn":
       return {
-        label: "FQDN GENERATION WITHDRAWN · NO TRAFFIC",
-        searchText: "fqdn generation withdrawn no traffic",
-        title: "The server withdrew the FQDN generation. This destination grants no traffic until a new generation is active.",
+        label: "FQDN ADDRESSES WITHDRAWN · NO TRAFFIC",
+        searchText: "fqdn addresses withdrawn no traffic",
+        title: "The resolved addresses were withdrawn. This rule allows no traffic until the hostname resolves again; open the resource for the next step.",
         tone: "danger",
       };
     case "generation_unavailable":
       return {
-        label: "FQDN GENERATION UNAVAILABLE · NO TRAFFIC",
-        searchText: "fqdn generation unavailable no traffic",
-        title: "The server has no active FQDN generation for this destination. This destination grants no traffic.",
+        label: "FQDN NO RESOLVED ADDRESSES · NO TRAFFIC",
+        searchText: "fqdn no resolved addresses no traffic",
+        title: "The hostname has no resolved addresses. This rule allows no traffic; open the resource for the next step.",
         tone: "danger",
       };
     case "projection_unavailable":
       return {
-        label: "FQDN PROJECTION UNAVAILABLE · ENFORCEMENT UNKNOWN",
-        searchText: "fqdn projection unavailable enforcement unknown",
-        title: "The server could not read the authoritative FQDN projection. This does not imply traffic is granted or denied.",
+        label: "FQDN STATUS UNKNOWN",
+        searchText: "fqdn status unknown",
+        title: "The server could not read this hostname's status. This does not mean traffic is allowed or denied.",
         tone: "muted",
       };
   }

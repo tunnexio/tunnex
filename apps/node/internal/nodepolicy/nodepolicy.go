@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"time"
 )
 
 // Modes (mirror organizations.zero_trust_mode / policyspec).
@@ -46,7 +47,10 @@ const (
 // v16 (AI-SEC-2): this agent renders Deny (explicit drops ahead of the mesh accepts and the allows) and
 // cuts the established flows of a deny that arrives; an agent still at 15 refuses a deny-carrying
 // artifact rather than accepting it with the denied path left open.
-const MaxSupportedVersion = 16
+// v17 (FQDN-UX-1 D2): this agent honors AllowEntry.FQDNExpiresAt: an FQDN-managed entry stops
+// authorizing traffic at its expiry even when no newer policy arrives (a gateway cut off from the control
+// plane), while every other entry is kept. The control plane sends the field only to an agent reporting 17.
+const MaxSupportedVersion = 17
 
 // RendersDeny says whether this gateway's forward chain renders Compiled.Deny (v16, AI-SEC-2): egress
 // forwardRules writes the denies ahead of the mesh accepts and the compiled allows. It is true in the same
@@ -90,6 +94,59 @@ type AllowEntry struct {
 	FQDNManaged          bool   `json:"fqdn_managed,omitempty"`
 	DNSResolverProfileID string `json:"dns_resolver_profile_id,omitempty"`
 	FQDNDeviceID         string `json:"fqdn_device_id,omitempty"`
+	// FQDNExpiresAt (v17, FQDN-UX-1 D2) is the Unix second at which this FQDN-managed entry lapses on its
+	// own. Zero = never. Enforcement: hashed. Mirror of policyspec.AllowEntry.FQDNExpiresAt.
+	FQDNExpiresAt int64 `json:"fqdn_expires_at,omitempty"`
+}
+
+// expired reports whether e is an FQDN-managed entry whose expiry has passed. Only FQDN-managed entries
+// ever expire; any other entry carrying the field is kept (fail toward the control plane's intent).
+func (e AllowEntry) expired(now time.Time) bool {
+	return e.FQDNManaged && e.FQDNExpiresAt > 0 && now.Unix() >= e.FQDNExpiresAt
+}
+
+// WithoutExpiredFQDN returns the policy this gateway must enforce at now: c itself when nothing has
+// expired, otherwise a copy whose Allow drops exactly the expired FQDN-managed entries. The received
+// policy is never mutated, so its CanonicalHash (what the control plane pushed) stays reportable.
+func WithoutExpiredFQDN(c *Compiled, now time.Time) *Compiled {
+	if c == nil {
+		return nil
+	}
+	expired := false
+	for _, e := range c.Allow {
+		if e.expired(now) {
+			expired = true
+			break
+		}
+	}
+	if !expired {
+		return c
+	}
+	out := *c
+	out.Allow = make([]AllowEntry, 0, len(c.Allow))
+	for _, e := range c.Allow {
+		if !e.expired(now) {
+			out.Allow = append(out.Allow, e)
+		}
+	}
+	return &out
+}
+
+// NextFQDNExpiry is the earliest future FQDN expiry in c, so the agent can wake for it instead of waiting
+// out its repair interval.
+func NextFQDNExpiry(c *Compiled, now time.Time) (time.Time, bool) {
+	var next int64
+	if c != nil {
+		for _, e := range c.Allow {
+			if e.FQDNManaged && e.FQDNExpiresAt > now.Unix() && (next == 0 || e.FQDNExpiresAt < next) {
+				next = e.FQDNExpiresAt
+			}
+		}
+	}
+	if next == 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(next, 0), true
 }
 
 // SubjectAttribution mirrors policyspec.SubjectAttribution. It is installed
@@ -263,6 +320,7 @@ type hashAllow struct {
 	FQDNManaged          bool   `json:"fqdn_managed,omitempty"`
 	DNSResolverProfileID string `json:"dns_resolver_profile_id,omitempty"`
 	FQDNDeviceID         string `json:"fqdn_device_id,omitempty"`
+	FQDNExpiresAt        int64  `json:"fqdn_expires_at,omitempty"`
 }
 
 type hashDeny struct {
@@ -290,7 +348,7 @@ func projectForHash(c *Compiled) hashView {
 	if c.Allow != nil {
 		v.Allow = make([]hashAllow, len(c.Allow))
 		for i, e := range c.Allow {
-			v.Allow[i] = hashAllow{SrcIP: e.SrcIP, DstCIDR: e.DstCIDR, Protocol: e.Protocol, PortLow: e.PortLow, PortHigh: e.PortHigh, FQDNManaged: e.FQDNManaged, DNSResolverProfileID: e.DNSResolverProfileID, FQDNDeviceID: e.FQDNDeviceID}
+			v.Allow[i] = hashAllow{SrcIP: e.SrcIP, DstCIDR: e.DstCIDR, Protocol: e.Protocol, PortLow: e.PortLow, PortHigh: e.PortHigh, FQDNManaged: e.FQDNManaged, DNSResolverProfileID: e.DNSResolverProfileID, FQDNDeviceID: e.FQDNDeviceID, FQDNExpiresAt: e.FQDNExpiresAt}
 		}
 	}
 	if c.FQDNGenerations != nil {

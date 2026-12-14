@@ -105,17 +105,17 @@ func TestFQDNResourceExpandsActiveGenerationWithExactL4Scope(t *testing.T) {
 		Devices:     []policy.Device{{ID: uuid.New(), UserID: uAlice, NodeID: nodeA, AssignedIP: "10.99.0.10"}},
 		Memberships: []policy.Membership{{GroupID: gAdmins, UserID: uAlice}},
 		FQDNResources: []policy.FQDNResource{{ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, PortHigh: 443,
-			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "2001:4860:4860::8888", "8.8.8.8", "8.8.8.8")}},
+			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "fd53::88", "10.53.0.88", "10.53.0.88")}},
 		FQDNRuleReferences: []policy.FQDNRuleReference{{PolicyRuleID: ruleID, FQDNResourceID: resourceID}},
 		Rules:              []policy.Rule{{ID: ruleID, SrcGroupID: gAdmins, DstKind: "fqdn_resource"}},
 		SiteNodes:          []policy.SiteNode{{SiteID: siteID, NodeID: gatewayID}},
-		SiteSubnets:        []policy.SiteSubnet{{SiteID: siteID, CIDR: "10.53.0.0/24"}},
+		SiteSubnets:        []policy.SiteSubnet{{SiteID: siteID, CIDR: "10.53.0.0/24"}, {SiteID: siteID, CIDR: "fd53::/64"}},
 	}
 	c := policy.Compile(snap)[nodeA]
 	if c.Mesh || c.Version != 9 {
 		t.Fatalf("FQDN artifact must be enforcing v9, got mesh=%v version=%d", c.Mesh, c.Version)
 	}
-	if len(c.Allow) != 4 || !hasAllow(c.Allow, "10.99.0.10", "8.8.8.8/32") || !hasAllow(c.Allow, "10.99.0.10", "2001:4860:4860::8888/128") {
+	if len(c.Allow) != 4 || !hasAllow(c.Allow, "10.99.0.10", "10.53.0.88/32") || !hasAllow(c.Allow, "10.99.0.10", "fd53::88/128") {
 		t.Fatalf("active answers must expand to exact hosts, got %+v", c.Allow)
 	}
 	for _, allow := range c.Allow {
@@ -130,8 +130,8 @@ func TestFQDNResourceExpandsActiveGenerationWithExactL4Scope(t *testing.T) {
 			t.Fatalf("answer lost resource L4 scope: %+v", allow)
 		}
 	}
-	wantIdentity := policy.FQDNGenerationIdentityWithResolverConfig(resourceID, "api.example.com", siteID, gatewayID, configID, configID, "example.com", 1, []string{"2001:4860:4860::8888", "8.8.8.8"})
-	if got := c.FQDNGenerations; len(got) != 1 || got[0].Generation != wantIdentity || !reflect.DeepEqual(got[0].Answers, []string{"2001:4860:4860::8888/128", "8.8.8.8/32"}) {
+	wantIdentity := policy.FQDNGenerationIdentityWithResolverConfig(resourceID, "api.example.com", siteID, gatewayID, configID, configID, "example.com", 1, []string{"fd53::88", "10.53.0.88"})
+	if got := c.FQDNGenerations; len(got) != 1 || got[0].Generation != wantIdentity || !reflect.DeepEqual(got[0].Answers, []string{"10.53.0.88/32", "fd53::88/128"}) {
 		t.Fatalf("generation identity must be canonical and present in artifact: %+v", got)
 	}
 }
@@ -143,9 +143,9 @@ func TestFQDNProvenanceSurvivesOrdinaryTupleDeduplication(t *testing.T) {
 		Mode: policy.ModeEnforcing, FQDNResourcesLicensed: true, FQDNResourcesEnabled: true,
 		Devices:     []policy.Device{{ID: uuid.New(), UserID: uAlice, NodeID: nodeA, AssignedIP: "10.99.0.10"}},
 		Memberships: []policy.Membership{{GroupID: gAdmins, UserID: uAlice}},
-		Resources:   []policy.Resource{{ID: uuid.New(), CIDR: "8.8.8.8/32", Protocol: "tcp", PortLow: 443, PortHigh: 443}},
+		Resources:   []policy.Resource{{ID: uuid.New(), CIDR: "10.53.0.88/32", Protocol: "tcp", PortLow: 443, PortHigh: 443}},
 		FQDNResources: []policy.FQDNResource{{ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, PortHigh: 443,
-			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "8.8.8.8")}},
+			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "10.53.0.88")}},
 		Rules: []policy.Rule{
 			{ID: ordinaryRuleID, SrcGroupID: gAdmins, DstKind: "resource"},
 			{ID: ruleID, SrcGroupID: gAdmins, DstKind: "fqdn_resource"},
@@ -163,7 +163,7 @@ func TestFQDNProvenanceSurvivesOrdinaryTupleDeduplication(t *testing.T) {
 		if allow.RuleID != ruleID.String() {
 			t.Fatalf("FQDN parent must own deduplicated derived provenance: %+v", allow)
 		}
-		if allow.DstCIDR == "8.8.8.8/32" && !allow.FQDNManaged {
+		if allow.DstCIDR == "10.53.0.88/32" && !allow.FQDNManaged {
 			t.Fatalf("concrete answer must retain S21 ownership: %+v", allow)
 		}
 		if allow.DstCIDR == "10.53.0.53/32" && allow.FQDNManaged {
@@ -186,7 +186,7 @@ func TestFQDNResolverCarriageDeduplicatesManualRulesAndCleansUp(t *testing.T) {
 			{ID: tcpResourceID, CIDR: "10.53.0.53/32", Protocol: "tcp", PortLow: 53, PortHigh: 53},
 		},
 		FQDNResources: []policy.FQDNResource{{ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, PortHigh: 443,
-			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "8.8.8.8")}},
+			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "10.53.0.88")}},
 		Rules: []policy.Rule{
 			{ID: udpRuleID, SrcGroupID: gAdmins, DstKind: "resource", DstResourceID: udpResourceID},
 			{ID: tcpRuleID, SrcGroupID: gAdmins, DstKind: "resource", DstResourceID: tcpResourceID},
@@ -199,6 +199,8 @@ func TestFQDNResolverCarriageDeduplicatesManualRulesAndCleansUp(t *testing.T) {
 		// therefore receives DNS tuples solely from the FQDN parent.
 		SiteSubnets: []policy.SiteSubnet{{SiteID: uuid.New(), CIDR: "10.53.0.0/24"}},
 	}
+	// FQDN-UX-1 F4: the answer must sit in an approved range of the SELECTED site.
+	base.SiteSubnets = append(base.SiteSubnets, policy.SiteSubnet{SiteID: siteID, CIDR: "10.53.0.88/32"})
 
 	active := policy.Compile(base)
 	for _, node := range []uuid.UUID{nodeA, gatewayID} {
@@ -252,7 +254,7 @@ func TestFQDNSelectedGatewayPlacementUsesExactSiteMembership(t *testing.T) {
 		Devices:     []policy.Device{{ID: uuid.New(), UserID: uAlice, NodeID: nodeA, AssignedIP: "10.99.0.10"}},
 		Memberships: []policy.Membership{{GroupID: gAdmins, UserID: uAlice}},
 		FQDNResources: []policy.FQDNResource{{ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, PortHigh: 443,
-			Active: activeFQDN(resourceID, siteID, selectedGateway, configID, "8.8.8.8")}},
+			Active: activeFQDN(resourceID, siteID, selectedGateway, configID, "10.53.0.88")}},
 		Rules:              []policy.Rule{{ID: ruleID, SrcGroupID: gAdmins, DstKind: "fqdn_resource"}},
 		FQDNRuleReferences: []policy.FQDNRuleReference{{PolicyRuleID: ruleID, FQDNResourceID: resourceID}},
 		// Put the unselected gateway last: a last-write-wins site map would reject
@@ -276,12 +278,13 @@ func TestFQDNSiteSourceResolverDerivationAndOptionalEndpoint(t *testing.T) {
 	resourceID, ruleID := uuid.New(), uuid.New()
 	sourceSite, selectedSite, routedResolverSite := uuid.New(), uuid.New(), uuid.New()
 	sourceGateway, selectedGateway, hub, configID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	generation := activeFQDN(resourceID, selectedSite, selectedGateway, configID, "8.8.8.8")
+	generation := activeFQDN(resourceID, selectedSite, selectedGateway, configID, "10.54.0.88")
 	snapshot := policy.Snapshot{
 		Mode: policy.ModeEnforcing, FQDNResourcesLicensed: true, FQDNResourcesEnabled: true,
 		SiteSubnets: []policy.SiteSubnet{
 			{SiteID: sourceSite, CIDR: "10.1.0.0/24"},
 			{SiteID: routedResolverSite, CIDR: "10.53.0.0/24"},
+			{SiteID: selectedSite, CIDR: "10.54.0.0/24"},
 		},
 		SiteNodes: []policy.SiteNode{
 			{SiteID: sourceSite, NodeID: sourceGateway},
@@ -302,7 +305,7 @@ func TestFQDNSiteSourceResolverDerivationAndOptionalEndpoint(t *testing.T) {
 			if allow.SrcIP != "10.1.0.0/24" || allow.RuleID != ruleID.String() {
 				t.Fatalf("node %s: site-source tuple lost placement/provenance: %+v", node, allow)
 			}
-			if allow.DstCIDR == "8.8.8.8/32" && !allow.FQDNManaged {
+			if allow.DstCIDR == "10.54.0.88/32" && !allow.FQDNManaged {
 				t.Fatalf("node %s: concrete answer lost S21 ownership: %+v", node, allow)
 			}
 			if allow.DstCIDR == "10.53.0.53/32" && allow.FQDNManaged {
@@ -319,7 +322,7 @@ func TestFQDNSiteSourceResolverDerivationAndOptionalEndpoint(t *testing.T) {
 	compiled = policy.Compile(withoutResolver)
 	for _, node := range []uuid.UUID{sourceGateway, selectedGateway, hub} {
 		artifact := compiled[node]
-		if len(artifact.Allow) != 1 || len(artifact.FQDNGenerations) != 1 || artifact.Allow[0].DstCIDR != "8.8.8.8/32" {
+		if len(artifact.Allow) != 1 || len(artifact.FQDNGenerations) != 1 || artifact.Allow[0].DstCIDR != "10.54.0.88/32" {
 			t.Fatalf("node %s: answer generation remains valid without client-usable UDP/53: %+v", node, artifact)
 		}
 	}
@@ -340,8 +343,8 @@ func TestFQDNWithdrawalAndUnsafeAnswersFailClosed(t *testing.T) {
 		"withdrawn":          {ID: resourceID, FQDN: "api.example.com"},
 		"metadata":           {ID: resourceID, FQDN: "api.example.com", Active: activeFQDN(resourceID, siteID, gatewayID, configID, "169.254.169.254")},
 		"documentation":      {ID: resourceID, FQDN: "api.example.com", Active: activeFQDN(resourceID, siteID, gatewayID, configID, "192.0.2.1")},
-		"invalid-port-scope": {ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, Active: activeFQDN(resourceID, siteID, gatewayID, configID, "8.8.8.8")},
-		"invalid-protocol":   {ID: resourceID, FQDN: "api.example.com", Protocol: "sctp", Active: activeFQDN(resourceID, siteID, gatewayID, configID, "8.8.8.8")},
+		"invalid-port-scope": {ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, Active: activeFQDN(resourceID, siteID, gatewayID, configID, "10.53.0.88")},
+		"invalid-protocol":   {ID: resourceID, FQDN: "api.example.com", Protocol: "sctp", Active: activeFQDN(resourceID, siteID, gatewayID, configID, "10.53.0.88")},
 	} {
 		s := base
 		s.FQDNResources = []policy.FQDNResource{resource}
@@ -373,24 +376,24 @@ func TestFQDNGenerationChangesCanonicalHashDeterministically(t *testing.T) {
 		}
 		return policy.Compile(s)[nodeA]
 	}
-	a := makeArtifact([]string{"8.8.4.4", "8.8.8.8"}, gatewayID, "10.53.0.53/32", profileID, "example.com")
-	b := makeArtifact([]string{"8.8.8.8", "8.8.4.4"}, gatewayID, "10.53.0.53/32", profileID, "example.com")
+	a := makeArtifact([]string{"10.53.0.44", "10.53.0.88"}, gatewayID, "10.53.0.53/32", profileID, "example.com")
+	b := makeArtifact([]string{"10.53.0.88", "10.53.0.44"}, gatewayID, "10.53.0.53/32", profileID, "example.com")
 	if policyspec.CanonicalHash(a) != policyspec.CanonicalHash(b) {
 		t.Fatal("answer ordering must not perturb the canonical hash")
 	}
-	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"8.8.4.4", "8.8.8.8"}, uuid.New(), "10.53.0.53/32", profileID, "example.com")) {
+	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"10.53.0.44", "10.53.0.88"}, uuid.New(), "10.53.0.53/32", profileID, "example.com")) {
 		t.Fatal("a generation selected by a different gateway must change the enforcement hash")
 	}
-	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"1.1.1.1"}, gatewayID, "10.53.0.53/32", profileID, "example.com")) {
+	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"10.53.0.11"}, gatewayID, "10.53.0.53/32", profileID, "example.com")) {
 		t.Fatal("a changed answer set must change the enforcement hash")
 	}
-	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"8.8.4.4", "8.8.8.8"}, gatewayID, "10.53.0.54/32", profileID, "example.com")) {
+	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"10.53.0.44", "10.53.0.88"}, gatewayID, "10.53.0.54/32", profileID, "example.com")) {
 		t.Fatal("a changed selected resolver address must change the enforcement hash")
 	}
-	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"8.8.4.4", "8.8.8.8"}, gatewayID, "10.53.0.53/32", uuid.New(), "example.com")) {
+	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"10.53.0.44", "10.53.0.88"}, gatewayID, "10.53.0.53/32", uuid.New(), "example.com")) {
 		t.Fatal("a changed selected resolver profile must change the generation identity")
 	}
-	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"8.8.4.4", "8.8.8.8"}, gatewayID, "10.53.0.53/32", profileID, "api.example.com")) {
+	if policyspec.CanonicalHash(a) == policyspec.CanonicalHash(makeArtifact([]string{"10.53.0.44", "10.53.0.88"}, gatewayID, "10.53.0.53/32", profileID, "api.example.com")) {
 		t.Fatal("a changed matched suffix must change the generation identity")
 	}
 	configChanged := a
@@ -410,7 +413,7 @@ func TestFQDNReferenceAndSnapshotGatesFailClosed(t *testing.T) {
 		Memberships: []policy.Membership{{GroupID: gAdmins, UserID: uAlice}},
 		Rules:       []policy.Rule{{ID: ruleID, SrcGroupID: gAdmins, DstKind: "fqdn_resource"}},
 		FQDNResources: []policy.FQDNResource{{ID: resourceID, FQDN: "api.example.com", Protocol: "tcp", PortLow: 443, PortHigh: 443,
-			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "8.8.8.8")}},
+			Active: activeFQDN(resourceID, siteID, gatewayID, configID, "10.53.0.88")}},
 		FQDNRuleReferences: []policy.FQDNRuleReference{{PolicyRuleID: ruleID, FQDNResourceID: resourceID}},
 		SiteNodes:          []policy.SiteNode{{SiteID: siteID, NodeID: gatewayID}},
 		SiteSubnets:        []policy.SiteSubnet{{SiteID: siteID, CIDR: "10.53.0.0/24"}},
@@ -1379,6 +1382,9 @@ func TestB1DeviceGrantIsTransportAgnostic(t *testing.T) {
 		"SrcIP": true, "DstCIDR": true, "Protocol": true, "PortLow": true, "PortHigh": true,
 		"RuleID": true, "SrcDeviceID": true, "FQDNManaged": true,
 		"DNSResolverProfileID": true, "FQDNDeviceID": true,
+		// FQDN-UX-1 D2: a time bound on FQDN-managed tuples only (zero on every ordinary grant). It says
+		// WHEN a hostname grant lapses, never HOW the device is connected.
+		"FQDNExpiresAt": true,
 	}
 	// These hash-covered provenance fields scope FQDN authority, not transport.
 	// Ordinary device grants leave both empty; the node renderer preserves the
@@ -1486,6 +1492,7 @@ func TestMCPDirectPathDenyHostnameUsesActiveGenerationAnswersOnly(t *testing.T) 
 	mcpRes, otherRes, staleRes := uuid.New(), uuid.New(), uuid.New()
 	snap, agent, _ := mcpDenySnapshot(policy.ModeEnforcing)
 	snap.SiteNodes = []policy.SiteNode{{SiteID: site, NodeID: nodeA}}
+	snap.SiteSubnets = append(snap.SiteSubnets, policy.SiteSubnet{SiteID: site, CIDR: "10.30.0.0/24"}) // F4
 	snap.FQDNResourcesLicensed, snap.FQDNResourcesEnabled = true, true
 	snap.FQDNResources = []policy.FQDNResource{
 		{ID: mcpRes, FQDN: "mcp.example.com", Protocol: "tcp", PortLow: 443, PortHigh: 443, Active: activeFQDN(mcpRes, site, nodeA, config, "10.30.0.8", "10.30.0.7")},

@@ -1381,13 +1381,16 @@ const (
 
 // Defines values for FQDNResourceState.
 const (
-	FQDNResourceStateDraft        FQDNResourceState = "draft"
-	FQDNResourceStateFailed       FQDNResourceState = "failed"
-	FQDNResourceStateHealthy      FQDNResourceState = "healthy"
-	FQDNResourceStateNxdomain     FQDNResourceState = "nxdomain"
-	FQDNResourceStateResolving    FQDNResourceState = "resolving"
-	FQDNResourceStateStale        FQDNResourceState = "stale"
-	FQDNResourceStateUnconfigured FQDNResourceState = "unconfigured"
+	FQDNResourceStateArchived              FQDNResourceState = "archived"
+	FQDNResourceStateDraft                 FQDNResourceState = "draft"
+	FQDNResourceStateFailed                FQDNResourceState = "failed"
+	FQDNResourceStateHealthy               FQDNResourceState = "healthy"
+	FQDNResourceStateNxdomain              FQDNResourceState = "nxdomain"
+	FQDNResourceStateOutsideApprovedRanges FQDNResourceState = "outside_approved_ranges"
+	FQDNResourceStateResolving             FQDNResourceState = "resolving"
+	FQDNResourceStateStale                 FQDNResourceState = "stale"
+	FQDNResourceStateUnconfigured          FQDNResourceState = "unconfigured"
+	FQDNResourceStateWaitingForFeature     FQDNResourceState = "waiting_for_feature"
 )
 
 // Defines values for FQDNResourceAuditProjectionTargetType.
@@ -1399,8 +1402,10 @@ const (
 const (
 	FQDNResourceDetailNextActionConfigureResolver FQDNResourceDetailNextAction = "configure_resolver"
 	FQDNResourceDetailNextActionEditResource      FQDNResourceDetailNextAction = "edit_resource"
+	FQDNResourceDetailNextActionEnableFQDNAccess  FQDNResourceDetailNextAction = "enable_fqdn_access"
 	FQDNResourceDetailNextActionNone              FQDNResourceDetailNextAction = "none"
 	FQDNResourceDetailNextActionRefresh           FQDNResourceDetailNextAction = "refresh"
+	FQDNResourceDetailNextActionReviewDNSRecords  FQDNResourceDetailNextAction = "review_dns_records"
 	FQDNResourceDetailNextActionReviewResolver    FQDNResourceDetailNextAction = "review_resolver"
 	FQDNResourceDetailNextActionWaitForResolution FQDNResourceDetailNextAction = "wait_for_resolution"
 )
@@ -6808,20 +6813,31 @@ type FQDNResource struct {
 
 	// ApplicationIpsecPath Exact AWS BGP application connection; independent from DNS resolver transport.
 	ApplicationIpsecPath *FQDNApplicationIPsecPath `json:"application_ipsec_path"`
-	CreatedAt            time.Time                 `json:"created_at"`
+
+	// ArchivedAt Set once archived; an archived resource cannot be edited or named by a rule.
+	ArchivedAt *time.Time `json:"archived_at"`
+	CreatedAt  time.Time  `json:"created_at"`
 
 	// DestinationKind Exactly one destination kind. This contract is only for normalized FQDN destinations; static CIDR resources retain the existing Resource contract.
-	DestinationKind     FQDNResourceDestinationKind `json:"destination_kind"`
-	EffectiveTtlSeconds *int                        `json:"effective_ttl_seconds"`
+	DestinationKind FQDNResourceDestinationKind `json:"destination_kind"`
+
+	// DroppedAddresses Answers refused on the latest resolve. With state outside_approved_ranges every answer was refused; with state healthy some were refused and the others are in use.
+	DroppedAddresses    []string `json:"dropped_addresses"`
+	EffectiveTtlSeconds *int     `json:"effective_ttl_seconds"`
 
 	// Fqdn Normalized lower-case IDNA ASCII FQDN without a trailing dot. Never a URL, IP literal, wildcard, port, underscore, or empty label.
 	Fqdn string `json:"fqdn"`
 
 	// Generation Active resolver generation only.
-	Generation  *int64               `json:"generation"`
-	Id          openapi_types.UUID   `json:"id"`
-	Label       *string              `json:"label"`
-	LastGoodAt  *time.Time           `json:"last_good_at"`
+	Generation *int64 `json:"generation"`
+
+	// HasHistory True once the resource has resolver history (answer generations or gateway DNS requests). DELETE then archives instead of deleting.
+	HasHistory bool               `json:"has_history"`
+	Id         openapi_types.UUID `json:"id"`
+	Label      *string            `json:"label"`
+	LastGoodAt *time.Time         `json:"last_good_at"`
+
+	// Name Requests are limited to 100 characters; a row stored before that limit may be longer (up to 128) and must be shortened to save an edit.
 	Name        string               `json:"name"`
 	OrgId       openapi_types.UUID   `json:"org_id"`
 	PortHigh    *int                 `json:"port_high"`
@@ -6829,13 +6845,19 @@ type FQDNResource struct {
 	Protocol    FQDNResourceProtocol `json:"protocol"`
 	RefreshedAt *time.Time           `json:"refreshed_at"`
 
-	// ResolverContext Null means saved draft: it must not compile or authorize traffic.
+	// ResolvedByGateway The gateway that produced the active generation: the selected gateway, or (FQDN-UX-1 D17) a failover gateway of the same site. Null when no generation is active. name is empty if that gateway was since deleted.
+	ResolvedByGateway *struct {
+		Id   openapi_types.UUID `json:"id"`
+		Name string             `json:"name"`
+	} `json:"resolved_by_gateway"`
+
+	// ResolverContext Null means saved draft (or archived): it must not compile or authorize traffic.
 	ResolverContext *FQDNResolverContext `json:"resolver_context"`
 
 	// ResolverProfileSelection Server-recorded profile provenance for the latest answer lifecycle generation. Null means no profile has been selected or queried.
 	ResolverProfileSelection *FQDNResolverProfileSelection `json:"resolver_profile_selection"`
 
-	// State unconfigured means a Site/Gateway pair is selected but has no active server-managed direct DNS endpoint configuration; it cannot compile or authorize traffic.
+	// State Precedence: archived > draft > unconfigured > waiting_for_feature > lifecycle outcome. unconfigured means a Site/Gateway pair is selected but has no active server-managed DNS configuration. waiting_for_feature means the organization has not turned FQDN access on, so nothing resolves or compiles. healthy means the policy compiler would compile the active answers now (same eligibility as the policy snapshot: fresh TTL, active unrevoked gateway, current resolver configuration, feature on). outside_approved_ranges means every answer was refused (outside the site's approved routed ranges, or a Tunnex-owned address); see dropped_addresses. archived resources appear only on direct reads.
 	State     FQDNResourceState `json:"state"`
 	UpdatedAt time.Time         `json:"updated_at"`
 }
@@ -6846,7 +6868,7 @@ type FQDNResourceDestinationKind string
 // FQDNResourceProtocol defines model for FQDNResource.Protocol.
 type FQDNResourceProtocol string
 
-// FQDNResourceState unconfigured means a Site/Gateway pair is selected but has no active server-managed direct DNS endpoint configuration; it cannot compile or authorize traffic.
+// FQDNResourceState Precedence: archived > draft > unconfigured > waiting_for_feature > lifecycle outcome. unconfigured means a Site/Gateway pair is selected but has no active server-managed DNS configuration. waiting_for_feature means the organization has not turned FQDN access on, so nothing resolves or compiles. healthy means the policy compiler would compile the active answers now (same eligibility as the policy snapshot: fresh TTL, active unrevoked gateway, current resolver configuration, feature on). outside_approved_ranges means every answer was refused (outside the site's approved routed ranges, or a Tunnex-owned address); see dropped_addresses. archived resources appear only on direct reads.
 type FQDNResourceState string
 
 // FQDNResourceAuditProjection defines model for FQDNResourceAuditProjection.
@@ -6891,7 +6913,7 @@ type FQDNResourceDetailStatusSource string
 
 // FQDNResourceImpact defines model for FQDNResourceImpact.
 type FQDNResourceImpact struct {
-	// GenerationWithdrawalRequired True only when a live FQDN generation exists and must be withdrawn before deletion.
+	// GenerationWithdrawalRequired True when a live FQDN generation exists; an enforcement edit or archive withdraws it.
 	GenerationWithdrawalRequired bool `json:"generation_withdrawal_required"`
 
 	// ReferencingRuleCount Server-computed active policy-rule impact; never browser-inferred.
@@ -6911,13 +6933,15 @@ type FQDNResourceMutationPreview struct {
 	EnforcementInputsChanged bool `json:"enforcement_inputs_changed"`
 
 	// ExpectedImpactToken Present for an enforcement-changing preview and required by its corresponding PATCH.
-	ExpectedImpactToken          *string              `json:"expected_impact_token"`
-	GenerationWithdrawalRequired bool                 `json:"generation_withdrawal_required"`
-	MutationAllowed              bool                 `json:"mutation_allowed"`
-	ReferencingRuleCount         int                  `json:"referencing_rule_count"`
-	ReferencingRuleIds           []openapi_types.UUID `json:"referencing_rule_ids"`
+	ExpectedImpactToken          *string `json:"expected_impact_token"`
+	GenerationWithdrawalRequired bool    `json:"generation_withdrawal_required"`
 
-	// RefusalReason Explicit refusal rather than a guessed enforcement result.
+	// MutationAllowed FQDN-UX-1 D4: true for an enforcement edit even with rules or a live generation; the save withdraws the active generation and a new resolve starts. False for an archived resource, or an AWS IPsec application-path resource still named by rules.
+	MutationAllowed      bool                 `json:"mutation_allowed"`
+	ReferencingRuleCount int                  `json:"referencing_rule_count"`
+	ReferencingRuleIds   []openapi_types.UUID `json:"referencing_rule_ids"`
+
+	// RefusalReason Plain sentence when mutation_allowed is false.
 	RefusalReason    *string            `json:"refusal_reason"`
 	ResourceId       openapi_types.UUID `json:"resource_id"`
 	RuleIdsTruncated bool               `json:"rule_ids_truncated"`
@@ -6952,6 +6976,9 @@ type FQDNResourceRuleReference struct {
 	Enabled    bool                                `json:"enabled"`
 	Id         openapi_types.UUID                  `json:"id"`
 	SourceKind FQDNResourceRuleReferenceSourceKind `json:"source_kind"`
+
+	// SourceName Readable rule source (group, user, site, CIDR, device or agent group name); rules have no name of their own. Empty only if the source is gone.
+	SourceName string `json:"source_name"`
 }
 
 // FQDNResourceRuleReferenceSourceKind defines model for FQDNResourceRuleReference.SourceKind.
@@ -60684,7 +60711,11 @@ func (r GetFQDNResourceSettingImpactResponse) StatusCode() int {
 type DeleteFQDNResourceResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSONDefault  *Error
+	JSON200      *struct {
+		// Archived True when the resource had history and was archived; false when it was deleted.
+		Archived bool `json:"archived"`
+	}
+	JSONDefault *Error
 }
 
 // Status returns HTTPResponse.Status
@@ -83207,6 +83238,16 @@ func ParseDeleteFQDNResourceResponse(rsp *http.Response) (*DeleteFQDNResourceRes
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			// Archived True when the resource had history and was archived; false when it was deleted.
+			Archived bool `json:"archived"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

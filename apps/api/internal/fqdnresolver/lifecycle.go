@@ -39,7 +39,52 @@ var (
 	ErrNoUsableAddresses = errors.New("fqdn resolver has no usable addresses")
 	ErrLastGoodExpired   = errors.New("fqdn resolver last-good expired")
 	ErrNoMatchingProfile = errors.New("fqdn resolver has no matching DNS profile")
+	// ErrOutsideApprovedRanges (FQDN-UX-1 D1): every answer named a Tunnex address or fell outside the
+	// approved routed ranges, so nothing may open.
+	ErrOutsideApprovedRanges = errors.New("fqdn resolver answers are outside the approved ranges")
 )
+
+// AnswerPolicy is the FQDN-UX-1 D1 answer filter, built by the server from persisted state (never from a
+// resolver or a browser). Refused holds Tunnex's own ranges: the device pool (gateway WireGuard and DNS
+// addresses included), the IPv6 identity pool, Kubernetes VIP ranges and IPsec tunnel inside ranges. An
+// address there poisons its whole family, like a prohibited address. Approved holds the ranges an answer
+// may open (F4): the selected site's approved subnets, or the IPsec connection's remote prefixes for an
+// IPsec-resolved or application-path resource. An answer outside them is dropped on its own.
+type AnswerPolicy struct {
+	Approved []netip.Prefix
+	Refused  []netip.Prefix
+}
+
+func prefixesContain(prefixes []netip.Prefix, a netip.Addr) bool {
+	for _, p := range prefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// Filter splits canonical addresses into the accepted and the dropped sets, both in canonical order.
+func (p *AnswerPolicy) Filter(addresses []netip.Addr) (accepted, dropped []netip.Addr) {
+	if p == nil {
+		return addresses, nil
+	}
+	tainted := map[bool]bool{} // keyed by Is4
+	for _, a := range addresses {
+		if prefixesContain(p.Refused, a.Unmap()) {
+			tainted[a.Unmap().Is4()] = true
+		}
+	}
+	for _, a := range addresses {
+		u := a.Unmap()
+		if tainted[u.Is4()] || !prefixesContain(p.Approved, u) {
+			dropped = append(dropped, a)
+			continue
+		}
+		accepted = append(accepted, a)
+	}
+	return accepted, dropped
+}
 
 // Context identifies the Site/Gateway resolver selected by the server. A public
 // control-plane resolver must never be substituted when this context is absent.
@@ -255,6 +300,9 @@ type Generation struct {
 	TTL        time.Duration
 	RefreshAt  time.Time
 	ResolvedAt time.Time
+	// Dropped (FQDN-UX-1 D1) are the answers the AnswerPolicy refused while the rest were published.
+	// Diagnostic only; never an authorization source.
+	Dropped []netip.Addr
 }
 
 // WithdrawalCause is stable input for the persistence adapter. A withdrawal
@@ -270,6 +318,9 @@ const (
 	WithdrawalLastGoodExpiry WithdrawalCause = "last_good_expired"
 	WithdrawalInvalidAnswer  WithdrawalCause = "invalid_answer"
 	WithdrawalUnboundContext WithdrawalCause = "unbound_context"
+	// WithdrawalOutsideApprovedRanges (FQDN-UX-1 D1) is persisted as the failure_code of a withdrawn row
+	// whose answer rows are the dropped addresses.
+	WithdrawalOutsideApprovedRanges WithdrawalCause = "outside_approved_ranges"
 )
 
 // Withdrawal is the atomic removal instruction for a formerly active
@@ -284,6 +335,7 @@ type Withdrawal struct {
 
 func (g Generation) clone() Generation {
 	g.Addresses = append([]netip.Addr(nil), g.Addresses...)
+	g.Dropped = append([]netip.Addr(nil), g.Dropped...)
 	return g
 }
 
@@ -299,6 +351,8 @@ type Snapshot struct {
 	LastGoodAt  time.Time
 	Failure     error
 	Withdrawal  *Withdrawal
+	// Dropped (FQDN-UX-1 D1) lists the answers refused by the AnswerPolicy in this refresh.
+	Dropped []netip.Addr
 }
 
 func (s Snapshot) clone() Snapshot {
@@ -314,6 +368,7 @@ func (s Snapshot) clone() Snapshot {
 		w := *s.Withdrawal
 		s.Withdrawal = &w
 	}
+	s.Dropped = append([]netip.Addr(nil), s.Dropped...)
 	return s
 }
 
@@ -337,17 +392,26 @@ func (l *Lifecycle) Snapshot(now time.Time) Snapshot {
 // complete new generation or a withdrawn failure state. A partial answer is never
 // published. The returned snapshot is safe for callers to retain.
 func (l *Lifecycle) Refresh(ctx context.Context, now time.Time, r Resolver, resolverContext Context, hostname string) Snapshot {
+	return l.RefreshWithPolicy(ctx, now, r, resolverContext, hostname, nil)
+}
+
+// RefreshWithPolicy is Refresh with the FQDN-UX-1 D1 answer filter applied to the canonical answer set. A
+// nil policy filters nothing (the compiler still re-checks every answer it compiles).
+func (l *Lifecycle) RefreshWithPolicy(ctx context.Context, now time.Time, r Resolver, resolverContext Context, hostname string, policy *AnswerPolicy) Snapshot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.expireLastGood(now)
 	l.s.LastRefresh = now
+	l.s.Dropped = nil
 	if !resolverContext.valid() || r == nil {
 		l.withdraw(now, ErrUnboundContext)
 		return l.s.clone()
 	}
 	responses, err := r.Lookup(ctx, resolverContext, hostname)
 	if err != nil {
-		l.withdraw(now, fmt.Errorf("%w: %v", ErrTimeout, err))
+		// Keep the transport error's identity (%w twice) so grace (D12) can tell a timeout from a
+		// configuration or integrity failure.
+		l.withdraw(now, fmt.Errorf("%w: %w", ErrTimeout, err))
 		return l.s.clone()
 	}
 	result, err := canonical(hostname, responses)
@@ -355,13 +419,21 @@ func (l *Lifecycle) Refresh(ctx context.Context, now time.Time, r Resolver, reso
 		l.withdraw(now, err)
 		return l.s.clone()
 	}
+	accepted, dropped := policy.Filter(result.addresses)
+	if len(accepted) == 0 {
+		l.withdraw(now, ErrOutsideApprovedRanges)
+		l.s.Dropped = dropped
+		return l.s.clone()
+	}
+	result.addresses = accepted
 	l.next++
 	g := Generation{
 		ID: l.next, Hostname: hostname, Context: resolverContext,
 		Addresses: result.addresses, TTL: jitteredTTL(hostname, result.ttl), ResolvedAt: now,
 	}
 	g.RefreshAt = now.Add(g.TTL * RefreshAt / 100)
-	l.s = Snapshot{State: StateHealthy, Active: &g, LastGood: &g, LastRefresh: now, LastGoodAt: now}
+	g.Dropped = dropped
+	l.s = Snapshot{State: StateHealthy, Active: &g, LastGood: &g, LastRefresh: now, LastGoodAt: now, Dropped: dropped}
 	return l.s.clone()
 }
 
@@ -405,6 +477,24 @@ func (l *Lifecycle) expireLastGood(now time.Time) {
 	}
 }
 
+// graceEligible is the FQDN-UX-1 D12 / F2 classification, decided from the lifecycle error itself and
+// never from the persisted cause (d4Cause folds an empty answer into SERVFAIL). Only a resolver timeout
+// (including a gateway that did not answer or is disconnected) or SERVFAIL keeps the last good answers
+// for the bounded grace. NXDOMAIN, an empty or invalid answer, a disagreement, a configuration or
+// integrity failure, and an all-dropped answer apply at once.
+func graceEligible(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, never := range []error{ErrUnboundContext, ErrNXDOMAIN, ErrDisagreement, ErrAnswerOverflow, ErrCNAMEChain, ErrNoUsableAddresses, ErrOutsideApprovedRanges, ErrNoMatchingProfile,
+		ErrGatewayDNSRPCVersion, ErrGatewayDNSRPCIdentity, ErrGatewayDNSRPCStale, ErrGatewayDNSRPCReplay, ErrGatewayDNSRPCLimit, ErrGatewayDNSRPCMalformed} {
+		if errors.Is(err, never) {
+			return false
+		}
+	}
+	return errors.Is(err, ErrTimeout) || errors.Is(err, ErrSERVFAIL)
+}
+
 func withdrawalCause(err error) WithdrawalCause {
 	switch {
 	case errors.Is(err, ErrNXDOMAIN):
@@ -417,6 +507,8 @@ func withdrawalCause(err error) WithdrawalCause {
 		return WithdrawalDisagreement
 	case errors.Is(err, ErrAnswerOverflow):
 		return WithdrawalOverflow
+	case errors.Is(err, ErrOutsideApprovedRanges):
+		return WithdrawalOutsideApprovedRanges
 	case errors.Is(err, ErrUnboundContext):
 		return WithdrawalUnboundContext
 	default:

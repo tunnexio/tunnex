@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -171,7 +172,7 @@ func validateProfiles(in []ResolverProfile) error {
 				return apierr.BadRequest("invalid_resolver_suffix", "DNS zone suffix must be an exact normalized hostname without a wildcard")
 			}
 			if owner, exists := seenSuffix[normalized]; exists {
-				return apierr.BadRequest("duplicate_resolver_suffix", "DNS zone suffix "+normalized+" is already assigned to profile "+owner)
+				return apierr.BadRequest("duplicate_resolver_suffix", "Profiles "+owner+" and "+in[i].Name+" both serve "+normalized+". A DNS zone can belong to only one profile.")
 			}
 			if _, exists := profileSeen[normalized]; exists {
 				return apierr.BadRequest("duplicate_resolver_suffix", "DNS zone suffixes must be distinct")
@@ -447,6 +448,9 @@ func (s *Service) SetResolverProfiles(ctx context.Context, org, site, gateway, a
 			}
 		}
 	}
+	if err := refuseSuffixServedElsewhere(ctx, tx, org, site, gateway, profiles); err != nil {
+		return ResolverConfig{}, err
+	}
 	var next int64
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(version),0)+1 FROM fqdn_resolver_context_configs WHERE org_id=$1 AND site_id=$2 AND gateway_id=$3`, org, site, gateway).Scan(&next); err != nil {
 		return ResolverConfig{}, err
@@ -510,6 +514,89 @@ func (s *Service) SetResolverProfiles(ctx context.Context, org, site, gateway, a
 	}
 	out.OrgID, out.SiteID, out.GatewayID, out.Version, out.State, out.ProviderHint, out.Endpoints, out.Profiles = org, site, gateway, next, "active", &rootProvider, append([]ResolverEndpoint(nil), profiles[0].Endpoints...), profiles
 	return out, nil
+}
+
+// refuseSuffixServedElsewhere refuses exactly the overlap the policy compiler
+// cannot serve (D9). policy/fqdn_forwards.go withholds a suffix from a device
+// when the hostnames that device is granted map that suffix to two different
+// resolver addresses. So, for another active profile on a different gateway
+// with the same suffix:
+//   - both forwarding profiles: allowed when they forward to the same DNS
+//     server addresses (two gateways of a site in front of one DNS server,
+//     the D11 failover case), refused otherwise;
+//   - both gateway-served (DNS records or IPsec resolver): allowed, because
+//     those forwards go only to devices on that gateway, and a device is on
+//     one gateway at a time;
+//   - one of each: refused, because a device on the gateway-served profile's
+//     gateway can be granted hostnames from both.
+//
+// Re-saving the same (site, gateway) is not a conflict. A nested suffix is a
+// different zone and stays allowed; the most specific wins.
+func refuseSuffixServedElsewhere(ctx context.Context, tx pgx.Tx, org, site, gateway uuid.UUID, profiles []ResolverProfile) error {
+	for _, profile := range profiles {
+		if len(profile.ZoneSuffixes) == 0 {
+			continue
+		}
+		mineBound := len(profile.StaticRecords) > 0 || profile.IPsecPath != nil
+		mine := endpointAddresses(profile.Endpoints)
+		rows, err := tx.Query(ctx, `SELECT p.name, COALESCE(n.name,''), s.suffix,
+       jsonb_array_length(COALESCE(to_jsonb(p)->'static_records','[]'::jsonb))>0 OR p.ipsec_connection_id IS NOT NULL,
+       COALESCE(ARRAY(SELECT DISTINCT host(e.address) FROM fqdn_resolver_context_profile_endpoints e WHERE e.profile_id=p.id AND e.org_id=p.org_id ORDER BY 1),ARRAY[]::text[])
+FROM fqdn_resolver_context_profile_suffixes s
+JOIN fqdn_resolver_context_profiles p ON p.id=s.profile_id AND p.org_id=s.org_id
+JOIN fqdn_resolver_context_configs c ON c.id=p.config_id AND c.org_id=p.org_id AND c.state='active'
+LEFT JOIN nodes n ON n.id=c.gateway_id AND n.org_id=c.org_id
+WHERE s.org_id=$1 AND s.suffix=ANY($2::text[]) AND NOT (c.site_id=$3 AND c.gateway_id=$4)
+ORDER BY s.suffix, p.name`, org, profile.ZoneSuffixes, site, gateway)
+		if err != nil {
+			return err
+		}
+		var conflict error
+		for rows.Next() && conflict == nil {
+			var owner, gatewayName, suffix string
+			var otherBound bool
+			var other []string
+			if err := rows.Scan(&owner, &gatewayName, &suffix, &otherBound, &other); err != nil {
+				rows.Close()
+				return err
+			}
+			sort.Strings(other)
+			if mineBound && otherBound {
+				continue
+			}
+			if !mineBound && !otherBound && slices.Equal(mine, other) {
+				continue
+			}
+			where := ""
+			if gatewayName != "" {
+				where = " on gateway " + gatewayName
+			}
+			conflict = apierr.Conflict("duplicate_resolver_suffix", "Profile "+owner+where+" already serves "+suffix+" from different DNS servers, so profile "+profile.Name+" cannot serve it too: a device would not know which to ask. Use the same DNS servers, remove "+suffix+" from "+owner+", or use a more specific zone.")
+		}
+		rows.Close()
+		if conflict != nil {
+			return conflict
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endpointAddresses is the sorted, distinct resolver address set a profile
+// forwards to; ports and transports do not change which address a device asks.
+func endpointAddresses(endpoints []ResolverEndpoint) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, e := range endpoints {
+		if a, err := netip.ParseAddr(strings.TrimSpace(e.Address)); err == nil && !seen[a.String()] {
+			seen[a.String()] = true
+			out = append(out, a.String())
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func nullableActor(actor uuid.UUID) any {

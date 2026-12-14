@@ -62,7 +62,7 @@ beforeEach(() => {
   });
   mocks.post.mockImplementation(async (path: string, request) => {
     if (path.endsWith("/fqdn-resources")) {
-      const value = { id: "resource-a", ...request.body, state: "resolving", answer_count: 0 } as HostnameResource;
+      const value = { id: "resource-a", ...request.body, state: "resolving", answer_count: 0, dropped_addresses: [], archived_at: null, has_history: false } as HostnameResource;
       resources.push(value); return { data: value };
     }
     if (path.endsWith("/policies")) { const value = { id: `rule-${policies.length}`, ...request.body, enabled: true } as PolicyRule; policies.push(value); return { data: value }; }
@@ -83,8 +83,8 @@ it("saves a scoped CNAME, TCP 443 resource and explicit user/group rules in one 
   expect(dns?.profiles?.[0]).not.toHaveProperty("ipsec_path");
   expect(resources[0]).toMatchObject({ protocol: "tcp", port_low: 443, port_high: 443, resolver_context: { site_id: "site-a", gateway_id: "gw-a" }, application_ipsec_path: { connection_id: "connection-a", configuration_revision: 1 } });
   expect(policies).toEqual([expect.objectContaining({ src_kind: "user", src_user_id: "rajan", dst_kind: "fqdn_resource", dst_fqdn_resource_id: "resource-a" }), expect.objectContaining({ src_kind: "group", src_group_id: "engineering", dst_kind: "fqdn_resource", dst_fqdn_resource_id: "resource-a" })]);
-  expect(screen.getByText(/Saved rules still require fresh DNS answers/)).toBeTruthy();
-  expect(screen.getByText("resolving")).toBeTruthy();
+  expect(screen.getByText(/Test the hostname from an authorized device/)).toBeTruthy();
+  expect(screen.getByText("Resolving")).toBeTruthy();
 });
 
 it("saves AWS static hostname access only with static support and explains both cloud return paths", async () => {
@@ -171,7 +171,7 @@ it("continues a confirmed partial save without duplicating DNS, resource or comp
 
 it("reuses an exact bound resource and current rule, without changing its scope", async () => {
   dns = resolverConfig();
-  resources = [{ id: "existing-resource", fqdn: record.name, protocol: "tcp", port_low: 443, port_high: 443, resolver_context: { site_id: "site-a", gateway_id: "gw-a" }, application_ipsec_path: { connection_id: "connection-a", configuration_revision: 1 }, state: "healthy", answer_count: 2 } as HostnameResource];
+  resources = [{ org_id: "org-a", name: "Existing", destination_kind: "fqdn", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", dropped_addresses: [], archived_at: null, has_history: true, id: "existing-resource", fqdn: record.name, protocol: "tcp", port_low: 443, port_high: 443, resolver_context: { site_id: "site-a", gateway_id: "gw-a", site_name: "Office", gateway_name: "Office gateway" }, application_ipsec_path: { connection_id: "connection-a", configuration_revision: 1 }, state: "healthy", answer_count: 2 } as HostnameResource];
   policies = [{ id: "existing-rule", src_kind: "user", src_user_id: "rajan", dst_kind: "fqdn_resource", dst_fqdn_resource_id: "existing-resource", enabled: true } as PolicyRule];
   mounted(record); await fill(); fireEvent.click(screen.getByRole("button", { name: "Save hostname access" }));
   await screen.findByText("DNS, hostname resource and access rules saved.");
@@ -182,7 +182,7 @@ it("shows disabled enforcement as pending and never enables organization setting
   const get = mocks.get.getMockImplementation()!;
   mocks.get.mockImplementation((path, request) => path.endsWith("/setting") ? Promise.resolve({ data: { enabled: false } }) : path.endsWith("/zero-trust-mode") ? Promise.resolve({ data: { mode: "off" } }) : get(path, request));
   mounted(); await fill(); fireEvent.click(screen.getByRole("button", { name: "Save hostname access" }));
-  await screen.findByText(/Access is pending: enable both/);
+  await screen.findByText(/Access starts once FQDN access and Zero Trust enforcement are both on/);
   expect(mocks.put.mock.calls.every(([path]) => path.includes("/fqdn-resolver-contexts/"))).toBe(true);
 });
 

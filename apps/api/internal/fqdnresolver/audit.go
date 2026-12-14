@@ -20,12 +20,22 @@ func (a *PostgresAudit) FQDNPublished(ctx context.Context, work Work, generation
 	a.write(ctx, work, "fqdn_resource.answers_published", map[string]any{
 		"outcome": "succeeded", "generation": work.ExpectedGeneration + 1,
 		"answer_count": len(generation.Addresses), "effective_ttl_seconds": int(generation.TTL.Seconds()),
+		"dropped_answer_count": len(generation.Dropped), // FQDN-UX-1 D1: answers refused by the range rule
 	})
 }
 
 func (a *PostgresAudit) FQDNWithdrawn(ctx context.Context, work Work, cause WithdrawalCause, _ time.Time) {
 	a.write(ctx, work, "fqdn_resource.answers_withdrawn", map[string]any{
 		"outcome": "fail_closed", "generation": work.ExpectedGeneration + 1, "failure_code": string(cause),
+	})
+}
+
+// FQDNGraceStarted (FQDN-UX-1 D12) records that the last good answers are kept after a resolver failure,
+// and until when at most.
+func (a *PostgresAudit) FQDNGraceStarted(ctx context.Context, work Work, failedAt, until time.Time) {
+	a.write(ctx, work, "fqdn_resource.answers_kept", map[string]any{
+		"outcome": "grace", "generation": work.ExpectedGeneration + 1,
+		"failed_at": failedAt.UTC().Format(time.RFC3339), "kept_until": until.UTC().Format(time.RFC3339),
 	})
 }
 

@@ -234,7 +234,14 @@ type AffectedDevice struct {
 // deny exists to close. Presence therefore triggers RequiredVersion=16 and an old gated agent refuses
 // loudly. Content-derived: an artifact with no deny serializes no section and keeps its earlier version and
 // hash. The control plane emits a deny only toward a gateway that has reported the MCP capability.
-const ProtocolVersion = 16
+//
+// v17 (FQDN-UX-1 D2): an FQDN-managed AllowEntry may carry FQDNExpiresAt, the bound of the generation that
+// produced it (its resolve + effective TTL, never more than 5 minutes past a resolver failure). The agent
+// drops an expired FQDN-managed entry on its own, so a gateway cut off from the control plane does not keep
+// a hostname grant forever. The field is enforcement (hashed). The control plane emits it, and every other
+// FQDN-UX-1 addition, only toward a gateway that REPORTS max_policy_version >= 17, so an older agent keeps a
+// byte-identical artifact and hash; presence triggers RequiredVersion=17.
+const ProtocolVersion = 17
 
 // SupportedWindow is the AGENT-VERSION CONTRACT the upgrade path commits to (S11 D1): the current protocol
 // version and the one before it. An agent at either must be able to run against this control plane, which is
@@ -264,6 +271,11 @@ const SupportedWindow = 2
 // leaves this function untouched is a silent-accept bug — the artifact would carry new content at an old
 // version and old agents would accept it. The D2 checklist asks "RequiredVersion updated? y/n".
 func RequiredVersion(c Compiled) int {
+	for _, entry := range c.Allow {
+		if entry.FQDNExpiresAt != 0 {
+			return 17
+		}
+	}
 	if len(c.Deny) > 0 {
 		return 16
 	}
@@ -365,6 +377,10 @@ type AllowEntry struct {
 	FQDNManaged          bool   `json:"fqdn_managed,omitempty"`
 	DNSResolverProfileID string `json:"dns_resolver_profile_id,omitempty"`
 	FQDNDeviceID         string `json:"fqdn_device_id,omitempty"`
+	// FQDNExpiresAt (v17, FQDN-UX-1 D2) is the Unix second at which this FQDN-managed entry stops
+	// authorizing traffic on the gateway even with no newer policy. Zero = no expiry (every ordinary entry,
+	// and every entry for an agent below v17). Enforcement: hashed.
+	FQDNExpiresAt int64 `json:"fqdn_expires_at,omitempty"`
 }
 
 // DenyReasonMCPGatewayOnly marks a deny that closes an agent's direct path to an MCP endpoint assigned to it

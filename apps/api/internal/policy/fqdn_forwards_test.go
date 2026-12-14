@@ -72,6 +72,7 @@ func TestDeviceFQDNForwardsDerivesOnlyMatchingParentRules(t *testing.T) {
 		Memberships:           []Membership{{GroupID: groupID, UserID: ownerID}},
 		AgentGroupMemberships: []AgentGroupMembership{{GroupID: agentGroupID, DeviceID: deviceID}},
 		SiteNodes:             []SiteNode{{SiteID: siteID, NodeID: gatewayID}},
+		SiteSubnets:           []SiteSubnet{{SiteID: siteID, CIDR: "172.16.0.0/24"}}, // FQDN-UX-1 F4
 		Rules:                 rules,
 		FQDNResources:         resources,
 		FQDNRuleReferences:    refs,
@@ -108,6 +109,7 @@ func TestDeviceFQDNForwardsWithholdsConflictsAndUnreachableResolvers(t *testing.
 		Mode: ModeEnforcing, FQDNResourcesLicensed: true, FQDNResourcesEnabled: true,
 		Devices:       []Device{{ID: deviceID, UserID: ownerID, NodeID: nodeID, AssignedIP: "10.99.0.5"}},
 		SiteNodes:     []SiteNode{{SiteID: siteID, NodeID: gatewayID}},
+		SiteSubnets:   []SiteSubnet{{SiteID: siteID, CIDR: "172.16.0.0/24"}}, // FQDN-UX-1 F4
 		Rules:         rules,
 		FQDNResources: []FQDNResource{first, conflict, unreachable},
 		FQDNRuleReferences: []FQDNRuleReference{

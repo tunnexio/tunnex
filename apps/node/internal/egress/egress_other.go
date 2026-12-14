@@ -53,6 +53,9 @@ func (m *Manager) Teardown(_ context.Context) {}
 // SetPolicy is a no-op off Linux (no forward chain to program).
 func (m *Manager) SetPolicy(_ *nodepolicy.Compiled) {}
 
+// NextFQDNExpiry off Linux has no applied policy, so nothing ever expires.
+func (m *Manager) NextFQDNExpiry() (time.Time, bool) { return time.Time{}, false }
+
 // SetFQDNBaselinePath is a no-op off Linux: this build has no gateway
 // enforcement or conntrack state to reconcile.
 func (m *Manager) SetFQDNBaselinePath(_ string) {}

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AccessTabRail } from "../components/AccessTabRail";
 import { FQDNEnforcementSetting } from "../components/FQDNEnforcementSetting";
+import { FQDNRuleNames, ZeroTrustRequirement } from "../components/FQDNAccessGuidance";
 import { ResourceSummary } from "../components/ResourceSummary";
 import { LoadRetry } from "../components/LoadRetry";
 import { matchResolverProfile, PrivateDNSResolvers, providerName } from "../components/PrivateDNSResolvers";
@@ -16,6 +17,7 @@ import { api, apiErrorCode, apiErrorMessage, loadOne, type FQDNResolverContextCo
 import { useAuth } from "../lib/auth";
 import { useOrg } from "../lib/useOrg";
 import { can } from "../lib/rbac";
+import { archivedFromDelete, asFQDNResources, resolvedThrough, droppedSentence, graceSentence, graceUntil, partiallyDropped, FQDN_LABEL_MAX, FQDN_NAME_MAX, hasHistory, liveResources, nextStep, readableTime, stateFilterValues, stateLabel, withinLimit, type FQDNResourceState, type FQDNResourceView } from "../lib/fqdnResourceView";
 
 /** Canonical Access Resources workspace. Group management intentionally lives elsewhere. */
 export default function AccessResources() {
@@ -127,7 +129,7 @@ function AccessResourcesWorkspace() {
   const shellClass = "network-management resources-workspace access-resources-workspace space-y-5";
   if (membershipError) return <div className={shellClass}>{header}{resourceTypeTabs}<LoadRetry error={`Could not check resource permissions: ${membershipError}`} onRetry={() => setMembershipAttempt((attempt) => attempt + 1)} /></div>;
   if (!org || authorized === null) return <div className={shellClass}>{header}{resourceTypeTabs}<Loading label="Checking resource permissions…" /></div>;
-  const createChooser = canWrite && dialog === "choose" && <Modal title="Create resource" placement="right" size="enrollment" showClose onDismiss={closeDialog} actions={<Button variant="ghost" disabled={busy} onClick={closeDialog}>Cancel</Button>}><div className="access-resource-editor"><div className="access-resource-choices"><button onClick={() => { updateIndex({ type: "cidr" }); openCreate(); }}><span>Create CIDR resource</span><small>A named network range with inherited protocol and ports.</small></button><button onClick={() => { setDialog(null); updateIndex({ type: "fqdn" }); setFqdnCreateToken((token) => token + 1); }}><span>Create FQDN resource</span><small>One exact hostname with a private resolver path; no authorization until a current generation is available.</small></button></div></div></Modal>;
+  const createChooser = canWrite && dialog === "choose" && <Modal title="Create resource" placement="right" size="enrollment" showClose onDismiss={closeDialog} actions={<Button variant="ghost" disabled={busy} onClick={closeDialog}>Cancel</Button>}><div className="access-resource-editor"><div className="access-resource-choices"><button onClick={() => { updateIndex({ type: "cidr" }); openCreate(); }}><span>Create CIDR resource</span><small>A named network range with inherited protocol and ports.</small></button><button onClick={() => { setDialog(null); updateIndex({ type: "fqdn" }); setFqdnCreateToken((token) => token + 1); }}><span>Create FQDN resource</span><small>One exact hostname, looked up through a gateway's DNS profile. It allows traffic only to the addresses it resolves to.</small></button></div></div></Modal>;
   if (type === "fqdn") return <div className={shellClass}>{header}{resourceTypeTabs}<FQDNResources key={org.id} orgId={org.id} role={role} createToken={fqdnCreateToken} /><details className="resource-dns-settings" open={typeof window !== "undefined" && ["#private-dns-heading", "#fqdn-enforcement-heading"].includes(window.location.hash)}><summary>DNS configuration</summary><div className="resource-dns-settings-body"><FQDNEnforcementSetting key={"setting-" + org.id} orgId={org.id} role={role} /><PrivateDNSResolvers key={"resolver-" + org.id} orgId={org.id} role={role} /></div></details>{createChooser}</div>;
   if (!authorized) return <div className={shellClass}>{header}{resourceTypeTabs}<p role="alert" className="access-resource-copy">You do not have permission to manage CIDR resources.</p><ErrorText>{error}</ErrorText></div>;
   if (!resources) return <div className={shellClass}>{header}{resourceTypeTabs}{error ? <LoadRetry error={error} onRetry={() => void reload()} /> : <Loading label="Loading resources…" />}</div>;
@@ -163,9 +165,10 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
   const canView = can(role, "fqdn_resource:view");
   const { state } = useAuth();
   const canManage = can(role, "fqdn_resource:manage") && state.status === "authed" && state.user.email_verified && !state.user.must_change_password;
-  const [resources, setResources] = useState<FQDNResource[] | null>(null);
+  const [resources, setResources] = useState<FQDNResourceView[] | null>(null);
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState<FQDNResource | null>(null);
+  const [notice, setNotice] = useState("");
+  const [selected, setSelected] = useState<FQDNResourceView | null>(null);
   const [dialog, setDialog] = useState<"create" | "edit" | "delete" | null>(null);
   const [impact, setImpact] = useState<FQDNResourceImpact | null>(null);
   const [impactResourceId, setImpactResourceId] = useState<string | null>(null);
@@ -203,13 +206,14 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     ]);
     if (!alive.current || sequence !== inventoryRequest.current) return;
     if (!resourceResult.ok) { setError(resourceResult.error); return; }
-    setResources(resourceResult.data as FQDNResource[]);
+    // FQDN-UX-1 D3: archived resources leave the list; their history stays in the audit log.
+    setResources(liveResources(asFQDNResources(resourceResult.data)));
     if (siteResult.ok) setSites(siteResult.data as Site[]); else setError(siteResult.error);
     if (nodeResult.ok) setNodes(nodeResult.data as Node[]); else setError(nodeResult.error);
   }, [canView, orgId]);
   useEffect(() => { void reload(); }, [reload]);
 
-  const openForm = (resource?: FQDNResource) => {
+  const openForm = (resource?: FQDNResourceView) => {
     if (!canManage || operation.current) return;
     const fallbackSite = sites.find((site) => nodes.some((node) => node.status === "active" && node.site_id === site.id));
     const nextSite = resource?.resolver_context?.site_id ?? fallbackSite?.id ?? "";
@@ -220,6 +224,15 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     setSiteId(nextSite); setGatewayId(nextGateway); setResolverConfig(null); setResolverMissing(false); setResolverError(""); setDialog(resource ? "edit" : "create");
   };
   useEffect(() => { if (createToken > 0 && consumedCreate.current !== createToken && canManage && resources !== null) { consumedCreate.current = createToken; openForm(); } }, [createToken, canManage, resources, sites, nodes]);
+  // The detail page's Edit and Archive land here with ?edit= or ?archive=, so both flows stay in one place.
+  const editParam = searchParams.get("edit"), archiveParam = searchParams.get("archive");
+  useEffect(() => {
+    if (resources === null || (!editParam && !archiveParam)) return;
+    const target = resources.find(item => item.id === (editParam ?? archiveParam));
+    const params = new URLSearchParams(searchParams); params.delete("edit"); params.delete("archive"); setSearchParams(params, { replace: true });
+    if (!target || !canManage) return;
+    if (editParam) openForm(target); else void openDelete(target);
+  }, [resources, editParam, archiveParam, canManage]);
   const formGateways = nodes.filter((node) => node.status === "active" && node.site_id === siteId);
   useEffect(() => {
     if (dialog !== "create" && dialog !== "edit") return;
@@ -251,6 +264,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     return () => { resolverRequest.current += 1; };
   }, [dialog, gatewayId, orgId, siteId]);
   const resolverProfileMatch = resolverConfig ? matchResolverProfile(fqdn, resolverConfig) : null;
+  const nameValid = !!name.trim() && withinLimit(name, FQDN_NAME_MAX), labelValid = withinLimit(label, FQDN_LABEL_MAX);
   const parsedLow = portLow === "" ? null : Number(portLow);
   const parsedHigh = portHigh === "" ? null : Number(portHigh);
   const portsValid = (!selected?.application_ipsec_path || (protocol !== "any" && portScope !== "all")) && (protocol === "any" || portScope === "all" || (Number.isInteger(parsedLow) && parsedLow! >= 1 && parsedLow! <= 65535 && (portScope === "single" || (Number.isInteger(parsedHigh) && parsedHigh! >= parsedLow! && parsedHigh! <= 65535))));
@@ -268,7 +282,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     } finally { if (alive.current) setBusy(false); }
   }
   async function save() {
-    if (operation.current || !alive.current || !canManage || !name.trim() || !fqdn.trim() || !portsValid || !siteId || !gatewayId || !resolverConfig || !resolverProfileMatch) return;
+    if (operation.current || !alive.current || !canManage || !nameValid || !labelValid || !fqdn.trim() || !portsValid || !siteId || !gatewayId || !resolverConfig || !resolverProfileMatch) return;
     operation.current = true;
     try {
     const body = {
@@ -294,13 +308,13 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
           body,
         });
         if (previewResult.error || !previewResult.data) {
-          setError(apiErrorMessage(previewResult.error, "Could not preview this FQDN change."));
+          setError(apiErrorMessage(previewResult.error, "Could not check which rules this change affects."));
           return;
         }
         const preview = previewResult.data as FQDNResourceMutationPreview;
         if (!alive.current) return;
         if (!preview.mutation_allowed) {
-          setError(preview.refusal_reason ?? "The server refused this FQDN change.");
+          setError(preview.refusal_reason ?? "This change was refused. Review the rules that use this resource and try again.");
           return;
         }
         ok = await mutate(() => api.PATCH("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}", {
@@ -316,7 +330,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     if (ok) { setDialog(null); await reload(); }
     } finally { operation.current = false; if (alive.current) setBusy(false); }
   }
-  async function openDelete(resource: FQDNResource) {
+  async function openDelete(resource: FQDNResourceView) {
     // The impact endpoint is asynchronous. Keep its result bound to the row
     // that requested it so a late A response can never authorize deleting B.
     selectedIdRef.current = resource.id;
@@ -325,25 +339,34 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     if (!alive.current || selectedIdRef.current !== resource.id) return;
     if (result.ok) {
       const next = result.data as FQDNResourceImpact;
-      if (!Number.isInteger(next.referencing_rule_count) || next.referencing_rule_count < 0 || typeof next.generation_withdrawal_required !== "boolean" || !Array.isArray(next.referencing_rule_ids)) { setImpactError("The server did not return a complete deletion impact. Retry before deleting."); return; }
+      if (!Number.isInteger(next.referencing_rule_count) || next.referencing_rule_count < 0 || !Array.isArray(next.referencing_rule_ids)) { setImpactError("Could not check which rules use this resource. Retry before continuing."); return; }
       setImpact(next); setImpactResourceId(resource.id);
     } else setImpactError(result.error);
   }
-  const detailTarget = (resource: FQDNResource) => ({ pathname: `/access/resources/fqdn/${resource.id}`, search: location.search, state: { from: `${location.pathname}${location.search}` } });
-  function openDetail(resource: FQDNResource) {
+  const detailTarget = (resource: FQDNResourceView) => ({ pathname: `/access/resources/fqdn/${resource.id}`, search: location.search, state: { from: `${location.pathname}${location.search}` } });
+  function openDetail(resource: FQDNResourceView) {
     navigate(detailTarget(resource));
   }
+  // FQDN-UX-1 D3: the same DELETE archives a resource with history. A resource still used by a rule is
+  // refused, with those rules named; a live resolved set no longer blocks, because archive withdraws it.
   async function remove() {
-    if (operation.current || !alive.current || !canManage || !selected || !impact || impactResourceId !== selected.id || impact.referencing_rule_count !== 0 || impact.generation_withdrawal_required !== false) return;
+    if (operation.current || !alive.current || !canManage || !selected || !impact || impactResourceId !== selected.id || impact.referencing_rule_count !== 0) return;
     operation.current = true;
+    const target = selected;
+    setBusy(true); setError(""); setNotice("");
     try {
-    const ok = await mutate(() => api.DELETE("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}", { params: { path: { orgId, resourceId: selected.id } } }), "Could not delete the FQDN resource.");
-    if (ok) { selectedIdRef.current = null; setDialog(null); setSelected(null); setImpactResourceId(null); await reload(); }
-    } finally { operation.current = false; }
+      const result = await api.DELETE("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}", { params: { path: { orgId, resourceId: target.id } } });
+      if (!alive.current) return;
+      if (result.error) { setError(apiErrorMessage(result.error, hasHistory(target) ? "Could not archive this resource." : "Could not delete this resource.")); return; }
+      selectedIdRef.current = null; setDialog(null); setSelected(null); setImpactResourceId(null);
+      setNotice(archivedFromDelete(result.data) ? `${target.name} was archived. Its history stays in the audit log, and the hostname can be used again.` : `${target.name} was deleted.`);
+      await reload();
+    } catch { if (alive.current) setError("Could not reach the API. The change was not confirmed; refresh before trying again."); }
+    finally { operation.current = false; if (alive.current) setBusy(false); }
   }
-  if (!canView) return <div><h2 id="fqdn-resources-heading" className="sr-only">FQDN resources</h2><p role="alert" className="access-resource-copy">FQDN resources are unavailable because your role lacks <code>fqdn_resource:view</code>. Owners and admins currently receive this permission.</p></div>;
+  if (!canView) return <div><h2 id="fqdn-resources-heading" className="sr-only">FQDN resources</h2><p role="alert" className="access-resource-copy">Your role cannot see FQDN resources. Owners, admins, network admins and auditors can see them; owners, admins and network admins can change them.</p></div>;
   const q = (searchParams.get("q") ?? "").trim();
-  const status = ["all", "draft", "unconfigured", "resolving", "healthy", "stale", "failed", "nxdomain"].includes(searchParams.get("status") ?? "") ? searchParams.get("status")! : "all";
+  const status = (stateFilterValues as string[]).includes(searchParams.get("status") ?? "") ? searchParams.get("status")! : "all";
   const sort = ["name", "state", "fqdn"].includes(searchParams.get("sort") ?? "") ? searchParams.get("sort")! : "name";
   const dir = searchParams.get("dir") === "desc" ? "desc" : "asc";
   const updateQuery = (next: Record<string, string>) => {
@@ -354,7 +377,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     params.set("type", "fqdn");
     setSearchParams(params);
   };
-  const filtered = (resources ?? []).filter((resource) => `${resource.name} ${resource.fqdn} ${resource.state}`.toLowerCase().includes(q.toLowerCase()) && (status === "all" || resource.state === status)).sort((a, b) => {
+  const filtered = (resources ?? []).filter((resource) => `${resource.name} ${resource.fqdn} ${stateLabel(resource.state)}`.toLowerCase().includes(q.toLowerCase()) && (status === "all" || resource.state === status)).sort((a, b) => {
     const left = sort === "state" ? a.state : sort === "fqdn" ? a.fqdn : a.name;
     const right = sort === "state" ? b.state : sort === "fqdn" ? b.fqdn : b.name;
     return left.localeCompare(right) * (dir === "desc" ? -1 : 1);
@@ -365,34 +388,39 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
   return <section aria-labelledby="fqdn-resources-heading" className="access-resource-content"><h2 id="fqdn-resources-heading" className="sr-only">FQDN resources</h2>
     {!canManage && <p className="access-resource-context">Read only</p>}
     {resources !== null && <ErrorText>{error}</ErrorText>}
+    {notice && <p role="status" className="access-resource-context">{notice}</p>}
+    {resources?.some(item => item.state === "waiting_for_feature") && <div role="note" className="flex flex-wrap items-center justify-between gap-3 rounded-inset border border-line p-3 text-sm"><p className="text-ink-tertiary">FQDN access is off, so no hostname is looked up and these resources allow no traffic.</p><FQDNEnforcementSetting key={"trigger-" + orgId} orgId={orgId} role={role} trigger canEdit={canManage} /></div>}
     {resources === null ? error ? <LoadRetry error={`Could not load FQDN resources: ${error}`} onRetry={() => void reload()} /> : <Loading label="Loading FQDN resources…" /> : <>
-      {resources.length > 0 && <div className="access-resource-toolbar"><Input aria-label="Search FQDN resources" value={q} placeholder="Search name or hostname" onChange={(event) => { setPage(1); updateQuery({ q: event.target.value }); }} /><div className="access-resource-actions"><Select width="auto" aria-label="FQDN status" value={status} onChange={(event) => { setPage(1); updateQuery({ status: event.target.value }); }}><option value="all">All states</option>{["draft", "unconfigured", "resolving", "healthy", "stale", "failed", "nxdomain"].map((value) => <option key={value} value={value}>{value}</option>)}</Select><Select width="auto" aria-label="Sort FQDN resources" value={sort} onChange={(event) => { setPage(1); updateQuery({ sort: event.target.value }); }}><option value="name">Name</option><option value="fqdn">Hostname</option><option value="state">State</option></Select><Select width="auto" aria-label="Sort direction" value={dir} onChange={(event) => { setPage(1); updateQuery({ dir: event.target.value }); }}><option value="asc">Ascending</option><option value="desc">Descending</option></Select><RefreshButton label="Refresh" disabled={busy} onClick={() => void reload()} /></div></div>}
-      <DataTable variant="flat" caption="FQDN resources inventory" rows={visible} rowKey={(resource) => resource.id} failed={false} filterable={false} pageSize={0} empty={<AppAccessEmptyState icon={null} title={resources.length === 0 ? "No FQDN resources yet" : "No matching FQDN resources"} description={resources.length === 0 ? "Configure private DNS, then create hostnames that inherit the resolver path." : "Try another hostname or state."} action={resources.length === 0 && canManage ? <a className="access-resource-link" href="#private-dns-heading">Configure private DNS resolver</a> : q || status !== "all" ? <Button variant="ghost" onClick={() => { setPage(1); updateQuery({ q: "", status: "all" }); }}>Clear filters</Button> : undefined} />} columns={[
+      {resources.length > 0 && <div className="access-resource-toolbar"><Input aria-label="Search FQDN resources" value={q} placeholder="Search name or hostname" onChange={(event) => { setPage(1); updateQuery({ q: event.target.value }); }} /><div className="access-resource-actions"><Select width="auto" aria-label="FQDN status" value={status} onChange={(event) => { setPage(1); updateQuery({ status: event.target.value }); }}><option value="all">All states</option>{stateFilterValues.map((value) => <option key={value} value={value}>{stateLabel(value)}</option>)}</Select><Select width="auto" aria-label="Sort FQDN resources" value={sort} onChange={(event) => { setPage(1); updateQuery({ sort: event.target.value }); }}><option value="name">Name</option><option value="fqdn">Hostname</option><option value="state">State</option></Select><Select width="auto" aria-label="Sort direction" value={dir} onChange={(event) => { setPage(1); updateQuery({ dir: event.target.value }); }}><option value="asc">Ascending</option><option value="desc">Descending</option></Select><RefreshButton label="Refresh" disabled={busy} onClick={() => void reload()} /></div></div>}
+      <DataTable variant="flat" caption="FQDN resources inventory" rows={visible} rowKey={(resource) => resource.id} failed={false} filterable={false} pageSize={0} empty={<AppAccessEmptyState icon={null} title={resources.length === 0 ? "No FQDN resources yet" : "No matching FQDN resources"} description={resources.length === 0 ? "Set up a DNS profile on a gateway, then add the hostnames people need to reach." : "Try another hostname or state."} action={resources.length === 0 && canManage ? <a className="access-resource-link" href="#private-dns-heading">Configure private DNS resolver</a> : q || status !== "all" ? <Button variant="ghost" onClick={() => { setPage(1); updateQuery({ q: "", status: "all" }); }}>Clear filters</Button> : undefined} />} columns={[
         { key: "name", header: "Resource", cell: (resource) => <div className="access-resource-cell"><button className="access-resource-name" onClick={() => openDetail(resource)}>{resource.name}</button><small>{resource.fqdn} · {fqdnPortScope(resource)}</small></div> },
-        { key: "context", header: "Resolver path", cell: (resource) => <div className="access-resource-cell">{resource.resolver_context ? <><span>{resource.resolver_context.site_name}</span><small>{resource.resolver_context.gateway_name}</small></> : "Unbound draft"}</div> },
-        { key: "state", header: "State", cell: (resource) => <div className="access-resource-cell"><StateBadge state={resource.state} />{resource.state === "healthy" && <small>{resource.answer_count} active answers</small>}</div> },
-        { key: "actions", header: "Actions", cell: (resource) => <AppAccessRowMenu label={`Actions for ${resource.name}`} actions={[{ key: "view", label: `View ${resource.name}`, onSelect: () => openDetail(resource) }, ...(canManage ? [{ key: "edit", label: `Edit ${resource.name}`, disabledReason: busy ? "Wait for the current action." : undefined, onSelect: () => openForm(resource) }, { key: "delete", label: `Delete ${resource.name}`, danger: true, disabledReason: busy ? "Wait for the current action." : undefined, onSelect: () => { void openDelete(resource); } }] : [])]} /> },
+        { key: "context", header: "Looked up by", cell: (resource) => <div className="access-resource-cell">{resource.resolver_context ? <><span>{resource.resolver_context.site_name}</span><small>{resource.resolver_context.gateway_name}</small></> : "No site yet"}</div> },
+        { key: "state", header: "State", cell: (resource) => <div className="access-resource-cell"><StateBadge state={resource.state} />{resource.state === "healthy" ? <><small>{resource.answer_count} resolved {resource.answer_count === 1 ? "address" : "addresses"}</small>{resolvedThrough(resource, false) && <small>{resolvedThrough(resource, false)}</small>}{graceUntil(resource) && <small className="text-warn">{graceSentence(graceUntil(resource)!)}</small>}{partiallyDropped(resource) && <small className="text-warn">{droppedSentence(resource.dropped_addresses)}</small>}</> : <small>{nextStep(resource)}</small>}</div> },
+        { key: "actions", header: "Actions", cell: (resource) => <AppAccessRowMenu label={`Actions for ${resource.name}`} actions={[{ key: "view", label: `View ${resource.name}`, onSelect: () => openDetail(resource) }, ...(canManage ? [{ key: "edit", label: `Edit ${resource.name}`, disabledReason: busy ? "Wait for the current action." : undefined, onSelect: () => openForm(resource) }, { key: "delete", label: `${hasHistory(resource) ? "Archive" : "Delete"} ${resource.name}`, danger: true, disabledReason: busy ? "Wait for the current action." : undefined, onSelect: () => { void openDelete(resource); } }] : [])]} /> },
       ]} />
       <AppAccessPagination maxOffset={null} page={currentPage} pageSize={pageSize} count={visible.length} hasNext={currentPage * pageSize < filtered.length} busy={busy} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
-      <details className="access-resource-help"><summary>How FQDN resources authorize traffic</summary><p>Only a current, healthy generation can authorize traffic. Hostnames inherit the most-specific active resolver profile; unmatched names fail closed. Select this destination from <Link className="access-resource-link" to="/access">Access Rules</Link>. DNS addresses, audit entries, and diagnostics depend on the server projection.</p></details>
+      <details className="access-resource-help"><summary>How FQDN resources allow traffic</summary><p>A hostname allows traffic only to the addresses it currently resolves to, and only inside the site's approved ranges. It uses the DNS profile with the closest matching zone; a hostname no profile matches is never looked up. FQDN access and Zero Trust enforcement must both be on. Choose this resource as a destination in <Link className="access-resource-link" to="/access">Access Rules</Link>.</p></details>
     </>}
     {canManage && (dialog === "create" || dialog === "edit") && <Modal
       title={dialog === "edit" ? "Edit FQDN resource" : "Create FQDN resource"}
       placement="right" size="enrollment" showClose onDismiss={closeForm}
       actions={<>
         <Button variant="ghost" disabled={busy} onClick={closeForm}>Cancel</Button>
-        <Button disabled={busy || resolverLoading || !resolverConfig || !resolverProfileMatch || !name.trim() || !fqdn.trim() || !portsValid} onClick={() => void save()}>
+        <Button disabled={busy || resolverLoading || !resolverConfig || !resolverProfileMatch || !nameValid || !labelValid || !fqdn.trim() || !portsValid} onClick={() => void save()}>
           {dialog === "edit" ? "Save resource" : "Create resource"}
         </Button>
       </>}
     ><div className="access-resource-editor">
-      <p>One exact hostname, using the selected Site and Gateway’s active private resolver.</p>
+      <p>One exact hostname, looked up through the DNS profile of the site and gateway you choose.</p>
       <ErrorText>{error}</ErrorText>
+      <ZeroTrustRequirement orgId={orgId} role={role} />
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-ink-heading">Identity</legend>
-        <Field label="Name"><Input disabled={busy} value={name} autoFocus onChange={(event) => setName(event.target.value)} /></Field>
+        <Field label="Name" help={<span className="text-xs text-ink-tertiary">{`Up to ${FQDN_NAME_MAX} characters.`}</span>}><Input disabled={busy} value={name} maxLength={FQDN_NAME_MAX} autoFocus onChange={(event) => setName(event.target.value)} /></Field>
+        {!withinLimit(name, FQDN_NAME_MAX) && <ErrorText>{`The name can be up to ${FQDN_NAME_MAX} characters.`}</ErrorText>}
         <Field label="Exact hostname"><Input disabled={busy} value={fqdn} placeholder="orders.internal.example.com" onChange={(event) => setFqdn(event.target.value)} /></Field>
-        <Field label="Description (optional)"><Input disabled={busy} value={label} onChange={(event) => setLabel(event.target.value)} /></Field>
+        <Field label="Description (optional)" help={<span className="text-xs text-ink-tertiary">{`Up to ${FQDN_LABEL_MAX} characters.`}</span>}><Input disabled={busy} value={label} maxLength={FQDN_LABEL_MAX} onChange={(event) => setLabel(event.target.value)} /></Field>
+        {!labelValid && <ErrorText>{`The description can be up to ${FQDN_LABEL_MAX} characters.`}</ErrorText>}
       </fieldset>
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-ink-heading">Access scope</legend>
@@ -414,28 +442,36 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-ink-heading">Private DNS path</legend>
         {selected?.application_ipsec_path && <p className="text-xs text-ink-tertiary">This resource keeps its selected site-to-site application connection. Manage the connection and DNS record from its network's DNS editor.</p>}
+        {selected && hasHistory(selected) && <p className="text-xs text-ink-tertiary">Changing the hostname, ports or gateway replaces the resolved addresses. The rules that use this resource are checked before the change is saved.</p>}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Site"><Select disabled={busy || !!selected?.application_ipsec_path} value={siteId} onChange={(event) => setSiteId(event.target.value)}><option value="">Select a Site</option>{sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</Select></Field>
           <Field label="Gateway"><Select value={gatewayId} disabled={busy || !siteId || !!selected?.application_ipsec_path} onChange={(event) => setGatewayId(event.target.value)}><option value="">Select a Gateway</option>{formGateways.map((gateway) => <option key={gateway.id} value={gateway.id}>{gateway.name}</option>)}</Select></Field>
         </div>
-        {resolverLoading ? <Loading label="Finding the inherited resolver…" /> : resolverError ? <div><ErrorText>{resolverError}</ErrorText></div> : resolverConfig ? resolverProfileMatch ? <div className="access-resource-copy">
-          <div className="flex items-center gap-3"><div><p className="font-medium text-ink-heading">{providerName(resolverProfileMatch.profile.provider_hint)} resolver selected automatically</p><p className="text-xs text-ink-tertiary">Profile {resolverProfileMatch.profile.name} · {resolverProfileMatch.matchedSuffix ? `matches ${resolverProfileMatch.matchedSuffix}` : "legacy catch-all"} · active version {resolverConfig.version} · {resolverProfileMatch.profile.endpoints.length} {resolverProfileMatch.profile.endpoints.length === 1 ? "endpoint" : "endpoints"}</p></div></div>
-        </div> : fqdn.trim() ? <div role="alert" className="rounded-md border border-danger/50 bg-danger/5 p-3 text-sm"><p className="font-medium text-danger">No resolver profile matches this hostname.</p><p className="mt-1 text-ink-tertiary">Fail closed: no DNS request will be sent. Add a matching DNS zone suffix or choose another Site and Gateway.</p></div> : <p className="text-xs text-ink-tertiary">Enter an exact hostname to select its most-specific resolver profile.</p> : resolverMissing ? <div role="alert" className="rounded-md border border-dashed border-line p-3 text-sm text-ink-tertiary">
-          <p>No active private DNS resolver is configured for this path.</p>
+        {siteId && formGateways.length === 0 ? <div role="alert" className="rounded-md border border-dashed border-line p-3 text-sm text-ink-tertiary"><p>{sites.find(item => item.id === siteId)?.name ?? "This site"} has no gateway yet, so nothing can be looked up there.</p><Link className="access-resource-link" to="/gateways?enroll=1">Enroll a gateway</Link></div> : resolverLoading ? <Loading label="Finding the DNS profile…" /> : resolverError ? <div><ErrorText>{resolverError}</ErrorText></div> : resolverConfig ? resolverProfileMatch ? <div className="access-resource-copy">
+          <div className="flex items-center gap-3"><div><p className="font-medium text-ink-heading">{providerName(resolverProfileMatch.profile.provider_hint)} resolver selected automatically</p><p className="text-xs text-ink-tertiary">Profile {resolverProfileMatch.profile.name} · {resolverProfileMatch.matchedSuffix ? `matches ${resolverProfileMatch.matchedSuffix}` : "legacy catch-all"} · version {resolverConfig.version} · {resolverProfileMatch.profile.endpoints.length} {resolverProfileMatch.profile.endpoints.length === 1 ? "endpoint" : "endpoints"}</p></div></div>
+        </div> : fqdn.trim() ? <div role="alert" className="rounded-md border border-danger/50 bg-danger/5 p-3 text-sm"><p className="font-medium text-danger">No resolver profile matches this hostname.</p><p className="mt-1 text-ink-tertiary">Fail closed: no DNS request will be sent. Add a matching DNS zone suffix to a profile, or choose another site and gateway.</p></div> : <p className="text-xs text-ink-tertiary">Enter an exact hostname to select its most-specific resolver profile.</p> : resolverMissing ? <div role="alert" className="rounded-md border border-dashed border-line p-3 text-sm text-ink-tertiary">
+          <p>This gateway has no DNS profile yet. Add one, then come back to create the resource.</p>
           <Button size="sm" variant="ghost" onClick={() => { setDialog(null); const heading = document.getElementById("private-dns-heading"); const settings = heading?.closest("details"); if (settings) settings.open = true; heading?.scrollIntoView({ behavior: "smooth" }); }}>Configure private DNS resolver</Button>
         </div> : <p className="text-xs text-ink-tertiary">Select a Site and Gateway. The matching active resolver will be reused automatically.</p>}
       </fieldset>
     </div></Modal>}
-    {canManage && dialog === "delete" && selected && <Modal title="Delete FQDN resource?" danger showClose onDismiss={() => { if (!busy) { selectedIdRef.current = null; setDialog(null); } }} actions={<><Button variant="ghost" disabled={busy} onClick={() => { selectedIdRef.current = null; setDialog(null); }}>Cancel</Button><Button variant="danger" disabled={busy || !impact || impactResourceId !== selected.id || impact.referencing_rule_count !== 0 || impact.generation_withdrawal_required !== false} onClick={() => void remove()}>Delete FQDN resource</Button></>}><div className="space-y-3 text-cell text-ink-tertiary"><ErrorText>{error}</ErrorText>{impactError ? <LoadRetry error={`Server deletion impact could not be loaded: ${impactError}`} onRetry={() => void openDelete(selected)} /> : !impact || impactResourceId !== selected.id ? <p role="status">Loading server-computed deletion impact…</p> : <><p>Server impact: {impact.referencing_rule_count} referencing {impact.referencing_rule_count === 1 ? "rule" : "rules"}; {impact.generation_withdrawal_required ? "a live generation must be withdrawn." : "no live generation needs withdrawal."} {impact.referencing_rule_count > 0 || impact.generation_withdrawal_required ? "Deletion is unavailable until the server-reported impact is cleared." : "If deletion succeeds, recovery requires recreating this resource; immutable generation history may still prevent deletion."}</p><p>Referencing rule identities: {impact.referencing_rule_ids.length ? impact.referencing_rule_ids.join(", ") : "none"}. <Link className="text-accent-400 hover:underline" to="/access">Review referenced rules in Access Rules</Link>.</p></>}</div></Modal>}
+    {canManage && dialog === "delete" && selected && (() => {
+      const archiving = hasHistory(selected), verb = archiving ? "Archive" : "Delete";
+      const ready = !!impact && impactResourceId === selected.id;
+      const close = () => { if (!busy) { selectedIdRef.current = null; setDialog(null); } };
+      return <Modal title={`${verb} ${selected.name}?`} danger showClose onDismiss={close} actions={<><Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button variant="danger" disabled={busy || !ready || impact!.referencing_rule_count !== 0} onClick={() => void remove()}>{busy ? "Saving…" : `${verb} resource`}</Button></>}><div className="space-y-3 text-cell text-ink-tertiary"><ErrorText>{error}</ErrorText>
+        <p>{archiving ? "This resource has history. Archiving stops its lookups and removes it from lists and pickers. Its history stays in the audit log, and the hostname can be used for a new resource." : "This resource has no history, so it is deleted."}</p>
+        {impactError ? <LoadRetry error={`Could not check which rules use this resource: ${impactError}`} onRetry={() => void openDelete(selected)} /> : !ready ? <p role="status">Checking which rules use this resource…</p> : impact!.referencing_rule_count === 0 ? <p>No rules use this resource.</p> : <><p role="alert">{impact!.referencing_rule_count} {impact!.referencing_rule_count === 1 ? "rule uses" : "rules use"} this resource. Remove or change {impact!.referencing_rule_count === 1 ? "it" : "them"} first:</p><FQDNRuleNames orgId={orgId} ids={impact!.referencing_rule_ids} truncated={impact!.rule_ids_truncated} /></>}
+      </div></Modal>;
+    })()}
   </section>;
 }
 
-function StateBadge({ state }: { state: FQDNResource["state"] }) {
-  const copy: Record<FQDNResource["state"], string> = { draft: "Draft, unbound, no authorization", unconfigured: "Unconfigured, resolver context needs configuration", resolving: "Resolving, awaiting server result", healthy: "Healthy, active generation", stale: "Stale, last result is not current", failed: "Failed, no usable result", nxdomain: "NXDOMAIN, hostname absent" };
-  return <span aria-label={copy[state]} className="text-xs text-ink-tertiary">{state === "nxdomain" ? "NXDOMAIN" : state}</span>;
+function StateBadge({ state }: { state: FQDNResourceState }) {
+  return <span className="text-xs font-medium text-ink-heading">{stateLabel(state)}</span>;
 }
 
-function fqdnPortScope(resource: FQDNResource) {
+function fqdnPortScope(resource: Pick<FQDNResource, "protocol" | "port_low" | "port_high">) {
   if (resource.protocol === "any" || resource.port_low == null) return resource.protocol === "any" ? "Any protocol, all ports" : `${resource.protocol.toUpperCase()}, all ports`;
   if (resource.port_high == null || resource.port_high === resource.port_low) return `${resource.protocol.toUpperCase()} port ${resource.port_low}`;
   return `${resource.protocol.toUpperCase()} ports ${resource.port_low}–${resource.port_high}`;
@@ -460,7 +496,7 @@ function FQDNResourceDetailWorkspace() {
   const [membershipOrgId, setMembershipOrgId] = useState<string | null>(null);
   const [membershipError, setMembershipError] = useState("");
   const [membershipAttempt, setMembershipAttempt] = useState(0);
-  const [resources, setResources] = useState<FQDNResource[] | null>(null);
+  const [resources, setResources] = useState<FQDNResourceView[] | null>(null);
   const [impact, setImpact] = useState<FQDNResourceImpact | null>(null);
   const [error, setError] = useState("");
   // A list and its impact are one detail workspace request.  Keep both the
@@ -484,8 +520,9 @@ function FQDNResourceDetailWorkspace() {
     const result = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/fqdn-resources", { params: { path: { orgId: org.id } } }));
     if (!isCurrent()) return;
     if (!result.ok) { setError(result.error); return; }
-    const found = (result.data as FQDNResource[]).find((candidate) => candidate.id === resourceId);
-    setResources(result.data as FQDNResource[]);
+    const live = liveResources(asFQDNResources(result.data));
+    const found = live.find((candidate) => candidate.id === resourceId);
+    setResources(live);
     if (!found || !resourceId) return;
     const impactResult = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/fqdn-resources/{resourceId}/impact", { params: { path: { orgId: org.id, resourceId } } }));
     if (!isCurrent()) return;
@@ -516,17 +553,24 @@ function FQDNResourceDetailWorkspace() {
   if (!can(role, "fqdn_resource:view")) return <div className={shellClass}>{header}<p role="alert" className="access-resource-copy">You do not have permission to view FQDN resources.</p><Link className="access-resource-link" to={back}>Back to Resources</Link></div>;
   if (resources === null) return <div className={shellClass}>{header}<Loading label="Loading FQDN resource…" /></div>;
   if (!resource) return <div className={shellClass}>{header}<p role="alert" className="access-resource-copy">This FQDN resource is unavailable or no longer exists in the current organization.</p><Link className="access-resource-link" to={back}>Back to Resources</Link></div>;
+  const canManage = can(role, "fqdn_resource:manage") && state.status === "authed" && state.user.email_verified && !state.user.must_change_password;
+  const listLink = (param: "edit" | "archive") => { const params = new URLSearchParams(back.split("?")[1] ?? ""); params.set("type", "fqdn"); params.set(param, resource.id); return `/access/resources?${params.toString()}`; };
+  const verb = hasHistory(resource) ? "Archive" : "Delete";
   return <div className={shellClass}>
     <AccessTabRail includeKubernetesScopes={can(role, "k8s_scope:view") && can(role, "policy:view")} />
     <nav aria-label="Breadcrumb" className="access-resource-breadcrumb"><Link to={back}>Resources</Link><span aria-hidden="true">/</span><span aria-current="page">{resource.name}</span></nav>
-    <PageHeader title={resource.name} subtitle={resource.fqdn} actions={<RefreshButton label="Refresh resource" onClick={() => void reload()} />} />
+    <PageHeader title={resource.name} subtitle={resource.fqdn} actions={<div className="access-resource-actions">{canManage && <><Link className="access-resource-link" to={listLink("edit")}>Edit</Link><Link className="access-resource-link" aria-label={verb} to={listLink("archive")}>{verb}</Link></>}<RefreshButton label="Refresh resource" onClick={() => void reload()} /></div>} />
     <section aria-label="FQDN resource details" className="access-resource-content">
-      <ResourceSummary title="Resolver settings" actions={<div className="access-resource-actions"><StateBadge state={resource.state} /><span className="access-resource-context">{fqdnPortScope(resource)}</span></div>} footer={<Button variant="ghost" onClick={() => navigate(back)}>Back to Resources</Button>}><div className="access-resource-detail-content">
-      <p className="access-resource-copy">{nextAction(resource)}</p>
-      {(resource.state === "draft" || resource.state === "unconfigured") && <Link className="access-resource-link" to="/access/resources?type=fqdn#private-dns-heading">Review Sites and resolver settings</Link>}
-      <dl className="access-resource-facts tnx-resource-facts tnx-resource-facts-three"><DetailFact label="Resolver authority" value={resource.resolver_context ? `${resource.resolver_context.site_name} / ${resource.resolver_context.gateway_name}` : "Unbound draft, cannot compile or authorize traffic"} /><DetailFact label="Generation" value={resource.generation == null ? "Unavailable, no active generation" : String(resource.generation)} /><DetailFact label="Answer summary" value={resource.state === "healthy" ? `${resource.answer_count} active answers` : "No active answers"} /></dl>
-      <div className="access-resource-copy"><h2 className="sr-only">Rule impact and audit</h2>{impact ? <p>{impact.referencing_rule_count === 0 ? "No access rules currently reference this resource." : `${impact.referencing_rule_count} access ${impact.referencing_rule_count === 1 ? "rule references" : "rules reference"} this resource.`}</p> : <p role="status">Loading deletion impact…</p>}<div className="access-resource-actions"><Link className="access-resource-link" to="/access">Review Access Rules</Link><Link className="access-resource-link" to="/audit">Audit log</Link></div></div>
-      <details className="access-resource-help"><summary>Resolver timing</summary><dl className="access-resource-facts tnx-resource-facts tnx-resource-facts-three"><DetailFact label="Effective TTL" value={resource.effective_ttl_seconds == null ? "Not available" : `${resource.effective_ttl_seconds} seconds`} /><DetailFact label="Last refresh" value={resource.refreshed_at ?? "Not available"} /><DetailFact label="Last good" value={resource.last_good_at ?? "Not available"} /></dl></details></div></ResourceSummary>
+      <ResourceSummary title="Lookup and access" actions={<div className="access-resource-actions"><StateBadge state={resource.state} /><span className="access-resource-context">{fqdnPortScope(resource)}</span></div>} footer={<Button variant="ghost" onClick={() => navigate(back)}>Back to Resources</Button>}><div className="access-resource-detail-content">
+      <p className="access-resource-copy">{nextStep(resource)}</p>
+      {resolvedThrough(resource, true) && <p className="access-resource-copy">{resolvedThrough(resource, true)}</p>}
+      {graceUntil(resource) && <p role="status" className="access-resource-copy text-warn">{graceSentence(graceUntil(resource)!)}</p>}
+      {partiallyDropped(resource) && <p role="status" className="access-resource-copy text-warn">{droppedSentence(resource.dropped_addresses)}</p>}
+      {resource.state === "waiting_for_feature" && <FQDNEnforcementSetting orgId={org.id} role={role} trigger canEdit={canManage} />}
+      {(resource.state === "draft" || resource.state === "unconfigured") && <Link className="access-resource-link" to="/access/resources?type=fqdn#private-dns-heading">Review DNS profiles</Link>}
+      <dl className="access-resource-facts tnx-resource-facts tnx-resource-facts-three"><DetailFact label="Looked up by" value={resource.resolver_context ? `${resource.resolver_context.site_name} / ${resource.resolver_context.gateway_name}` : "No site or gateway yet, so it allows no traffic"} /><DetailFact label="Resolved addresses" value={resource.state === "healthy" ? `${resource.answer_count} ${resource.answer_count === 1 ? "address" : "addresses"}` : "None in use"} /><DetailFact label="Last lookup" value={readableTime(resource.refreshed_at)} /></dl>
+      <div className="access-resource-copy"><h2 className="text-sm font-semibold text-ink-heading">Rules that use this resource</h2>{impact ? impact.referencing_rule_count === 0 ? <p>No access rules use this resource.</p> : <><p>{impact.referencing_rule_count} access {impact.referencing_rule_count === 1 ? "rule uses" : "rules use"} this resource.</p><FQDNRuleNames orgId={org.id} ids={impact.referencing_rule_ids} truncated={impact.rule_ids_truncated} /></> : <p role="status">Checking which rules use this resource…</p>}<div className="access-resource-actions"><Link className="access-resource-link" to="/access">Review Access Rules</Link><Link className="access-resource-link" to="/audit">Audit log</Link></div></div>
+      <details className="access-resource-help"><summary>Lookup timing</summary><dl className="access-resource-facts tnx-resource-facts tnx-resource-facts-three"><DetailFact label="Answer lifetime" value={resource.effective_ttl_seconds == null ? "Not available" : `${resource.effective_ttl_seconds} seconds`} /><DetailFact label="Last lookup" value={readableTime(resource.refreshed_at)} title={resource.refreshed_at ?? undefined} /><DetailFact label="Last good lookup" value={readableTime(resource.last_good_at)} title={resource.last_good_at ?? undefined} /></dl></details></div></ResourceSummary>
     </section>
   </div>;
 }
@@ -537,16 +581,6 @@ function resourcePortScope(resource: Resource) {
   return `${resource.protocol.toUpperCase()} ports ${resource.port_low}–${resource.port_high}`;
 }
 
-function DetailFact({ label, value }: { label: string; value: string }) {
-  return <div><dt className="text-xs text-ink-tertiary">{label}</dt><dd className="mt-1 text-cell text-ink-heading">{value}</dd></div>;
-}
-
-function nextAction(resource: FQDNResource) {
-  if (resource.state === "draft") return "This unbound draft cannot authorize traffic. Configure its resolver path before relying on this destination.";
-  if (resource.state === "unconfigured") return "The selected resolver needs configuration before this resource can authorize traffic.";
-  if (resource.state === "resolving") return "Await the next server-reported resolution result.";
-  if (resource.state === "healthy") return "Review referencing rules before changing this destination.";
-  if (resource.state === "stale") return "Treat prior answers as not current and investigate resolver freshness.";
-  if (resource.state === "nxdomain") return "Verify the exact hostname and authoritative resolver context.";
-  return "Investigate the server-reported resolver failure before relying on this destination.";
+function DetailFact({ label, value, title }: { label: string; value: string; title?: string }) {
+  return <div><dt className="text-xs text-ink-tertiary">{label}</dt><dd className="mt-1 text-cell text-ink-heading" title={title}>{value}</dd></div>;
 }

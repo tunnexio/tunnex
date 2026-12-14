@@ -74,6 +74,7 @@ let groupsForTest = [
 ];
 let resourcesForTest: Array<{ id: string; name: string; cidr?: string; protocol?: string; port_low?: number | null; port_high?: number | null }> = [{ id: "res1", name: "10.0.0.0/24" }];
 let fqdnResourcesForTest: Array<Record<string, unknown>> = [];
+let fqdnSettingEnabled = true;
 let servicesForTest: Array<Record<string, unknown>> = [];
 let resourceReadsFail = false;
 let sitesForTest: Array<{ id: string; name: string }> = [];
@@ -146,6 +147,7 @@ vi.mock("../src/lib/api", async () => {
         if (path.endsWith("/groups")) return { data: groupsForTest };
         if (path.endsWith("/resources")) return resourceReadsFail ? { error: { error: { message: "resource inventory unavailable" } } } : { data: resourcesForTest };
         if (path.endsWith("/k8s/services")) return { data: servicesForTest };
+        if (path.endsWith("/fqdn-resources/setting")) return { data: { enabled: fqdnSettingEnabled } };
         if (path.endsWith("/fqdn-resources")) return { data: fqdnResourcesForTest };
         if (path.endsWith("/sites")) return { data: sitesForTest };
         if (path.endsWith("/agents")) {
@@ -215,6 +217,7 @@ beforeEach(() => {
   ];
   resourcesForTest = [{ id: "res1", name: "10.0.0.0/24" }];
   fqdnResourcesForTest = [];
+  fqdnSettingEnabled = true;
   servicesForTest = [];
   resourceReadsFail = false;
   sitesForTest = [];
@@ -603,6 +606,27 @@ describe("Access — F06 agent sources are first-class", () => {
   });
 });
 
+describe("Access — FQDN-UX-1 D15 rule builder guidance", () => {
+  it("warns when FQDN access or Zero Trust enforcement is off and leaves archived resources out of the picker", async () => {
+    mode = "off";
+    fqdnSettingEnabled = false;
+    fqdnResourcesForTest = [
+      { id: "fqdn-1", name: "Orders API", fqdn: "orders.example.com", state: "healthy" },
+      { id: "fqdn-2", name: "Retired API", fqdn: "retired.example.com", state: "healthy", archived_at: "2026-12-14T10:00:00Z" },
+    ];
+    withAuth(<Access />);
+    const dialog = await openAddRule();
+    fireEvent.focus(within(dialog).getByRole("combobox", { name: "Destination" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Orders API/ }));
+    const warning = await within(dialog).findByTestId("fqdn-rule-warning");
+    await waitFor(() => expect(warning.textContent).toMatch(/FQDN access is off/));
+    await waitFor(() => expect(warning.textContent).toMatch(/Zero Trust enforcement is off/));
+    expect(warning.textContent).not.toMatch(/generation/i);
+    fireEvent.focus(within(dialog).getByRole("combobox", { name: "Destination" }));
+    expect(within(dialog).queryByRole("button", { name: /Retired API/ })).toBeNull();
+  });
+});
+
 describe("Access — FQDN destination status is the server projection", () => {
   it("renders the FQDN name and generation-pending no-traffic status from the server projection", async () => {
     rulesForTest = [{
@@ -617,7 +641,7 @@ describe("Access — FQDN destination status is the server projection", () => {
     fqdnResourcesForTest = [{ id: "fqdn-1", name: "Orders API", fqdn: "orders.example.com", state: "healthy" }];
     withAuth(<Access />);
     expect(await screen.findByText("Orders API")).toBeTruthy();
-    expect(screen.getByText("FQDN GENERATION PENDING · NO TRAFFIC")).toBeTruthy();
+    expect(screen.getByText("FQDN WAITING FOR FIRST LOOKUP · NO TRAFFIC")).toBeTruthy();
   });
 
   it("renders active generation distinct from no-traffic and unknown projections", async () => {
@@ -643,9 +667,9 @@ describe("Access — FQDN destination status is the server projection", () => {
       { id: "fqdn-2", name: "Billing API", fqdn: "billing.example.com", state: "failed" },
     ];
     withAuth(<Access />);
-    expect(await screen.findByText("FQDN ACTIVE GENERATION")).toBeTruthy();
-    expect(screen.getByText("FQDN PROJECTION UNAVAILABLE · ENFORCEMENT UNKNOWN")).toBeTruthy();
-    expect(screen.queryByText(/FQDN ACTIVE GENERATION.*NO TRAFFIC/)).toBeNull();
+    expect(await screen.findByText("FQDN READY")).toBeTruthy();
+    expect(screen.getByText("FQDN STATUS UNKNOWN")).toBeTruthy();
+    expect(screen.queryByText(/FQDN READY.*NO TRAFFIC/)).toBeNull();
   });
 
   it("selects an FQDN destination in Add rule and submits its identity, not a CIDR resource", async () => {
@@ -654,7 +678,7 @@ describe("Access — FQDN destination status is the server projection", () => {
     await openAddRule();
     fireEvent.focus(screen.getByRole("combobox", { name: "Destination" }));
     fireEvent.click(await screen.findByRole("button", { name: /Orders API/ }));
-    expect(screen.getAllByText(/Private DNS access remains fail-closed until this hostname has an active resolver generation/i).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Traffic is allowed only to the addresses this hostname resolves to/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Review rule" }));
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(postedBodies).toHaveLength(1));

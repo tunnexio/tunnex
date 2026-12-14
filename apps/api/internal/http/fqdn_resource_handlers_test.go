@@ -74,3 +74,34 @@ func TestFQDNSettingCommitWakeIsScopedToCommittedOrganization(t *testing.T) {
 		t.Fatalf("committed FQDN setting wake = %v, want only %s", notify.orgs, org)
 	}
 }
+
+// FQDN-UX-1 D1/D3: the new state fields always reach the console, and
+// dropped_addresses is never null (it is required in the contract).
+func TestFQDNResourceProjectionCarriesArchiveAndDroppedAddresses(t *testing.T) {
+	now := time.Now().UTC()
+	plain := toAPIFQDNResource(fqdnresources.Resource{ID: uuid.New(), State: "healthy", CreatedAt: now, UpdatedAt: now})
+	if plain.DroppedAddresses == nil || len(plain.DroppedAddresses) != 0 || plain.ArchivedAt != nil {
+		t.Fatalf("plain resource projection: %#v", plain)
+	}
+	outside := toAPIFQDNResource(fqdnresources.Resource{ID: uuid.New(), State: "outside_approved_ranges", DroppedAddresses: []string{"203.0.113.9"}, ArchivedAt: &now})
+	if outside.State != api.FQDNResourceStateOutsideApprovedRanges || len(outside.DroppedAddresses) != 1 || outside.ArchivedAt == nil {
+		t.Fatalf("outside-ranges projection: %#v", outside)
+	}
+	for _, state := range []api.FQDNResourceState{api.FQDNResourceStateWaitingForFeature, api.FQDNResourceStateArchived} {
+		if got := toAPIFQDNResource(fqdnresources.Resource{State: string(state)}); got.State != state {
+			t.Fatalf("state %s lost", state)
+		}
+	}
+}
+
+// FQDN-UX-1 D17: the console shows which gateway resolved.
+func TestFQDNResourceProjectionCarriesResolvingGateway(t *testing.T) {
+	if got := toAPIFQDNResource(fqdnresources.Resource{}); got.ResolvedByGateway != nil {
+		t.Fatalf("no active generation must project null: %#v", got.ResolvedByGateway)
+	}
+	id := uuid.New()
+	got := toAPIFQDNResource(fqdnresources.Resource{ResolvedByGateway: &fqdnresources.GatewayRef{ID: id, Name: "Gateway two"}})
+	if got.ResolvedByGateway == nil || got.ResolvedByGateway.Id != id || got.ResolvedByGateway.Name != "Gateway two" {
+		t.Fatalf("resolving gateway lost: %#v", got.ResolvedByGateway)
+	}
+}

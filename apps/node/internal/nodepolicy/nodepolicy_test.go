@@ -3,6 +3,7 @@ package nodepolicy_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/tunnexio/tunnex/apps/node/internal/nodepolicy"
 )
@@ -54,8 +55,55 @@ func TestCanonicalHashGolden(t *testing.T) {
 	if got := nodepolicy.CanonicalHash(fqdn); got != "d02a9bd7f2ff" {
 		t.Fatalf("v9 FQDN provenance golden = %q, want d02a9bd7f2ff (policyspec twin must match)", got)
 	}
+	// FQDN-UX-1 v17 twin of policyspec.TestCanonicalHashGolden: the expiry is hashed.
+	expiring := *fqdn
+	expiring.Version = 17
+	expiring.Allow = append([]nodepolicy.AllowEntry(nil), fqdn.Allow...)
+	expiring.Allow[0].FQDNExpiresAt = 1797242400
+	if got := nodepolicy.CanonicalHash(&expiring); got != "781b7bc9bc5a" {
+		t.Fatalf("v17 FQDN expiry golden = %q, want 781b7bc9bc5a (policyspec twin must match)", got)
+	}
 	if nodepolicy.CanonicalHash(nil) != "" {
 		t.Fatal("nil policy must hash to empty (mesh/none)")
+	}
+}
+
+// FQDN-UX-1 D2: the agent drops an expired FQDN-managed entry and keeps every other entry, without
+// touching the received policy (its hash stays what the control plane pushed).
+func TestWithoutExpiredFQDNDropsOnlyExpiredFQDNEntries(t *testing.T) {
+	if nodepolicy.MaxSupportedVersion < 17 {
+		t.Fatal("this agent must accept the v17 expiry artifact")
+	}
+	now := time.Unix(1797242400, 0)
+	received := &nodepolicy.Compiled{Version: 17, Mode: nodepolicy.ModeEnforcing, Allow: []nodepolicy.AllowEntry{
+		{SrcIP: "10.99.0.10", DstCIDR: "10.20.0.80/32", Protocol: "tcp", PortLow: 443, PortHigh: 443, FQDNManaged: true, FQDNExpiresAt: now.Unix()},      // expired (at the second)
+		{SrcIP: "10.99.0.10", DstCIDR: "10.20.0.81/32", Protocol: "tcp", PortLow: 443, PortHigh: 443, FQDNManaged: true, FQDNExpiresAt: now.Unix() + 60}, // live
+		{SrcIP: "10.99.0.10", DstCIDR: "10.20.0.82/32", Protocol: "tcp", PortLow: 443, PortHigh: 443, FQDNManaged: true},                                 // no expiry (older control plane)
+		{SrcIP: "10.99.0.10", DstCIDR: "10.20.0.53/32", Protocol: "udp", PortLow: 53, PortHigh: 53},                                                      // ordinary
+		{SrcIP: "10.99.0.10", DstCIDR: "10.0.5.0/24", Protocol: "any", FQDNExpiresAt: now.Unix() - 60},                                                   // not FQDN: never dropped
+	}}
+	before := nodepolicy.CanonicalHash(received)
+	effective := nodepolicy.WithoutExpiredFQDN(received, now)
+	if len(effective.Allow) != 4 {
+		t.Fatalf("exactly the expired FQDN entry must go, got %+v", effective.Allow)
+	}
+	for _, e := range effective.Allow {
+		if e.DstCIDR == "10.20.0.80/32" {
+			t.Fatal("expired FQDN entry kept")
+		}
+	}
+	if len(received.Allow) != 5 || nodepolicy.CanonicalHash(received) != before {
+		t.Fatal("the received policy must not be mutated")
+	}
+	if same := nodepolicy.WithoutExpiredFQDN(received, now.Add(-time.Hour)); same != received {
+		t.Fatal("nothing expired: the received policy itself is enforced")
+	}
+	next, ok := nodepolicy.NextFQDNExpiry(received, now)
+	if !ok || next.Unix() != now.Unix()+60 {
+		t.Fatalf("next expiry = %v %v, want +60s", next, ok)
+	}
+	if _, ok := nodepolicy.NextFQDNExpiry(effective, now.Add(2*time.Minute)); ok {
+		t.Fatal("no future expiry must report none")
 	}
 }
 

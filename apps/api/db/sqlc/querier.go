@@ -816,6 +816,7 @@ type Querier interface {
 	GetEnabledSSOConfigByProvider(ctx context.Context, arg GetEnabledSSOConfigByProviderParams) (SsoConfig, error)
 	// ── policy_rules (allow grants) ─────────────────────────────────────────────────
 	// A policy destination may only name a resource owned by this organization.
+	// FQDN-UX-1 D3: an archived resource is not a destination (it left the picker).
 	GetFQDNResourceForPolicy(ctx context.Context, arg GetFQDNResourceForPolicyParams) (uuid.UUID, error)
 	// A gateway's capability report, only while it is fresh by the database clock
 	// (the same 90-second window the VPN AI listener uses). No row = not usable.

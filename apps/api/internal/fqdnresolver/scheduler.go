@@ -3,6 +3,7 @@ package fqdnresolver
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -192,20 +193,60 @@ func (s *Scheduler) refresh(parent context.Context, now time.Time, w Work) {
 			return scoped.LookupWork(ctx, w)
 		})
 	}
-	snapshot := l.Refresh(ctx, now, resolver, w.Context, w.Hostname)
+	snapshot := l.RefreshWithPolicy(ctx, now, resolver, w.Context, w.Hostname, w.AnswerPolicy)
+	if snapshot.Active != nil && len(snapshot.Active.Dropped) > 0 && len(w.ResolverConfig.StaticRecords) > 0 {
+		// FQDN-UX-1 D1: a DNS-records generation must equal its fixed records (StaticGenerationMatches), so
+		// a partial set could never compile and would fail the snapshot. Any dropped record withdraws all.
+		all := append(append([]netip.Addr(nil), snapshot.Active.Addresses...), snapshot.Active.Dropped...)
+		snapshot = Snapshot{Withdrawal: &Withdrawal{Cause: WithdrawalOutsideApprovedRanges, At: now}, Failure: ErrOutsideApprovedRanges, Dropped: all}
+	}
 	if snapshot.Active != nil {
 		_ = s.store.Publish(parent, w, *snapshot.Active)
 		return
 	}
 	if snapshot.Withdrawal != nil {
+		// FQDN-UX-1 D12 (F2): a timeout or SERVFAIL keeps the last good answers for a bounded grace,
+		// when the store supports it. The store decides the bound from the persisted generation and
+		// refuses (ErrGraceOver / ErrNoActiveGeneration) when there is nothing left to keep.
+		if gs, ok := s.store.(GraceStore); ok && graceEligible(snapshot.Failure) && w.ApplicationIPsecPath == nil {
+			_, err := gs.Grace(parent, w, now)
+			if err == nil || errors.Is(err, ErrSuperseded) {
+				return
+			}
+			if !errors.Is(err, ErrGraceOver) && !errors.Is(err, ErrNoActiveGeneration) {
+				return // transient: the generation stays bounded by its persisted TTL; the next tick retries
+			}
+		}
 		// The persisted failure vocabulary is exactly the D4 decision set. Bad
 		// wire answers and an absent transport are resolver failures too, but do
 		// not get to extend that durable/public contract.
 		cause := d4Cause(snapshot.Withdrawal.Cause)
+		if cause == WithdrawalOutsideApprovedRanges {
+			if os, ok := s.store.(OutsideRangesStore); ok {
+				if err := os.WithdrawOutsideApprovedRanges(parent, w, snapshot.Dropped, now); err != nil && !errors.Is(err, ErrSuperseded) {
+					return
+				}
+				return
+			}
+		}
 		if err := s.store.Withdraw(parent, w, cause, now); err != nil && !errors.Is(err, ErrSuperseded) {
 			return
 		}
 	}
+}
+
+// GraceStore is the optional FQDN-UX-1 D12 storage seam. Grace keeps the active generation's answers for
+// the bounded grace after a resolver failure at `at`: true when it started or kept a grace. It returns
+// ErrGraceOver when the bound has passed and ErrNoActiveGeneration when nothing is active; the scheduler
+// then withdraws with the real cause.
+type GraceStore interface {
+	Grace(ctx context.Context, w Work, at time.Time) (bool, error)
+}
+
+// OutsideRangesStore is the optional FQDN-UX-1 D1 storage seam: withdraw with the dropped addresses
+// recorded, so the resource can say which answers were refused.
+type OutsideRangesStore interface {
+	WithdrawOutsideApprovedRanges(ctx context.Context, w Work, dropped []netip.Addr, at time.Time) error
 }
 
 type resolverFunc func(context.Context, Context, string) ([]Response, error)

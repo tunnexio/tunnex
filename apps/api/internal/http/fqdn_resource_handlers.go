@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
@@ -31,7 +32,16 @@ func fqdnInput(in api.FQDNResourceRequest) fqdnresources.Input {
 	return out
 }
 func toAPIFQDNResource(r fqdnresources.Resource) api.FQDNResource {
-	out := api.FQDNResource{Id: r.ID, OrgId: r.OrgID, Name: r.Name, Fqdn: r.FQDN, Protocol: api.FQDNResourceProtocol(r.Protocol), PortLow: r.PortLow, PortHigh: r.PortHigh, Label: r.Label, Generation: r.Generation, State: api.FQDNResourceState(r.State), AnswerCount: r.AnswerCount, EffectiveTtlSeconds: r.EffectiveTTLSeconds, RefreshedAt: r.RefreshedAt, LastGoodAt: r.LastGoodAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DestinationKind: "fqdn"}
+	out := api.FQDNResource{Id: r.ID, OrgId: r.OrgID, Name: r.Name, Fqdn: r.FQDN, Protocol: api.FQDNResourceProtocol(r.Protocol), PortLow: r.PortLow, PortHigh: r.PortHigh, Label: r.Label, Generation: r.Generation, State: api.FQDNResourceState(r.State), AnswerCount: r.AnswerCount, EffectiveTtlSeconds: r.EffectiveTTLSeconds, RefreshedAt: r.RefreshedAt, LastGoodAt: r.LastGoodAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DestinationKind: "fqdn", ArchivedAt: r.ArchivedAt, DroppedAddresses: r.DroppedAddresses, HasHistory: r.HasHistory}
+	if out.DroppedAddresses == nil {
+		out.DroppedAddresses = []string{}
+	}
+	if g := r.ResolvedByGateway; g != nil {
+		out.ResolvedByGateway = &struct {
+			Id   openapi_types.UUID `json:"id"`
+			Name string             `json:"name"`
+		}{Id: g.ID, Name: g.Name}
+	}
 	if p := r.ApplicationIPsecPath; p != nil {
 		out.ApplicationIpsecPath = &api.FQDNApplicationIPsecPath{ConnectionId: p.ConnectionID, ConfigurationRevision: p.ConfigurationRevision}
 	}
@@ -186,6 +196,9 @@ func (s apiServer) UpdateFQDNResource(ctx context.Context, req api.UpdateFQDNRes
 	if err != nil {
 		return nil, err
 	}
+	// FQDN-UX-1 D4: an enforcement edit may have withdrawn the active
+	// generation; gateways must drop the old allows on the next fetch.
+	s.notifyFQDNSettingCommitted(ctx, req.OrgId)
 	return api.UpdateFQDNResource200JSONResponse(toAPIFQDNResource(r)), nil
 }
 func (s apiServer) GetFQDNResourceDetail(ctx context.Context, req api.GetFQDNResourceDetailRequestObject) (api.GetFQDNResourceDetailResponseObject, error) {
@@ -202,7 +215,7 @@ func (s apiServer) GetFQDNResourceDetail(ctx context.Context, req api.GetFQDNRes
 	}
 	refs := make([]api.FQDNResourceRuleReference, len(d.ReferencingRules))
 	for i, ref := range d.ReferencingRules {
-		refs[i] = api.FQDNResourceRuleReference{Id: ref.ID, SourceKind: api.FQDNResourceRuleReferenceSourceKind(ref.SourceKind), Enabled: ref.Enabled}
+		refs[i] = api.FQDNResourceRuleReference{Id: ref.ID, SourceKind: api.FQDNResourceRuleReferenceSourceKind(ref.SourceKind), SourceName: ref.SourceName, Enabled: ref.Enabled}
 	}
 	return api.GetFQDNResourceDetail200JSONResponse{Resource: toAPIFQDNResource(d.Resource), ActiveAnswerAddresses: d.ActiveAnswers, StatusSource: api.FQDNResourceDetailStatusSource(d.StatusSource), ObservedAt: d.ObservedAt, FreshUntilAt: d.FreshUntilAt, ServerReason: d.ServerReason, NextAction: api.FQDNResourceDetailNextAction(d.NextAction), ResolverReady: d.ResolverReady, ReferencingRuleCount: d.ReferencingRuleCount, ReferencingRules: refs, ReferencesTruncated: d.ReferencesTruncated, Audit: api.FQDNResourceAuditProjection{TargetType: api.FQDNResourceAuditProjectionTargetTypeFQDNResource, TargetId: req.ResourceId, LatestEventAt: d.Audit.LatestEventAt}}, nil
 }
@@ -246,10 +259,13 @@ func (s apiServer) DeleteFQDNResource(ctx context.Context, req api.DeleteFQDNRes
 		return nil, err
 	}
 	uid, sys, cause := auditActor(ctx)
-	if err := svc.Delete(ctx, req.OrgId, req.ResourceId, uid, sys, cause); err != nil {
+	archived, err := svc.Delete(ctx, req.OrgId, req.ResourceId, uid, sys, cause)
+	if err != nil {
 		return nil, err
 	}
-	return api.DeleteFQDNResource204Response{}, nil
+	// FQDN-UX-1 D3: archiving withdraws the active generation.
+	s.notifyFQDNSettingCommitted(ctx, req.OrgId)
+	return api.DeleteFQDNResource200JSONResponse{Archived: archived}, nil
 }
 func (s apiServer) GetFQDNResourceSetting(ctx context.Context, req api.GetFQDNResourceSettingRequestObject) (api.GetFQDNResourceSettingResponseObject, error) {
 	if _, err := authorize(ctx, req.OrgId, rbac.PermFQDNResourceView); err != nil {
