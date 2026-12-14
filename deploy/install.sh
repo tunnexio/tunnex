@@ -1508,6 +1508,9 @@ mkdir -p "$DIR"
 cd "$DIR"
 STAGE_DIR=$(mktemp -d "$PWD/.tunnex-install.XXXXXX")
 trap 'rm -rf "$STAGE_DIR" "$LOCAL_BUNDLE_STAGE" .env.new .env.external tunnex-upgrade-runner.service.next tunnex-upgrade-runner.path.next 2>/dev/null' EXIT # never leave a half-written managed file behind on failure
+# dash runs the EXIT trap on a signal only when the signal itself exits the
+# shell through a trap: the staged files include the database URL (BYODB-UX-1).
+trap 'exit 130' INT TERM
 
 # Fetch the complete host payload before replacing any managed file. The UI's
 # upgrade command is not usable when upgrade.sh is absent, so a partial download
