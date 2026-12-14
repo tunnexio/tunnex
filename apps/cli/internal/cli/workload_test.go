@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -912,8 +913,18 @@ func TestWorkloadRunHelper(t *testing.T) {
 		time.Sleep(time.Minute)
 		return
 	}
+	if os.Getenv("TUNNEX_WORKLOAD_RUN_HELPER") == "revoked" {
+		call, _ := http.NewRequest("POST", base+"/chat/completions", strings.NewReader(`{}`))
+		call.Header.Set("Authorization", "Bearer "+credential)
+		if res, err := http.DefaultClient.Do(call); err == nil {
+			_ = res.Body.Close()
+		}
+		time.Sleep(time.Minute)
+		return
+	}
 	_, _ = io.WriteString(os.Stdout, "local application connected\n")
 	if os.Getenv("TUNNEX_WORKLOAD_RUN_HELPER") == "crash" {
+		_, _ = io.WriteString(os.Stderr, "application diagnostic\n")
 		os.Exit(7)
 	}
 }
@@ -946,5 +957,115 @@ func TestWorkloadProxyRoutesAndBounds(t *testing.T) {
 	}
 	if workloadTransport().ResponseHeaderTimeout != 30*time.Second {
 		t.Fatal("control requests lost their short header bound")
+	}
+}
+
+// WL-UX-1 D3: exactly the Anthropic SDK's beta query is accepted and forwarded.
+func TestWorkloadProxyAcceptsAnthropicBetaQueryOnly(t *testing.T) {
+	f := newWorkloadAuthority(t)
+	s, _ := workloadTestSession(t, f)
+	if err := s.enroll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tokens := newWorkloadTokens(s)
+	seen := make(chan string, 4)
+	f.inference = func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.URL.Path + "?" + r.URL.RawQuery
+		w.WriteHeader(200)
+	}
+	proxy := httptest.NewUnstartedServer(nil)
+	proxy.Config.Handler = workloadProxy(tokens, proxy.Listener.Addr().String(), "local-secret")
+	proxy.Start()
+	defer proxy.Close()
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"POST", "/v1/messages?beta=true", 200},
+		{"POST", "/v1/messages?beta=false", 400},
+		{"POST", "/v1/messages?beta=true&x=1", 400},
+		{"POST", "/v1/chat/completions?beta=true", 400},
+		{"GET", "/v1/models?beta=true", 400},
+	} {
+		req, _ := http.NewRequest(tc.method, proxy.URL+tc.path, strings.NewReader(`{}`))
+		req.Header.Set("X-Api-Key", "local-secret")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, res.StatusCode, tc.want)
+		}
+	}
+	if got := <-seen; got != "/ai/anthropic/v1/messages?beta=true" {
+		t.Fatalf("forwarded %q", got)
+	}
+}
+
+// WL-UX-1 D4: a gateway 401 forces an immediate renewal, at most once per interval.
+func TestWorkloadGatewayRefusalForcesRenewal(t *testing.T) {
+	f := newWorkloadAuthority(t)
+	s, _ := workloadTestSession(t, f)
+	if err := s.enroll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tokens := newWorkloadTokens(s)
+	if _, err := tokens.get(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	issued := f.count("/api/v1/workload/token")
+	tokens.forceRenewal()
+	if _, err := tokens.get(context.Background()); err != nil || f.count("/api/v1/workload/token") != issued+1 {
+		t.Fatalf("forced renewal did not issue a token: %v", err)
+	}
+	tokens.forceRenewal()
+	if _, err := tokens.get(context.Background()); err != nil || f.count("/api/v1/workload/token") != issued+1 {
+		t.Fatal("forced renewal was not rate limited")
+	}
+}
+
+// WL-UX-1 D4: revoking the instance stops the application within seconds, not
+// at the next scheduled renewal.
+func TestWorkloadRunStopsPromptlyAfterRevocation(t *testing.T) {
+	f := newWorkloadAuthority(t)
+	configPath, _ := workloadTestConfig(t, f.server.URL)
+	f.inference = func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.denied["/api/v1/workload/token"] = 401 // the instance was revoked
+		f.mu.Unlock()
+		w.WriteHeader(401)
+	}
+	t.Setenv("TUNNEX_WORKLOAD_RUN_HELPER", "revoked")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	var out bytes.Buffer
+	err := Workload(ctx, []string{"run", "--config", configPath, "--", os.Args[0], "-test.run=^TestWorkloadRunHelper$"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "workload access refused") {
+		t.Fatalf("err = %v", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("application kept running %s after revocation", time.Since(start))
+	}
+}
+
+// WL-UX-1 D5: the application's stderr and exit code pass through.
+func TestWorkloadRunPassesExitCodeAndStderr(t *testing.T) {
+	f := newWorkloadAuthority(t)
+	configPath, _ := workloadTestConfig(t, f.server.URL)
+	t.Setenv("TUNNEX_WORKLOAD_RUN_HELPER", "crash")
+	var stderr bytes.Buffer
+	prev := workloadChildStderr
+	workloadChildStderr = &stderr
+	t.Cleanup(func() { workloadChildStderr = prev })
+	var out bytes.Buffer
+	err := Workload(context.Background(), []string{"run", "--config", configPath, "--", os.Args[0], "-test.run=^TestWorkloadRunHelper$"}, &out)
+	var exit WorkloadExitError
+	if !errors.As(err, &exit) || exit.Code != 7 {
+		t.Fatalf("err = %v, want exit code 7", err)
+	}
+	if !strings.Contains(stderr.String(), "application diagnostic") || strings.Contains(out.String(), "application diagnostic") {
+		t.Fatalf("stderr not separated: out=%q err=%q", out.String(), stderr.String())
 	}
 }

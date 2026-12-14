@@ -70,6 +70,20 @@ type workloadSession struct {
 }
 type workloadHTTPError struct{ status int }
 
+// WorkloadExitError carries the application's own non-zero exit code, so
+// `tunnex workload run` exits the way the application did (WL-UX-1 D5).
+type WorkloadExitError struct{ Code int }
+
+func (e WorkloadExitError) Error() string {
+	return fmt.Sprintf("application exited with status %d", e.Code)
+}
+
+// workloadChildStderr receives the application's stderr; replaced in tests.
+var workloadChildStderr io.Writer = os.Stderr
+
+// workloadForcedRenewalInterval bounds renewals forced by gateway refusals.
+const workloadForcedRenewalInterval = 5 * time.Second
+
 func (e workloadHTTPError) Error() string {
 	if e.status == 401 || e.status == 403 {
 		return fmt.Sprintf("workload access refused (HTTP %d); instance state was preserved; contact your AI administrator", e.status)
@@ -564,6 +578,7 @@ type workloadTokens struct {
 	mu                        sync.Mutex
 	value                     string
 	expires, refresh, nextTry time.Time
+	lastForced                time.Time
 	terminal                  error
 	timing                    workloadTokenTiming
 }
@@ -617,6 +632,23 @@ func (t *workloadTokens) get(ctx context.Context) (string, error) {
 	}
 	return t.value, nil
 }
+
+// forceRenewal makes the next get renew at once (WL-UX-1 D4). The gateway
+// refused a request with this token: the instance may have been revoked or the
+// workload disabled, and the renewal answers which. At most one forced renewal
+// per interval, so a misbehaving upstream cannot turn into a token storm.
+func (t *workloadTokens) forceRenewal() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if t.terminal != nil || now.Sub(t.lastForced) < workloadForcedRenewalInterval {
+		return
+	}
+	t.lastForced = now
+	t.refresh = time.Time{}
+	t.nextTry = time.Time{}
+}
+
 func (t *workloadTokens) renew(ctx context.Context, fatal chan<- error) {
 	ticker := time.NewTicker(t.timing.tick)
 	defer ticker.Stop()
@@ -667,8 +699,22 @@ func workloadProxyPath(method, path string) (string, bool) {
 
 type workloadProxyIdentity struct {
 	target string
+	query  string
 	token  string
 }
+
+// workloadProxyQuery admits exactly the query the Anthropic SDK sends for beta
+// features (WL-UX-1 D3); every other query string stays refused.
+func workloadProxyQuery(method, path, raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	if method == http.MethodPost && path == "/v1/messages" && raw == "beta=true" {
+		return raw, true
+	}
+	return "", false
+}
+
 type workloadProxyContextKey struct{}
 
 func workloadProxy(tokens *workloadTokens, localHost, secret string) http.Handler {
@@ -676,7 +722,7 @@ func workloadProxy(tokens *workloadTokens, localHost, secret string) http.Handle
 	proxy := &httputil.ReverseProxy{Transport: workloadProxyTransport(), FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(p *httputil.ProxyRequest) {
 			identity := p.In.Context().Value(workloadProxyContextKey{}).(workloadProxyIdentity)
-			p.Out.URL = &url.URL{Scheme: remote.Scheme, Host: remote.Host, Path: identity.target}
+			p.Out.URL = &url.URL{Scheme: remote.Scheme, Host: remote.Host, Path: identity.target, RawQuery: identity.query}
 			p.Out.Host = remote.Host
 			p.Out.GetBody = nil
 			p.Out.Header = make(http.Header)
@@ -694,6 +740,9 @@ func workloadProxy(tokens *workloadTokens, localHost, secret string) http.Handle
 			if res.StatusCode >= 300 && res.StatusCode < 400 {
 				return errors.New("upstream redirects are refused")
 			}
+			if res.StatusCode == http.StatusUnauthorized {
+				tokens.forceRenewal()
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
@@ -702,7 +751,7 @@ func workloadProxy(tokens *workloadTokens, localHost, secret string) http.Handle
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Host != localHost || len(r.Header.Values("Origin")) != 0 || r.URL.Host != "" || r.URL.Scheme != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+		if r.Host != localHost || len(r.Header.Values("Origin")) != 0 || r.URL.Host != "" || r.URL.Scheme != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
 			http.Error(w, "invalid local gateway request", 400)
 			return
 		}
@@ -718,6 +767,11 @@ func workloadProxy(tokens *workloadTokens, localHost, secret string) http.Handle
 			http.Error(w, "local gateway authentication required", 401)
 			return
 		}
+		query, ok := workloadProxyQuery(r.Method, r.URL.Path, r.URL.RawQuery)
+		if !ok {
+			http.Error(w, "invalid local gateway request", 400)
+			return
+		}
 		target, ok := workloadProxyPath(r.Method, r.URL.Path)
 		if !ok {
 			http.Error(w, "unsupported gateway route", 404)
@@ -730,7 +784,7 @@ func workloadProxy(tokens *workloadTokens, localHost, secret string) http.Handle
 			http.Error(w, "workload authentication is unavailable", 503)
 			return
 		}
-		proxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, workloadProxyContextKey{}, workloadProxyIdentity{target, token})))
+		proxy.ServeHTTP(w, r.WithContext(context.WithValue(ctx, workloadProxyContextKey{}, workloadProxyIdentity{target, query, token})))
 	})
 }
 
@@ -818,7 +872,7 @@ func (s *workloadSession) run(ctx context.Context, args []string, out io.Writer)
 	child.Env = workloadEnvironment("http://"+listener.Addr().String(), secret)
 	child.Stdin = os.Stdin
 	child.Stdout = out
-	child.Stderr = out
+	child.Stderr = workloadChildStderr
 	if err = child.Start(); err != nil {
 		cancel()
 		_ = server.Close()
@@ -830,6 +884,10 @@ func (s *workloadSession) run(ctx context.Context, args []string, out io.Writer)
 	var result error
 	select {
 	case result = <-wait:
+		var exit *exec.ExitError
+		if errors.As(result, &exit) && exit.ExitCode() > 0 {
+			result = WorkloadExitError{Code: exit.ExitCode()}
+		}
 	case result = <-fatal:
 		cancel()
 		<-wait

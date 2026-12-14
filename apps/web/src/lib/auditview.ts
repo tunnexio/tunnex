@@ -273,7 +273,8 @@ const TARGET_KINDS: Record<string, string> = {
   agent: "Agent", device: "Device", node: "Gateway", resource: "Resource", policy_rule: "Access rule",
   group: "User group", user_group: "User group", agent_group: "Agent group", agent_mcp_profile: "MCP profile",
   user: "Person", membership: "Membership", invitation: "Invitation", organization: "Organization", org: "Organization",
-  ai_policy: "AI policy", ai_workload_static_key: "Workload API key", ai_workload_instance: "Workload instance",
+  ai_policy: "AI policy", ai_workload: "Workload", ai_workload_enrollment_key: "Workload enrollment key",
+  ai_workload_static_key: "Workload API key", ai_workload_instance: "Workload instance",
   k8s_cluster: "Kubernetes cluster", k8s_service: "Kubernetes service", fqdn_resource: "FQDN resource",
   cli_credential: "CLI credential", site: "Site",
 };

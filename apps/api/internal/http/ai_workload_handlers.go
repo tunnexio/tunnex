@@ -12,6 +12,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -299,12 +300,9 @@ func workloadMiddleware(service *aigateway.Workloads, adapter *aigateway.Adapter
 			}
 			if err != nil {
 				if path == "/api/v1/workload/token" {
-					var e *apierr.Error
-					status := 503
-					code := "temporarily_unavailable"
-					if errors.As(err, &e) && e.Status < 500 {
-						status = 401
-						code = "invalid_client"
+					status, code, retryAfter := workloadTokenFailure(err)
+					if retryAfter > 0 {
+						w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(status)
@@ -322,4 +320,19 @@ func workloadMiddleware(service *aigateway.Workloads, adapter *aigateway.Adapter
 			_ = json.NewEncoder(w).Encode(result)
 		})
 	}
+}
+
+// workloadTokenFailure is the OAuth answer for a failed token request. Client
+// errors are 401 invalid_client (no oracle for why), server errors 503. A rate
+// limit is not a refusal (WL-UX-1 D7): it answers 429, which the CLI retries,
+// where a 401 would stop the application for good.
+func workloadTokenFailure(err error) (status int, code string, retryAfter int) {
+	var e *apierr.Error
+	switch {
+	case errors.As(err, &e) && e.Status == http.StatusTooManyRequests:
+		return http.StatusTooManyRequests, "slow_down", e.RetryAfter
+	case errors.As(err, &e) && e.Status < 500:
+		return http.StatusUnauthorized, "invalid_client", 0
+	}
+	return http.StatusServiceUnavailable, "temporarily_unavailable", 0
 }

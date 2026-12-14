@@ -1,12 +1,10 @@
 # Workload model access — local control plane
 
-This guide describes the implementation deployed into the local control plane. It is
-**not released or production-qualified**. Use a CLI, API and web build from this
-implementation together; installing the current public release does not establish
-that these commands are available. Temporary authentication failures are covered by
-local regressions; ordinary restarts and replacement replicas were also exercised
-against the installed control plane. Multi-API failover and production deployment qualification
-remain unfinished.
+Workload model access has shipped since v0.1.26. This guide describes running it against
+a local control plane; the customer guide is tunnex.io/docs/workload-identity. Current limits:
+no Windows workload runtime, no OIDC or trusted-issuer federation, no central MCP execution,
+no scheduled key rotation (manual `tunnex workload rotate` exists), and multi-replica API
+failover is not yet qualified.
 
 A workload gives an application a stable model policy and usage identity. Its
 replicas enroll independently under that workload, without a human `tunnex login`

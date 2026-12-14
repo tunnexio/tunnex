@@ -84,8 +84,9 @@ curl -fsSL https://get.tunnex.io | \
 
 ## Develop locally
 
-Workload model access has a [local implementation preview guide](docs/workload-model-access.md)
-covering private setup, the application wrapper and current lifecycle limits. It is not released or production-qualified.
+Workload model access (released since v0.1.26) has a [developer guide](docs/workload-model-access.md)
+covering private setup, the application wrapper and current limits; the customer guide is
+[tunnex.io/docs/workload-identity](https://tunnex.io/docs/workload-identity/).
 
 The dev stack builds from source. Configure a real SMTP endpoint in `.env` for email flows (no public address):
 

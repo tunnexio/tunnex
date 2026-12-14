@@ -111,7 +111,8 @@ describe("Workload model access", () => {
     const [path, request] = mock.post.mock.calls[0];
     expect(path).toBe(`${root}/{workloadId}/enrollment-keys`);
     expect(request.params.path).toEqual({ orgId: "org", workloadId: "workload" });
-    expect(request.body).toMatchObject({ reusable, ephemeral: true, max_uses: maxUses });
+    // WL-UX-1 D2: a single instance stays enrolled; an autoscaling deployment's replicas are ephemeral.
+    expect(request.body).toMatchObject({ reusable, ephemeral: reusable, max_uses: maxUses });
     expect(new Date(request.body.expires_at).getTime()).toBeGreaterThanOrEqual(before + days * 86400000);
     expect(new Date(request.body.expires_at).getTime()).toBeLessThanOrEqual(Date.now() + days * 86400000);
     expect(saved).not.toHaveBeenCalled();
@@ -307,5 +308,25 @@ describe("Workload model access", () => {
     expect(choices[choices.length - 1]).toHaveProperty("disabled", true);
     fireEvent.click(choices[0]);
     expect(choices[choices.length - 1]).toHaveProperty("disabled", false);
+  });
+
+  // WL-UX-1
+  it("says when ephemeral instances are retired and lets single instances stay durable", async () => {
+    render(<AIWorkloads orgId="org" canManage />);
+    await openWorkload("Enrollment keys");
+    await screen.findByText("Production key");
+    fireEvent.click(screen.getByRole("button", { name: "Create enrollment key" }));
+    const box = screen.getByLabelText("Create ephemeral instances") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(screen.getByText(/retired after 24 hours without contact/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Enrollment type"), { target: { value: "single" } });
+    expect((screen.getByLabelText("Create ephemeral instances") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("names the CLI platforms truthfully", async () => {
+    render(<AIWorkloads orgId="org" canManage />);
+    await openWorkload("Overview");
+    expect(await screen.findByText(/Linux \(macOS through Homebrew\)/)).toBeTruthy();
+    expect(screen.queryByText(/Linux and macOS/)).toBeNull();
   });
 });

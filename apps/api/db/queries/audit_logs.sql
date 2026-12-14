@@ -344,6 +344,11 @@ SELECT w.kind::text AS kind, w.id::uuid AS id, p.name::text FROM wanted w JOIN a
 UNION ALL
 SELECT w.kind::text AS kind, w.id::uuid AS id, k.name::text FROM wanted w JOIN ai_workload_static_keys k ON k.id = w.id AND k.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_workload_static_key'
 UNION ALL
+-- WL-UX-1 D6: workload and enrollment-key events name their target.
+SELECT w.kind::text AS kind, w.id::uuid AS id, a.name::text FROM wanted w JOIN ai_workloads a ON a.id = w.id AND a.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_workload'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, k.name::text FROM wanted w JOIN ai_workload_enrollment_keys k ON k.id = w.id AND k.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_workload_enrollment_key'
+UNION ALL
 -- A membership event's target is the person's id, like a person event's.
 SELECT w.kind::text AS kind, w.id::uuid AS id, COALESCE(NULLIF(u.name, ''), u.email)::text FROM wanted w JOIN users u ON u.id = w.id WHERE w.kind IN ('user', 'membership')
   AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.org_id = sqlc.arg(org_id)::uuid)

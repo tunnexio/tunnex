@@ -55,7 +55,7 @@ describe("Workload static API keys", () => {
     const group = screen.getByRole("radiogroup", { name: "How the application connects" });
     const radios = within(group).getAllByRole("radio");
     expect(radios.map((r) => r.closest("label")?.textContent)).toEqual([
-      "Run with Tunnex CLI (recommended)Each replica gets its own identity and short-lived tokens. Linux and macOS.",
+      "Run with Tunnex CLI (recommended)Each replica gets its own identity and short-lived tokens. Linux (macOS through Homebrew).",
       "Static API key (for serverless, Windows and SaaS tools)One key you paste into the tool. It expires and you rotate it.",
     ]);
     expect((radios[0] as HTMLInputElement).checked).toBe(true);

@@ -258,7 +258,7 @@ func (s *Workloads) Put(ctx context.Context, org, actor, id uuid.UUID, in api.AI
 			return api.AIWorkload{}, aiUnavailable()
 		}
 	}
-	if auditPolicy(ctx, tx, org, actor, id, "ai_workload.policy_changed", in.ExpectedRevision+1) != nil || tx.Commit(ctx) != nil {
+	if auditWorkloadAdmin(ctx, tx, org, actor, "ai_workload", id, "ai_workload.policy_changed", in.ExpectedRevision+1) != nil || tx.Commit(ctx) != nil {
 		return api.AIWorkload{}, aiUnavailable()
 	}
 	return s.Reconcile(ctx, org, id)
@@ -475,7 +475,7 @@ func (s *Workloads) CreateKey(ctx context.Context, org, actor, id uuid.UUID, in 
 		return api.AIWorkloadKeySecret{}, aiUnavailable()
 	}
 	key, err := scanWorkloadKey(tx.QueryRow(ctx, `INSERT INTO ai_workload_enrollment_keys(id,org_id,workload_id,secret_hash,name,reusable,ephemeral,max_uses,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+workloadEnrollmentColumns, uuid.New(), org, id, hash, in.Name, in.Reusable, in.Ephemeral, in.MaxUses, in.ExpiresAt))
-	if err != nil || auditPolicy(ctx, tx, org, actor, key.Id, "ai_workload.enrollment_key_created", 1) != nil || tx.Commit(ctx) != nil {
+	if err != nil || auditWorkloadAdmin(ctx, tx, org, actor, "ai_workload_enrollment_key", key.Id, "ai_workload.enrollment_key_created", 1) != nil || tx.Commit(ctx) != nil {
 		return api.AIWorkloadKeySecret{}, aiUnavailable()
 	}
 	return api.AIWorkloadKeySecret{Key: key, Secret: raw}, nil
@@ -538,7 +538,7 @@ func (s *Workloads) RevokeKey(ctx context.Context, org, actor, id, key uuid.UUID
 		}
 		action = "ai_workload.enrollment_key_and_instances_revoked"
 	}
-	if auditPolicy(ctx, tx, org, actor, key, action, 1) != nil || tx.Commit(ctx) != nil {
+	if auditWorkloadAdmin(ctx, tx, org, actor, "ai_workload_enrollment_key", key, action, 1) != nil || tx.Commit(ctx) != nil {
 		return aiUnavailable()
 	}
 	return nil
@@ -594,7 +594,7 @@ func (s *Workloads) RevokeInstance(ctx context.Context, org, actor, id, instance
 	if res.RowsAffected() != 1 {
 		return policyNotFound()
 	}
-	if auditPolicy(ctx, tx, org, actor, instance, "ai_workload.instance_revoked", 1) != nil || tx.Commit(ctx) != nil {
+	if auditWorkloadAdmin(ctx, tx, org, actor, "ai_workload_instance", instance, "ai_workload.instance_revoked", 1) != nil || tx.Commit(ctx) != nil {
 		return aiUnavailable()
 	}
 	return nil

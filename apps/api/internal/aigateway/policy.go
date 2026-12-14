@@ -157,6 +157,14 @@ func (s *Policies) ListAssignments(ctx context.Context, org uuid.UUID) ([]Assign
 	}
 	return out, nil
 }
+// auditWorkloadAdmin records an administrator's workload action against the
+// workload, enrollment key or instance itself, so the Audit Log can name it
+// (WL-UX-1 D6). auditPolicy's 'ai_policy' type named none of them.
+func auditWorkloadAdmin(ctx context.Context, tx pgx.Tx, org, actor uuid.UUID, targetType string, target uuid.UUID, action string, revision int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO audit_logs(org_id,actor_user_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5,jsonb_build_object('revision',$6::bigint))`, org, actor, action, targetType, target.String(), revision)
+	return err
+}
+
 func auditPolicy(ctx context.Context, tx pgx.Tx, org, actor, target uuid.UUID, action string, revision int64) error {
 	_, err := tx.Exec(ctx, `INSERT INTO audit_logs(org_id,actor_user_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,'ai_policy',$4,jsonb_build_object('revision',$5::bigint))`, org, actor, action, target.String(), revision)
 	return err

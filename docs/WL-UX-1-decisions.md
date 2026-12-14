@@ -1,7 +1,7 @@
 # WL-UX-1: workload identity, truthful and predictable
 
-Status: decided (founder: "do recommended", 2026-12-14). Scope: one platform PR and one tunnex-web PR,
-in the same release as CLI-UX-1. Purpose: a customer can give an application model access without a
+Status: decided (founder: "do recommended", 2026-12-14). Scope: one platform PR and one tunnex-web PR
+for the release after v0.1.63. Purpose: a customer can give an application model access without a
 provider key, and tutorial video 32 can show it without a surprise.
 
 ## What the review found (W1-W10)
