@@ -61,15 +61,18 @@ and refuses transaction pooling with the reason and the fix (session mode or a d
 runtime, if leadership is refused for transaction pooling, an Alert ("Scheduled work is paused: the
 database connection uses transaction pooling") opens and resolves by itself when it stops.
 
-**D5 — Database status is visible (B7).** Settings → System shows a Database card: bundled or external,
-host and database name (never credentials), PostgreSQL version, TLS verified, connection pooling (direct
-or session, or transaction with the D4 warning), scheduler leadership, pool size and connections in use.
-A new `/readyz` answers 503 when the database does not respond; `/healthz` stays process liveness, so
-container restarts do not loop during a database outage.
+**D5 — Database status is visible to server administrators (B7).** A new server-administrator-only
+Settings section, "Database" (beside Backups), shows: bundled or external, host and database name (never
+credentials), PostgreSQL version, TLS verified, connection pooling (direct or session, or transaction with
+the D4 warning), scheduler leadership, pool size and connections in use. The endpoint
+(`/api/v1/admin/database-status`) is gated like the other server-wide settings, so an organization owner
+on a shared control plane never sees the database host. `/health` stays process liveness (the container
+healthcheck uses it), so containers do not restart in a loop during a database outage.
 
 **D6 — A database outage is recorded (B7).** When the API loses the database and gets it back, it opens
 and resolves an Alert stating how long the database was unreachable. Nothing is written while it is
-down; the record is made on recovery.
+down; the record is made on recovery. D4 and D6 alerts use the same deployment-level path as the backup
+alerts (BKP-UX-3), so they reach the same organization's Alerts.
 
 **D7 — Logs never name the database's credentials or identity (B6).** Every database connection error
 logged by the API, migrate and preflight goes through `dbcheck.SafeError`.
@@ -77,16 +80,20 @@ logged by the API, migrate and preflight goes through `dbcheck.SafeError`.
 **D8 — Credentials rotate without reinstalling.** `upgrade.sh --database-url-file NEW [--database-ca-file
 CA] [--apply]` checks the new URL with the D3 preflight, replaces it atomically, restarts the API, waits
 for health, and puts the previous URL back if the API does not come up. The dry run shows what would
-change. The previous URL is kept 0600 until the next successful run.
+change. The previous URL is deleted as soon as the new one is healthy; no second credential stays on
+disk. The API is the only service that holds the URL; backups and restores read it from `.env`.
 
 **D9 — Restore works on an external database (B3).** `upgrade.sh --restore … --apply` restores into the
 external database with the API image's matching `pg_restore`, the password passed in the environment,
 never on a command line. As for the bundled database, it verifies the dump, takes a safety backup first,
 stops the control plane, restores and checks health. The dry run names the target host and database.
+An external role usually cannot create or drop databases, and `citext` is often owned by the provider's
+administrator role, so the restore clears only objects owned by the Tunnex role (extensions stay) and
+restores in one transaction; if the restore fails, the safety backup is restored the same way.
 
 **D10 — Move a bundled installation onto an external database (B5).**
 `upgrade.sh --move-database --database-url-file F [--database-ca-file CA] [--apply]`. The target must
-pass the D3 preflight and be empty. Apply takes a verified backup, stops the control plane, restores into
+pass the D3 preflight and be empty (no relations owned by the role; an installed `citext` is fine). Apply takes a verified backup, stops the control plane, restores into
 the target, switches the installation to external mode, starts it, waits for health, and keeps the
 bundled database volume untouched, so `--move-database --back --apply` returns to it. The dry run lists
 every step.
@@ -103,6 +110,11 @@ at the control plane's database.
 manager integration (AWS Secrets Manager, Google Secret Manager, Vault), separate migration and runtime
 roles in Compose, read replicas, and an online (logical replication) move. They go to the backlog.
 
+## Build order
+
+Lowest risk first: D7, D11, D12, D2, D3; then D4, D5, D6 (API, web, codegen); then the `upgrade.sh`
+modes D8, D9, D10 with contract tests. If time runs short, D10 is the one that waits.
+
 ## Not changed
 
 - `sslmode=verify-full` stays mandatory. Supported versions stay 16-18.
@@ -117,7 +129,8 @@ roles in Compose, read replicas, and an online (logical replication) move. They 
   leftovers.
 - dbcheck: pooling detection (direct, session, transaction), `pool_max_conns` accepted and bounded,
   headroom warning.
-- API: `/readyz` 503 without the database; database status endpoint (no credentials in any field);
+- API: database status endpoint (server administrators only, no credentials in any field); pooling
+  detection shared by the scheduler and the preflight (one detector);
   transaction-pooling alert opens and resolves; outage alert on recovery; SafeError in startup logs.
 - upgrade.sh: rotation success and rollback, external restore (password never in argv), move dry run,
   move apply and `--back`, refusal when the target is not empty or fails preflight.
