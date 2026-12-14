@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/tunnexio/tunnex/apps/api/internal/backupcloud"
 	"log/slog"
 	"net"
 	"net/http"
@@ -40,6 +41,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/appdomains"
 	"github.com/tunnexio/tunnex/apps/api/internal/auditretention"
 	"github.com/tunnexio/tunnex/apps/api/internal/auth"
+	"github.com/tunnexio/tunnex/apps/api/internal/backupschedule"
 	"github.com/tunnexio/tunnex/apps/api/internal/beam"
 	"github.com/tunnexio/tunnex/apps/api/internal/bootstrap"
 	"github.com/tunnexio/tunnex/apps/api/internal/cliauth"
@@ -485,7 +487,8 @@ func main() {
 	}
 
 	systemQueries := sqlc.New(pool)
-	hostUpgradeSvc := hostupgrade.New(cfg.HostUpgradeRequestPath, cfg.HostUpgradeStatusPath, hostupgrade.SQLAudit(systemQueries))
+	hostUpgradeSvc := hostupgrade.New(cfg.HostUpgradeRequestPath, cfg.HostUpgradeStatusPath, hostupgrade.SQLAudit(systemQueries)).
+		WithBackupAudit(hostupgrade.SQLBackupAudit(systemQueries))
 	if hostUpgradeSvc.Available() {
 		if releaseStatus != nil {
 			releaseStatus.ApprovalMode = "host_updater"
@@ -807,6 +810,7 @@ func main() {
 		ReleaseStatusProvider: releaseStatusProvider,
 		ReleaseRefresh:        releaseRefresh,
 		HostUpgrade:           hostUpgradeSvc,
+		BackupCloud:           backupcloud.NewService(systemQueries, sealer, backupcloud.AllowInsecureLoopback()),
 		SMTPConfigured:        mailReady,
 		EmailSettings:         emailSettings,
 		CORSAllowedOrigins:    cfg.CORSAllowedOrigins,
@@ -1355,7 +1359,10 @@ func main() {
 		alerts.NewScopedProductConditionScanner(alerts.NewNodeProductHealthSource(pool, nodeSvc), alertPublisher, alerts.GatewaySiteKeys()),
 		alerts.NewScopedProductConditionScanner(alerts.NewDeviceProductHealthSource(pool), alertPublisher, alerts.DeviceKeys()),
 		alerts.NewScopedProductConditionScanner(alerts.NewKubernetesProductHealthSource(pool, nodeSvc), alertPublisher, alerts.KubernetesKeys()),
+		// BKP-UX-3 D10: the deployment's backups, for the deployment administrators' organizations.
+		alerts.NewScopedProductConditionScanner(alerts.NewBackupHealthSource(hostUpgradeSvc.BackupIndex, alerts.NewPostgresBackupAlertStore(pool)), alertPublisher, alerts.BackupConditionKeys()),
 	}
+	backupRestoreNotifier := alerts.NewBackupRestoreNotifier(hostUpgradeSvc.BackupIndex, alerts.NewPostgresBackupAlertStore(pool), alertPublisher)
 	go func() {
 		t := time.NewTicker(alerts.DispatchInterval)
 		defer t.Stop()
@@ -1395,6 +1402,9 @@ func main() {
 					if err := scanner.RunOnce(ctx); err != nil {
 						logger.Error("product_alert_condition_tick_failed", slog.String("error", err.Error()))
 					}
+				}
+				if err := backupRestoreNotifier.RunOnce(ctx); err != nil {
+					logger.Error("backup_restore_alert_tick_failed", slog.String("error", err.Error()))
 				}
 				cancel()
 			}
@@ -1566,6 +1576,20 @@ func main() {
 			return nodeSvc.FleetHealthCounts(ctx)
 		}, elector.IsLeader)
 		metrics.RegisterPool(reg, pool)
+		// BKP-UX-3 D13: no series where there is no host bridge.
+		metrics.RegisterBackup(reg, hostUpgradeSvc.BackupIndex, func() (bool, bool, bool) {
+			ctx, cancel := context.WithTimeout(metricsCtx, 5*time.Second)
+			defer cancel()
+			schedule, err := backupschedule.Read(ctx, systemQueries)
+			if err != nil {
+				return false, false, false
+			}
+			restoreTest, err := backupschedule.ReadRestoreTest(ctx, systemQueries)
+			if err != nil {
+				return false, false, false
+			}
+			return schedule.Schedule != backupschedule.Off, restoreTest != backupschedule.RestoreTestOff, true
+		})
 		reg.MustRegister(appEvents)
 		// readiness = the DB answers. A CP that cannot reach postgres serves nothing useful, and naming the
 		// reason beats a bare 503 (diagnosis-from-logs at the readiness tier).

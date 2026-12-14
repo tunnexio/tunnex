@@ -179,8 +179,8 @@ no telemetry, customer data, host logs, or upgrade callback is sent to Tunnex.
 before a roll should be reading the database the deployment actually uses, not one named on a laptop:
 
 ```bash
-docker compose exec -T api preflight                        # Compose
-kubectl -n tunnex exec deploy/tunnex-api -- preflight        # Kubernetes
+docker compose --env-file .env -f tunnex.yml exec -T api preflight   # Compose, in the installation directory
+kubectl -n NAMESPACE exec deploy/api -- preflight                    # Kubernetes (the chart's Deployment is "api")
 ```
 
 It **changes nothing** — every check is a read — and it **refuses** rather than warning, because a warning in
@@ -199,8 +199,8 @@ are different answers, and only one of them may proceed.
 The rollback check is an explicit acknowledgement, because preflight cannot see your offsite backup:
 
 ```bash
-# after taking a backup and verifying it with `backupctl verify`
-docker compose exec -T -e TUNNEX_PREFLIGHT_BACKUP_CONFIRMED=yes api preflight
+# after taking a verified backup: ./upgrade.sh --backup (see backup-restore.md)
+docker compose --env-file .env -f tunnex.yml exec -T -e TUNNEX_PREFLIGHT_BACKUP_CONFIRMED=yes api preflight
 ```
 
 ## The rolling procedure
@@ -209,13 +209,16 @@ docker compose exec -T -e TUNNEX_PREFLIGHT_BACKUP_CONFIRMED=yes api preflight
 
 ```bash
 # 1. Back up, and VERIFY the backup against the master key you hold.
-#    backupctl/preflight run IN the control plane — that is where the master key and DATABASE_URL are.
-pg_dump --format=custom --no-owner "$DATABASE_URL" > pre-upgrade.dump
-docker compose exec -T api backupctl manifest "pre-upgrade" > pre-upgrade.manifest.json
-docker compose exec -T api backupctl verify < pre-upgrade.manifest.json   # must pass before you continue
+#    backupctl/preflight run IN the control plane: that is where the master key and the database URL are.
+#    The dump goes through the API's own database connection; the manifest is bound to the dump's SHA256.
+kubectl -n NAMESPACE exec deploy/api -- preflight --database-dump > pre-upgrade.dump
+SHA=$(sha256sum pre-upgrade.dump | cut -d' ' -f1)
+kubectl -n NAMESPACE exec deploy/api -- env TUNNEX_BACKUP_DUMP_SHA256="$SHA" backupctl manifest pre-upgrade > pre-upgrade.manifest.json
+kubectl -n NAMESPACE exec -i deploy/api -- backupctl verify --dump-sha256 "$SHA" < pre-upgrade.manifest.json   # must pass before you continue
+#    (A Compose installation does all of this itself: ./upgrade.sh takes this backup before it changes anything.)
 
 # 2. Preflight.  Refuses if anything would strand the roll.
-docker compose exec -T -e TUNNEX_PREFLIGHT_BACKUP_CONFIRMED=yes api preflight
+kubectl -n NAMESPACE exec deploy/api -- env TUNNEX_PREFLIGHT_BACKUP_CONFIRMED=yes preflight
 
 # 3. Migrate the database. Migrations remain request-compatible for one version (enforced by
 #    TestMigrationsAreBackwardCompatibleForOneVersion). A new database fence may deliberately
@@ -226,8 +229,8 @@ migrate up
 #    the roll. A fenced legacy scheduler fails closed until leadership reaches a new replica.
 #    Scheduler leadership moves on its own: the leader releases its lock as it shuts down and a
 #    replica picks it up (see the HA note below).
-kubectl -n tunnex set image deploy/tunnex-api api=ghcr.io/tunnexio/tunnex-api:vX.Y.Z
-kubectl -n tunnex rollout status deploy/tunnex-api
+kubectl -n NAMESPACE set image deploy/api api=ghcr.io/tunnexio/tunnex-api:vX.Y.Z
+kubectl -n NAMESPACE rollout status deploy/api
 
 # 5. Gateways reconcile supported policy on their own; no re-enrolment is needed.
 #    Upgrade binaries one at a time. An old binary does not gain a new collector
@@ -294,18 +297,30 @@ because those are periodic reconcilers and never sit in the request or data path
 
 ## If an upgrade goes wrong
 
-There is no downgrade. With App Access installed, do **not** use the raw procedure below. The upgrade
-prints the exact `app-access-restore.py` command for its pre-upgrade backup, which keeps the external restore
-barrier and runs fresh-authority recovery ([UPG-1](UPG-1-one-click-upgrade-with-app-access.md)). Otherwise, restore:
+There is no downgrade. The supported fix is forward: correct the reported cause and run the upgrade again.
+
+If you must go back to the data from before the upgrade, restore the pre-upgrade backup. The upgrade took it
+before it changed anything; the finished upgrade's Details in the console show the directory and both file
+names (`backups/` in the installation directory, named after the upgrade request).
+
+- **App Access installed:** the upgrade prints the exact `app-access-restore.py` command for its pre-upgrade
+  backup. It keeps the external restore barrier and runs fresh-authority recovery
+  ([UPG-1](UPG-1-one-click-upgrade-with-app-access.md)). `./upgrade.sh --restore` refuses there and prints the
+  same command.
+- **Otherwise, on Compose:**
 
 ```bash
-# 1. Put the master key that belongs to the backup in place.
-# 2. Verify BEFORE writing anything — this refuses on a key mismatch (exit 2).
-docker compose exec -T api backupctl verify < pre-upgrade.manifest.json
-# 3. Only if step 2 passed:
-pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" pre-upgrade.dump
-# 4. Roll the control-plane image back to the previous version.
+cd /opt/tunnex     # the installation directory
+./upgrade.sh --restore backups/NAME.dump --manifest-file backups/NAME.manifest.json           # dry run
+./upgrade.sh --restore backups/NAME.dump --manifest-file backups/NAME.manifest.json --apply
 ```
+
+The dry run verifies the backup against the master key this control plane holds and exits 2 on a mismatch,
+before anything is written. With `--apply` the current database is backed up first (so the restore can be
+undone), the API is stopped, the dump is restored into a new empty database that then takes the place of the
+live one, and the stack is started again. Tables that the upgrade added are therefore not in the way. The API then migrates the restored schema forward to the installed release:
+you get the earlier data on the current release, not the earlier release. [backup-restore.md](backup-restore.md)
+has every step, the new-server case and Kubernetes.
 
 Your gateways reconnect on their own: they hold their own keys and pin the agent CA, which is in the restored
 database. No re-enrolment, no new certificates.

@@ -140,6 +140,8 @@ type Querier interface {
 	// open-build boot; idempotent (no blocks -> no rows).
 	ClearAllHealthBlocks(ctx context.Context) ([]ClearAllHealthBlocksRow, error)
 	ClearAppAccessPublicationWithdrawalConfirmation(ctx context.Context, arg ClearAppAccessPublicationWithdrawalConfirmationParams) error
+	// BKP-UX-2 D3: removing the destination turns cloud copies off. Audited only when there was one.
+	ClearBackupDestination(ctx context.Context, arg ClearBackupDestinationParams) (int64, error)
 	ClearMustChangePassword(ctx context.Context, id uuid.UUID) error
 	// S7.4b (X-4): clear the desync stamp on RECONVERGENCE or non-enforcing (applied == pushed,
 	// or pushed == "" ). Convergence is a STATE predicate — revert-to-clear (admin reverts the
@@ -527,6 +529,9 @@ type Querier interface {
 	// lint:cross-org — user_deactivations is keyed by USER; its org_id records which organization acted.
 	DeactivateUserAccount(ctx context.Context, arg DeactivateUserAccountParams) (int64, error)
 	DecideAppAccessRequest(ctx context.Context, arg DecideAppAccessRequestParams) (int64, error)
+	// BKP-UX-3 D9: with no saved choice, backup alerts go to the oldest live organization an active
+	// deployment administrator owns: the one created at first setup on every ordinary install.
+	DefaultBackupAlertOrganization(ctx context.Context) (DefaultBackupAlertOrganizationRow, error)
 	// Retention sweep: one bounded batch of rows older than the cutoff.
 	DeleteAgentMCPToolActivityBatch(ctx context.Context, arg DeleteAgentMCPToolActivityBatchParams) (int64, error)
 	DeleteAgentMCPToolMarker(ctx context.Context, arg DeleteAgentMCPToolMarkerParams) (int64, error)
@@ -1973,6 +1978,13 @@ type Querier interface {
 	ReadConnectivityProfile(ctx context.Context, orgID uuid.UUID) (ConnectivityProfile, error)
 	// lint:cross-org — exact native parent session logout is user scoped.
 	RecordAppParentLogout(ctx context.Context, arg RecordAppParentLogoutParams) error
+	// BKP-UX-1 D14: the host's index says when the database was last restored; the restored database
+	// cannot know. The time the control plane has recorded is kept in system_settings, and the audit
+	// row is written in the same statement only when the index names a different time, so a restore is
+	// recorded once, across API replicas and restarts. The comparison is "different", not "newer": the
+	// database may itself be a restored one that remembers an older restore. The dump's name is left
+	// out when the host could not give one.
+	RecordBackupRestore(ctx context.Context, arg RecordBackupRestoreParams) (int64, error)
 	RecordConnectivityIssuance(ctx context.Context, arg RecordConnectivityIssuanceParams) error
 	// One stamp for all three poll outcomes (the two-tier health, D2):
 	//   success  → ok=true,  advance_clock=true  (last_sync_at = now; error cleared)
@@ -2237,6 +2249,27 @@ type Querier interface {
 	// The runtime reported whether it wrote the pushed DNS servers into its tunnel
 	// configuration (false: the host has no resolvconf).
 	SetAgentRuntimeTunnelDNSApplied(ctx context.Context, arg SetAgentRuntimeTunnelDNSAppliedParams) (int64, error)
+	// lint:allow-deleted
+	// The organization lookups only name the previous and new organization in the audit row; the previous
+	// one may have been deleted since, and its name is still what the record should say. The handler has
+	// already refused a deleted target.
+	// BKP-UX-3 D9: the one organization that receives backup alerts, and its deployment audit row, in one
+	// statement. `effective` is the organization in effect before the change (the saved one or the
+	// default); choosing it again writes no audit row.
+	SetBackupAlertOrganization(ctx context.Context, arg SetBackupAlertOrganizationParams) (SetBackupAlertOrganizationRow, error)
+	// BKP-UX-2 D3/D4: the sealed cloud-copy destination and its deployment audit row are one statement.
+	// The value is the master-key sealer's output; the audit metadata is built by the caller and holds no
+	// secret, endpoint or bucket. org_id is NULL: the setting belongs to the deployment.
+	SetBackupDestination(ctx context.Context, arg SetBackupDestinationParams) (int64, error)
+	// BKP-UX-3 D5: the restore-test setting (off, weekly, monthly) and its deployment audit row are one
+	// statement. With no row (or a value that is not understood) the setting in effect is the default
+	// the caller passes as `effective`, so saving what is already in effect writes no audit row. Its own
+	// row: the schedule's value keeps the strict form older host scripts parse.
+	SetBackupRestoreTest(ctx context.Context, arg SetBackupRestoreTestParams) (SetBackupRestoreTestRow, error)
+	// BKP-UX-1 D9: the scheduled-backup setting and its deployment audit row are one statement. The
+	// value is `<schedule>:<keep>`; an install with no row has `daily:7`, so saving what is already in
+	// effect writes no audit row. org_id is NULL: the setting belongs to the deployment.
+	SetBackupSchedule(ctx context.Context, arg SetBackupScheduleParams) (SetBackupScheduleRow, error)
 	// The deployment-administrator capability, both directions (S12.11).
 	//
 	// ⛔ GrantCPAdmin IS NOT THIS QUERY WITH A PARAMETER. That one is the BOOTSTRAP grant: it runs inside the

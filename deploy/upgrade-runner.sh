@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fixed-purpose bridge from one bounded API request file to upgrade.sh.
-# It accepts no command text and exposes no listener.
+# It accepts no command text and exposes no listener. Two requests exist: an
+# approved upgrade ("request") and a backup ("backup-request", BKP-UX-1 D11).
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -10,6 +11,8 @@ REQUEST_FILE=${TUNNEX_UPGRADE_REQUEST_FILE:-$STATE_DIR/requests/request}
 STATUS_FILE=${TUNNEX_UPGRADE_STATUS_FILE:-$STATE_DIR/status/status}
 WORK_DIR=${TUNNEX_UPGRADE_WORK_DIR:-$STATE_DIR/work}
 UPGRADE_HELPER=${TUNNEX_UPGRADE_HELPER:-$SCRIPT_DIR/upgrade.sh}
+BACKUP_REQUEST_FILE=${TUNNEX_BACKUP_REQUEST_FILE:-$STATE_DIR/requests/backup-request}
+BACKUP_INDEX_FILE=${TUNNEX_BACKUP_INDEX_FILE:-$STATE_DIR/status/backups}
 
 write_failure() {
   _request_id=$1 _source=$2 _reason=$3 _next="${STATUS_FILE}.next"
@@ -32,7 +35,45 @@ value() {
   sed -n "s/^$1=//p" "$SNAPSHOT" | head -1
 }
 
-[ -f "$REQUEST_FILE" ] || exit 0
+# A backup request carries no parameter. It is validated as strictly as an
+# upgrade request and then discarded: it can name no file, directory or
+# command, and the helper is started with a fixed argument list.
+run_backup_request() {
+  mkdir -p "$WORK_DIR"
+  umask 077
+  SNAPSHOT=$(mktemp "$WORK_DIR/backup-request.XXXXXX")
+  rm -f "$SNAPSHOT"
+  # Move first: the API may write only the request file, and nothing it does
+  # afterwards can change what is read below.
+  mv "$BACKUP_REQUEST_FILE" "$SNAPSHOT"
+  trap 'rm -rf "${SNAPSHOT:?}"' EXIT HUP INT TERM
+  [ -f "$SNAPSHOT" ] && [ ! -L "$SNAPSHOT" ] || { echo 'backup request refused: not a regular file' >&2; exit 1; }
+  size=$(wc -c <"$SNAPSHOT" | tr -d ' ')
+  case "$size" in ''|*[!0-9]*|0) echo 'backup request refused: empty' >&2; exit 1 ;; esac
+  [ "$size" -le 4096 ] || { echo 'backup request refused: too large' >&2; exit 1; }
+  if grep -Ev '^(request_id|requested_by|created_at)=[A-Za-z0-9:_.+Z-]*$' "$SNAPSHOT" | grep -q .; then
+    echo 'backup request refused: unexpected content' >&2
+    exit 1
+  fi
+  for key in request_id requested_by created_at; do
+    [ "$(grep -c "^${key}=" "$SNAPSHOT")" -eq 1 ] || { echo 'backup request refused: unexpected content' >&2; exit 1; }
+  done
+  case "$(value request_id)" in
+    ????????-????-????-????-????????????) ;;
+    *) echo 'backup request refused: unexpected content' >&2; exit 1 ;;
+  esac
+  # Nothing from the request reaches the helper.
+  TUNNEX_DIR="$DIR" TUNNEX_BACKUP_INDEX_FILE="$BACKUP_INDEX_FILE" "$UPGRADE_HELPER" --backup
+}
+
+if [ ! -e "$REQUEST_FILE" ] && [ ! -L "$REQUEST_FILE" ]; then
+  # An upgrade request goes first: the upgrade takes its own backup, and the
+  # path unit starts this runner again for a backup request that is still there.
+  if [ -e "$BACKUP_REQUEST_FILE" ] || [ -L "$BACKUP_REQUEST_FILE" ]; then
+    run_backup_request
+  fi
+  exit 0
+fi
 mkdir -p "$WORK_DIR"
 umask 077
 SNAPSHOT=$(mktemp "$WORK_DIR/request.XXXXXX")
@@ -40,7 +81,9 @@ rm -f "$SNAPSHOT"
 # The API may write only REQUEST_FILE. Move it into this root-owned directory
 # before validation so every read below observes the one immutable snapshot.
 mv "$REQUEST_FILE" "$SNAPSHOT"
-trap 'rm -f "$SNAPSHOT"' EXIT HUP INT TERM
+trap 'rm -rf "${SNAPSHOT:?}"' EXIT HUP INT TERM
+# Only a regular file is read: not a link to another file, a pipe or a directory.
+[ -f "$SNAPSHOT" ] && [ ! -L "$SNAPSHOT" ] || { write_failure unknown '' invalid_request; exit 1; }
 
 size=$(wc -c <"$SNAPSHOT" | tr -d ' ')
 case "$size" in ''|*[!0-9]*|0) write_failure unknown '' invalid_request; exit 1 ;; esac

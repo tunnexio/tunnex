@@ -369,12 +369,33 @@ then rotates authority and verifies readback before clearing it. The offline mar
 Review first with:
 
 ```sh
-python3 deploy/app-access/restore.py --docker-socket /run/docker.sock \
-  --project PROJECT --directory CHECKOUT \
-  --compose-file CHECKOUT/docker-compose.yml \
-  --compose-file CHECKOUT/deploy/app-access/compose.yml \
+# On an installed server the runner is app-access-restore.py in the installation
+# directory (here /opt/tunnex), beside tunnex.yml and the managed app-access.yml.
+# PROJECT is COMPOSE_PROJECT_NAME in .env.
+python3 /opt/tunnex/app-access-restore.py --docker-socket /run/docker.sock \
+  --project PROJECT --directory /opt/tunnex \
+  --compose-file /opt/tunnex/tunnex.yml \
+  --compose-file /opt/tunnex/app-access.yml \
   --dump BACKUP.dump --manifest BACKUP.manifest.json --operator NAME
 ```
+
+`./upgrade.sh --restore` refuses on an App Access installation and prints this
+command with the server's own paths filled in. There is one App Access restore
+runner. Take the backup itself with `./upgrade.sh --backup`; its manifest is
+bound to the dump (`TUNNEX_BACKUP_DUMP_SHA256`), which this runner requires.
+
+When the runner refuses, the first line names the reason and the second is the
+standing guidance, for example:
+
+```
+Restore refused: backup verification refused: the manifest does not match this dump, this control plane's master key or a schema version this release supports.
+Restore refused or incomplete. Keep listeners stopped, retain the external marker, and inspect the scoped recovery state.
+```
+
+Only the runner's own fixed sentences are printed. Output of Docker and of the
+helper, which can carry a database URL or a key fingerprint, is never shown, and
+neither is a file path. An error the runner did not expect prints the guidance
+line alone.
 
 Use the canonical existing socket path for your host (resolve symlinks first; the example uses Linux `/run/docker.sock`). Remote Docker endpoints are refused. Add `--apply` only after reviewing the dry run. Preserve a failed marker and use `--resume-marker UUID` with `--apply` to run fresh offline authority recovery without reapplying the dump. Never import a prior DB completion to clear a new marker. Recovery disables publications, revokes dedicated proxy credentials and advances every account app-auth epoch. Reprovision the proxy, obtain fresh logins and recheck/republish each intended app before opening browser access. Inspect stopped participant identities before intentionally restarting them. Store restore and raw manual marker deletion outside this procedure have no browser-authority qualification. These packaging files do not execute recovery.
 

@@ -116,6 +116,11 @@ for required in \
 	'Verify the staged descriptor before publishing' \
 	'Preserving existing .env configuration' \
 	'systemctl enable --now tunnex-upgrade-runner.path' \
+	"grep -Fq -- '--export-key' upgrade.sh && grep -Fq -- '--install-backup-units' upgrade.sh" \
+	'as_root env TUNNEX_DIR="$INSTALL_DIR" "$ROOT_UPGRADE_DIR/upgrade.sh" --install-backup-units' \
+	'[ "$BACKUP_COMMANDS" = true ] && [ "$LOCAL_BUNDLE" != true ]' \
+	'mv upgrade.sh tunnex-backup-helper.sh' \
+	'./upgrade.sh --export-key /root/tunnex-master.key' \
 	'TUNNEX_COMPOSE_SHA256=$(file_sha256 tunnex.yml)' \
 	'COMPOSE_PROJECT_NAME=${INSTALL_COMPOSE_PROJECT}' \
 	'docker_cli compose --project-name "$INSTALL_COMPOSE_PROJECT" --env-file .env -f tunnex.yml' \
@@ -132,6 +137,21 @@ done
 if grep -Fq 'WorkingDirectory="${INSTALL_DIR}"' "$ROOT/deploy/install.sh"; then
 	fail "systemd runner writes a quoted WorkingDirectory that systemd rejects"
 fi
+
+# BKP-UX-1 D9: the backup units have one author, the helper, so the installer
+# and an upgrade of an existing server cannot drift apart. The installer only
+# asks for them after the dashboard runner exists.
+if grep -Eq 'tunnex-backup(-request)?\.(service|timer|path)' "$ROOT/deploy/install.sh"; then
+	fail "installer writes backup units itself instead of asking the helper"
+fi
+runner_line=$(grep -n 'systemctl enable --now tunnex-upgrade-runner.path' "$ROOT/deploy/install.sh" | cut -d: -f1)
+units_line=$(grep -n -- '--install-backup-units >/dev/null' "$ROOT/deploy/install.sh" | cut -d: -f1)
+[ -n "$units_line" ] && [ "$runner_line" -lt "$units_line" ] ||
+	fail "installer asks for the backup units before the runner they attach to"
+for unit_contract in 'ExecStart=${_iu_root}/upgrade.sh --backup --scheduled' 'OnCalendar=*-*-* 02:00:00' 'RandomizedDelaySec=3h' \
+	'PathExists=${DIR}/upgrade-state/requests/backup-request' 'Unit=tunnex-upgrade-runner.service'; do
+	grep -Fq "$unit_contract" "$ROOT/deploy/upgrade.sh" || fail "helper lacks backup unit contract: $unit_contract"
+done
 
 if grep -Fq 'install -d -o 10001 -g 10001' "$ROOT/deploy/install.sh"; then
 	fail "canonical installer requires a nonexistent host user for the API request directory"

@@ -7084,6 +7084,231 @@ paths:
               schema: { $ref: "#/components/schemas/UpgradeCheckResult" }
         default: { $ref: "#/components/responses/Error" }
 
+  /api/v1/admin/backups:
+    get:
+      operationId: getHostBackups
+      summary: Read what the host says about control-plane backups
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-1 D11: the host writes a bounded index of
+        its backups; this returns the sanitized index with the saved schedule
+        setting (`schedule`, `keep`). The only path is the backups
+        directory, so an operator knows where to look on the server. No dump,
+        manifest, database content, host name, secret or key fingerprint crosses
+        this API, and there is no download, restore or delete. `available` is false
+        when this installation has no host runner bridge (for example Kubernetes).
+        503 `host_backup_state_invalid` when the index cannot be read.
+      tags: [admin]
+      responses:
+        "200":
+          description: Backup state and the newest backups.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: requestHostBackup
+      summary: Ask the host for a verified backup now
+      description: >-
+        Requires `users.cp_admin` and a human browser session. Takes no body: the
+        request cannot name a file, a directory, a note or a command. The host
+        runner takes the same verified backup as `./upgrade.sh --backup`. Refused
+        with 409 `backup_running` while a backup is requested or running, 409
+        `upgrade_running` while an upgrade is requested or running, 429
+        `rate_limited` (one request in ten minutes for the installation, with
+        `Retry-After`), and 503 `host_backup_unavailable` when `available` is
+        false or the request cannot be accepted. A request the
+        server has not picked up after fifteen minutes is dropped. Recorded in the deployment
+        audit log as `control_plane.backup_requested`.
+      tags: [admin]
+      responses:
+        "202":
+          description: Backup requested. `state` is `running` until the host finishes.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/schedule:
+    put:
+      operationId: updateHostBackupSchedule
+      summary: Choose how often the server backs itself up and how many backups it keeps
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-1 D9: saves the deployment's scheduled-backup setting.
+        The server's daily timer reads it before each run; the API never writes host
+        configuration. 400 `invalid_request` when `schedule` or `keep` is not allowed, 503
+        `host_backup_unavailable` when this installation has no host runner bridge at all. A change is
+        recorded in the deployment audit log as `control_plane.backup_schedule_updated`; saving
+        the setting already in effect records nothing.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupScheduleInput" }
+      responses:
+        "200":
+          description: The setting was saved. The same body as the GET.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/destination:
+    get:
+      operationId: getHostBackupDestination
+      summary: Read where verified backups are copied in cloud object storage
+      description: >-
+        Requires `users.cp_admin` and a human browser session. BKP-UX-2 D3: the cloud-copy
+        destination is one deployment setting, sealed with the master key. Secrets are never
+        returned: `credentials_configured` says whether one is saved. `configured` is false and
+        `provider` is `none` when cloud copies are off (the default). 503
+        `backup_destination_unreadable` when the saved setting cannot be opened with this
+        server's master key; save it again.
+      tags: [admin]
+      responses:
+        "200":
+          description: The destination, without secrets.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackupDestination" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateHostBackupDestination
+      summary: Choose where verified backups are copied, or turn cloud copies off
+      description: >-
+        Requires `users.cp_admin` and a human browser session. Saves the destination (provider
+        `s3`, `gcs` or `azure`), or removes it with provider `none`. Secrets are write-only: one
+        left out is kept only when provider, endpoint, bucket, region, prefix, access key id and
+        account name are all unchanged, and lock days are not raised. Nothing is contacted; use
+        the test operation for that.
+        400 `invalid_backup_destination` names the field and what to do. Recorded in the
+        deployment audit log as `control_plane.backup_destination_updated`, with the provider,
+        lock days and keep-in-cloud, and never a secret, endpoint or bucket.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupDestinationInput" }
+      responses:
+        "200":
+          description: The saved destination, without secrets.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackupDestination" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/destination/test:
+    post:
+      operationId: testHostBackupDestination
+      summary: Test a cloud-copy destination without saving it
+      description: >-
+        Requires `users.cp_admin` and a human browser session. Writes a small random object
+        under `<prefix>/.tunnex-probe/`, reads it back and deletes it, with the destination the
+        body describes (merged with the saved secrets by the same rule as the PUT). A refused
+        delete is not a failure: `can_delete` is false, which is the least-privilege setup. With
+        lock days set it also writes an object locked for one day
+        (`<prefix>/.tunnex-probe-locked-YYYYMMDD-…`, which then cannot be deleted), and in every
+        case it creates and aborts a multipart upload (stages an uncommitted block on Azure). 400
+        `invalid_backup_destination`; 429 `rate_limited` (six tests a minute for the deployment,
+        with `Retry-After`); 503 `backup_destination_denied` (the credentials were refused),
+        `backup_destination_not_found` (no such bucket or container),
+        `backup_destination_lock_unavailable` (no Object Lock or version-level immutability, or
+        no permission to set retention), `backup_destination_multipart_denied`,
+        `backup_destination_unreachable`. No provider response text is returned. Recorded in the
+        deployment audit log as `control_plane.backup_destination_tested`, passed or failed.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupDestinationInput" }
+      responses:
+        "200":
+          description: The destination accepted a write and returned it.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackupDestinationTestResult" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/alert-organization:
+    put:
+      operationId: updateHostBackupAlertOrganization
+      summary: Choose the one organization that receives backup alerts
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-3 D9: backup alerts belong to the deployment and are
+        recorded in one organization. Until one is chosen it is the oldest organization a
+        deployment administrator owns (the one created at first setup). The caller must be an
+        owner or administrator of the chosen organization. 400 `invalid_request` when the
+        organization does not exist, 403 `alert_organization_not_allowed` when the caller does
+        not administer it, 503 `host_backup_unavailable` without a host runner bridge. Alerts the
+        previous organization had are closed with "No longer reported here". A change is
+        recorded in the deployment audit log as `control_plane.backup_alert_org_updated`.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupAlertOrganizationInput" }
+      responses:
+        "200":
+          description: The choice was saved. The same body as the GET.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/backups/restore-test:
+    put:
+      operationId: updateHostBackupRestoreTest
+      summary: Choose how often the server proves that its newest backup restores
+      description: >-
+        Requires `users.cp_admin`. BKP-UX-3 D5: saves the deployment's restore-test setting
+        (`off`, `weekly`, `monthly`). The server's daily timer reads it after the scheduled
+        backup and restores the newest verified backup into a temporary database, checks it
+        and removes it; the API never writes host configuration and cannot start a test. 400
+        `invalid_request` when the value is not allowed, 503 `host_backup_unavailable` when
+        this installation has no host runner bridge at all. A change is recorded in the
+        deployment audit log as `control_plane.backup_restore_test_updated`; saving the
+        setting already in effect records nothing.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostBackupRestoreTestInput" }
+      responses:
+        "200":
+          description: The setting was saved. The same body as the GET.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Cache-Control: { schema: { type: string }, description: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostBackups" }
+        default: { $ref: "#/components/responses/Error" }
+
   /api/v1/admin/gateway-endpoint:
     get:
       operationId: getGatewayEndpoint
@@ -13349,14 +13574,14 @@ components:
       enum: [info, warning, critical]
     AlertEventKey:
       type: string
-      enum: [agent.offline, agent.denial_spike, agent.access_expiring, agent.rotation_failed, agent.configuration_drift, gateway.offline, gateway.policy_degraded, site.link_down, ipsec.tunnel_down, ipsec.connection_down, ipsec.status_unavailable, device.offline, device.posture_blocked, kubernetes.connector_degraded, kubernetes.inventory_stale, kubernetes.service_unavailable, agent.mcp_approval_pending, ai_workload.static_key_expiring, ai.budget_threshold, ai.price_unknown]
+      enum: [agent.offline, agent.denial_spike, agent.access_expiring, agent.rotation_failed, agent.configuration_drift, gateway.offline, gateway.policy_degraded, site.link_down, ipsec.tunnel_down, ipsec.connection_down, ipsec.status_unavailable, device.offline, device.posture_blocked, kubernetes.connector_degraded, kubernetes.inventory_stale, kubernetes.service_unavailable, agent.mcp_approval_pending, ai_workload.static_key_expiring, ai.budget_threshold, ai.price_unknown, backup.failed, backup.overdue, backup.schedule_not_running, backup.restore_test_failed, backup.restored]
 
     AlertOccurrenceState:
       type: string
       enum: [firing, resolved]
     AlertResourceType:
       type: string
-      enum: [agent, gateway, site, device, kubernetes_cluster, kubernetes_service, ipsec_connection, ai_workload, user_group, agent_group]
+      enum: [agent, gateway, site, device, kubernetes_cluster, kubernetes_service, ipsec_connection, ai_workload, user_group, agent_group, control_plane]
     AlertOccurrence:
       type: object
       additionalProperties: false
@@ -18348,8 +18573,282 @@ components:
         target_version: { type: string }
         backup_dump: { type: string, description: Retained host filename only, never a path or contents. }
         backup_manifest: { type: string, description: Retained host filename only, never a path or contents. }
-        reason_code: { type: string }
+        reason_code:
+          type: string
+          description: >-
+            Set when `state` is `failed`. A bounded code from the host runner, for example
+            `backup_failed`, `backup_verification_failed`, `disk_space_low` (the backup an upgrade
+            takes first was refused for lack of free space; nothing was changed),
+            `health_check_failed`, `invalid_request` or `app_access_authority_changed`. Clients
+            must accept a code they do not know.
         updated_at: { type: string, format: date-time }
+
+    HostBackupReasonCode:
+      type: string
+      enum: [backup_failed, backup_empty, backup_verification_failed, disk_space_low, database_unreachable, upgrade_running]
+      x-enum-varnames: [HostBackupReasonBackupFailed, HostBackupReasonBackupEmpty, HostBackupReasonBackupVerificationFailed, HostBackupReasonDiskSpaceLow, HostBackupReasonDatabaseUnreachable, HostBackupReasonUpgradeRunning]
+      description: Why a backup did not finish. A reason the control plane does not know is reported as `backup_failed`.
+
+    HostBackupSchedule:
+      type: string
+      enum: ["off", daily, weekly, monthly]
+      x-enum-varnames: [HostBackupScheduleOff, HostBackupScheduleDaily, HostBackupScheduleWeekly, HostBackupScheduleMonthly]
+      description: >-
+        How often the server takes a verified backup by itself (the saved deployment setting;
+        `daily` until it is changed). `off`: no backup is taken automatically.
+
+    HostBackupScheduleInput:
+      type: object
+      additionalProperties: false
+      required: [schedule, keep]
+      properties:
+        schedule: { $ref: "#/components/schemas/HostBackupSchedule" }
+        keep: { type: integer, minimum: 1, maximum: 90, description: How many scheduled backups to keep. }
+
+    HostBackupDestinationProvider:
+      type: string
+      enum: ["none", s3, gcs, azure]
+      x-enum-varnames: [HostBackupProviderNone, HostBackupProviderS3, HostBackupProviderGCS, HostBackupProviderAzure]
+      description: >-
+        `s3`: Amazon S3 or an S3-compatible service. `gcs`: Google Cloud Storage through its
+        S3-interoperable API with HMAC keys. `azure`: Azure Blob Storage with an account key.
+        `none`: cloud copies are off.
+
+    HostBackupDestination:
+      type: object
+      additionalProperties: false
+      required: [configured, provider, credentials_configured, lock_days, keep_in_cloud]
+      properties:
+        configured: { type: boolean, description: Whether a destination is saved. Cloud copies are off without one. }
+        provider: { $ref: "#/components/schemas/HostBackupDestinationProvider" }
+        endpoint: { type: string, maxLength: 2048 }
+        bucket: { type: string, maxLength: 128, description: The bucket, or the Azure container. }
+        region: { type: string, maxLength: 64 }
+        prefix: { type: string, maxLength: 256 }
+        access_key_id: { type: string, maxLength: 256 }
+        account_name: { type: string, maxLength: 24 }
+        credentials_configured: { type: boolean, description: Whether the secret access key or account key is saved. It is never returned. }
+        lock_days: { type: integer, minimum: 0, maximum: 365, description: "Each copy is written locked for this many days (0: not locked)." }
+        keep_in_cloud: { type: integer, minimum: 0, maximum: 365, description: "How many scheduled copies this server keeps in the cloud (0: Tunnex deletes none)." }
+
+    HostBackupDestinationInput:
+      type: object
+      additionalProperties: false
+      required: [provider]
+      description: >-
+        Secrets are write-only. A secret left out keeps the saved one only for the same
+        destination. Provider `none` removes the destination and ignores the other fields.
+      properties:
+        provider: { $ref: "#/components/schemas/HostBackupDestinationProvider" }
+        endpoint: { type: string, maxLength: 2048 }
+        bucket: { type: string, maxLength: 128 }
+        region: { type: string, maxLength: 64 }
+        prefix: { type: string, maxLength: 256 }
+        access_key_id: { type: string, maxLength: 256 }
+        secret_access_key: { type: string, maxLength: 4096, writeOnly: true }
+        account_name: { type: string, maxLength: 24 }
+        account_key: { type: string, maxLength: 256, writeOnly: true }
+        lock_days: { type: integer, minimum: 0, maximum: 365, description: "Raising it on the saved destination requires the secret to be sent again." }
+        keep_in_cloud: { type: integer, minimum: 0, maximum: 365 }
+
+    HostBackupDestinationTestResult:
+      type: object
+      additionalProperties: false
+      required: [ok, can_delete]
+      properties:
+        ok: { type: boolean }
+        can_delete: { type: boolean, description: "Whether Tunnex could delete its test object. False is the least-privilege setup; the test object then stays under the prefix's .tunnex-probe/." }
+
+    HostBackupCloudReasonCode:
+      type: string
+      enum: [cloud_denied, cloud_not_found, cloud_unreachable, cloud_too_large, cloud_integrity_failed, cloud_key_mismatch, cloud_failed, cloud_destination_invalid, cloud_too_many_objects]
+      x-enum-varnames: [HostBackupCloudDenied, HostBackupCloudNotFound, HostBackupCloudUnreachable, HostBackupCloudTooLarge, HostBackupCloudIntegrityFailed, HostBackupCloudKeyMismatch, HostBackupCloudFailed, HostBackupCloudDestinationInvalid, HostBackupCloudTooManyObjects]
+      description: Why the last cloud copy failed. A code the control plane does not know is reported as `cloud_failed`.
+
+    HostBackupCloud:
+      type: object
+      additionalProperties: false
+      required: [state]
+      description: What the server says about copying its backups to the cloud (BKP-UX-2). Absent until it has tried.
+      properties:
+        state:
+          type: string
+          enum: [idle, uploading]
+          x-enum-varnames: [HostBackupCloudIdle, HostBackupCloudUploading]
+          description: "`uploading` while a copy runs. A copy that has not refreshed the server's state for fifteen minutes is reported idle."
+        updated_at: { type: string, format: date-time }
+        last_success_at: { type: string, format: date-time, description: When a backup was last confirmed in the cloud. }
+        last_failure:
+          type: object
+          additionalProperties: false
+          required: [at, reason_code]
+          properties:
+            at: { type: string, format: date-time }
+            reason_code: { $ref: "#/components/schemas/HostBackupCloudReasonCode" }
+
+    HostBackupRestoreTest:
+      type: string
+      enum: ["off", weekly, monthly]
+      x-enum-varnames: [HostBackupRestoreTestOff, HostBackupRestoreTestWeekly, HostBackupRestoreTestMonthly]
+      description: >-
+        How often the server restores its newest verified backup into a temporary database
+        to prove it restores (BKP-UX-3 D5). Until it is saved: `weekly` while scheduled
+        backups are on, `off` when they are off.
+
+    HostBackupRestoreTestInput:
+      type: object
+      additionalProperties: false
+      required: [restore_test]
+      properties:
+        restore_test: { $ref: "#/components/schemas/HostBackupRestoreTest" }
+
+    HostBackupAlertOrganization:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      description: The one organization that receives backup alerts (BKP-UX-3 D9).
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+
+    HostBackupAlertOrganizationInput:
+      type: object
+      additionalProperties: false
+      required: [organization_id]
+      properties:
+        organization_id: { type: string, format: uuid }
+
+    HostRestoreTestReasonCode:
+      type: string
+      enum: [backup_damaged, wrong_master_key, manifest_refused, restore_failed, schema_mismatch, sanity_check_failed, cleanup_failed, database_unreachable]
+      x-enum-varnames: [HostRestoreTestReasonBackupDamaged, HostRestoreTestReasonWrongMasterKey, HostRestoreTestReasonManifestRefused, HostRestoreTestReasonRestoreFailed, HostRestoreTestReasonSchemaMismatch, HostRestoreTestReasonSanityCheckFailed, HostRestoreTestReasonCleanupFailed, HostRestoreTestReasonDatabaseUnreachable]
+      description: Why a restore test failed. A reason the control plane does not know is reported as `restore_failed`.
+
+    HostRestoreTestSkipReasonCode:
+      type: string
+      enum: [no_backup, external_database, disk_space_low, upgrade_running, backup_running, restore_running, api_unavailable, identifiers_refused]
+      x-enum-varnames: [HostRestoreTestSkipNoBackup, HostRestoreTestSkipExternalDatabase, HostRestoreTestSkipDiskSpaceLow, HostRestoreTestSkipUpgradeRunning, HostRestoreTestSkipBackupRunning, HostRestoreTestSkipRestoreRunning, HostRestoreTestSkipAPIUnavailable, HostRestoreTestSkipIdentifiersRefused]
+      description: Why a restore test did not run.
+
+    HostRestoreTestRecord:
+      type: object
+      additionalProperties: false
+      required: [at, result]
+      description: The last completed restore test.
+      properties:
+        at: { type: string, format: date-time, description: When it finished. }
+        result:
+          type: string
+          enum: [passed, failed]
+          x-enum-varnames: [HostRestoreTestPassed, HostRestoreTestFailed]
+        reason_code: { $ref: "#/components/schemas/HostRestoreTestReasonCode" }
+        dump: { type: string, maxLength: 128, description: "File name of the dump it restored. Never a path." }
+        duration_seconds: { type: integer, minimum: 0, maximum: 86400 }
+
+    HostRestoreTestSkip:
+      type: object
+      additionalProperties: false
+      required: [at, reason_code]
+      description: The last restore test that did not run, when it is newer than the last completed one.
+      properties:
+        at: { type: string, format: date-time }
+        reason_code: { $ref: "#/components/schemas/HostRestoreTestSkipReasonCode" }
+
+    HostBackupItem:
+      type: object
+      additionalProperties: false
+      required: [name, kind, taken_at, size_bytes, verified]
+      properties:
+        name: { type: string, maxLength: 128, description: "Dump file name inside `directory`. Never a path." }
+        kind:
+          type: string
+          enum: [manual, scheduled, pre_upgrade, pre_restore]
+          x-enum-varnames: [HostBackupKindManual, HostBackupKindScheduled, HostBackupKindPreUpgrade, HostBackupKindPreRestore]
+          description: >-
+            `pre_upgrade`: taken by an upgrade before it changed anything. `pre_restore`: the
+            safety backup a restore takes of the database it is about to replace.
+        taken_at: { type: string, format: date-time }
+        size_bytes: { type: integer, format: int64, minimum: 0 }
+        verified: { type: boolean, description: "The dump was read back and its manifest verified when it was taken." }
+        cloud:
+          type: object
+          additionalProperties: false
+          required: [uploaded_at]
+          description: Present when the dump and its manifest are both in the cloud (BKP-UX-2).
+          properties:
+            uploaded_at: { type: string, format: date-time }
+
+    HostBackups:
+      type: object
+      additionalProperties: false
+      required: [available, schedule, keep, restore_test, state, items]
+      properties:
+        available:
+          type: boolean
+          description: >-
+            Whether a backup can be requested from the console. False when this installation
+            has no host runner bridge (only `schedule` and `keep` are then meaningful), and
+            when the server says its request unit is not installed or not enabled; the server's
+            backups are still listed in that case.
+        directory:
+          type: string
+          maxLength: 255
+          description: Absolute directory on the server that holds the backups. Absent until the host has written its index.
+        schedule: { $ref: "#/components/schemas/HostBackupSchedule" }
+        keep:
+          type: integer
+          minimum: 1
+          maximum: 90
+          description: How many scheduled backups are kept (the saved setting; 7 until it is changed).
+        restore_test: { $ref: "#/components/schemas/HostBackupRestoreTest" }
+        last_restore_test: { $ref: "#/components/schemas/HostRestoreTestRecord" }
+        last_restore_test_skip: { $ref: "#/components/schemas/HostRestoreTestSkip" }
+        alert_organization: { $ref: "#/components/schemas/HostBackupAlertOrganization" }
+        timer:
+          type: string
+          enum: ["on", "off", unavailable]
+          x-enum-varnames: [HostBackupTimerOn, HostBackupTimerOff, HostBackupTimerUnavailable]
+          description: >-
+            The daily timer on the server that runs the schedule. `on`: it runs. `off`: it is
+            installed and an operator disabled it. `unavailable`: scheduled backups cannot run
+            on this server. Absent until the host has written its index.
+        state:
+          type: string
+          enum: [idle, running, failed]
+          x-enum-varnames: [HostBackupStateIdle, HostBackupStateRunning, HostBackupStateFailed]
+          description: >-
+            `running` while a backup is requested or being taken. `failed` when the latest
+            attempt failed or stopped (`reason_code` says why) and stays until the next success.
+        reason_code: { $ref: "#/components/schemas/HostBackupReasonCode" }
+        last_success_at: { type: string, format: date-time, description: When the newest verified backup finished. }
+        last_failure:
+          type: object
+          additionalProperties: false
+          required: [at, reason_code]
+          properties:
+            at: { type: string, format: date-time }
+            reason_code: { $ref: "#/components/schemas/HostBackupReasonCode" }
+        last_restore:
+          type: object
+          additionalProperties: false
+          required: [at]
+          description: The last time this database was restored from a backup. Absent when it never was.
+          properties:
+            at: { type: string, format: date-time }
+            dump: { type: string, maxLength: 128, description: "File name of the dump it was restored from, when the server could name it. Never a path." }
+        updated_at:
+          type: string
+          format: date-time
+          description: >-
+            When the server last wrote its backup state. It is refreshed about once a minute
+            while a backup runs. A backup that has not refreshed it for fifteen minutes is
+            reported as `failed` with `backup_failed`, and no longer blocks a new request.
+        items:
+          type: array
+          maxItems: 20
+          description: Newest first.
+          items: { $ref: "#/components/schemas/HostBackupItem" }
+        cloud: { $ref: "#/components/schemas/HostBackupCloud" }
 
     SignupRequest:
       type: object

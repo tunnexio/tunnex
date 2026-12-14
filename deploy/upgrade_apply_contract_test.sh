@@ -1151,6 +1151,199 @@ cmp -s "$MOCK_HOST_FILES/upgrade.sh" "$copy_dir/root/upgrade.sh"
 grep -Fq "create --pull never --network none $API_IMAGE" "$copy_dir/docker.log"
 
 # ---------------------------------------------------------------------------
+# BKP-UX-1: the pre-upgrade backup is the same backup --backup takes. It reaches
+# the index the control plane reads (D11), and a privileged upgrade gives an
+# existing install the daily timer and the "Back up now" path unit (D9).
+backup_index="$copy_dir/upgrade-state/status/backups"
+runner_dump=$(ls "$copy_dir/backups" | grep -- '-12345678-1234-1234-1234-123456789abc\.dump$')
+grep -q "^item=$runner_dump|pre_upgrade|20[0-9-]*T[0-9:]*Z|17|verified\$" "$backup_index"
+grep -Fxq 'state=idle' "$backup_index"
+grep -Fxq 'reason_code=' "$backup_index"
+grep -Fxq 'timer=unavailable' "$backup_index"
+grep -q '^last_success_at=20' "$backup_index"
+# "set -e" ignores a failing "!" pipeline and all but the last command of an
+# AND-OR list, so every negative check below ends in an explicit exit.
+bkp_fail() { echo "backup in upgrade: $*" >&2; exit 1; }
+! grep -Evq '^[a-z_]+=[A-Za-z0-9:_.+/|-]*$' "$backup_index" || bkp_fail 'index value outside its alphabet'
+[ ! -e "$copy_dir/backups/.lock.d" ] && [ ! -e "$copy_dir/backups/.lock.kind" ] || bkp_fail 'lock not released when the upgrade ended'
+mkdir -p "$TMP/bin-backup"
+cat >"$TMP/bin-backup/systemctl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$MOCK_SYSTEMCTL_LOG"
+case "$1" in
+  is-enabled) grep -Fxq "enable --now $2" "$MOCK_SYSTEMCTL_LOG" && echo enabled || { echo disabled; exit 1; } ;;
+esac
+SH
+cat >"$TMP/bin-backup/df" <<'SH'
+#!/bin/sh
+printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' "/dev/fake 100 1 ${MOCK_FREE_KB:-90000000} 1% /"
+SH
+chmod 0755 "$TMP/bin-backup/systemctl" "$TMP/bin-backup/df"
+run_backup_upgrade() (
+  cd "$copy_dir"
+  PATH="$TMP/bin-backup:$TMP/bin:$PATH" MOCK_CATALOG="$TMP/catalog.json" MOCK_DOCKER_LOG="$copy_dir/docker.log" \
+    MOCK_SYSTEMCTL_LOG="$copy_dir/systemctl.log" TUNNEX_SYSTEMD_DIR="$copy_dir/systemd" \
+    TUNNEX_RELEASEVERIFY="$TMP/bin/releaseverify" TUNNEX_UPGRADE_STATUS_FILE="$copy_dir/status" \
+    TUNNEX_ROOT_UPGRADE_DIR="$copy_dir/root" "$@"
+)
+make_backup_install() {
+  make_copy_install "$1"
+  mkdir -p "$copy_dir/upgrade-state/requests" "$copy_dir/upgrade-state/status" "$copy_dir/upgrade-state/work" "$copy_dir/systemd"
+  : >"$copy_dir/systemd/tunnex-upgrade-runner.service"
+  : >"$copy_dir/systemctl.log"
+}
+make_backup_install adopt
+run_backup_upgrade env TUNNEX_UPGRADE_PRIVILEGED=1 TUNNEX_UPGRADE_REQUEST_ID=adopt-units \
+  ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+grep -Fxq 'state=healthy' "$copy_dir/status"
+grep -Fxq "ExecStart=$copy_dir/root/upgrade.sh --backup --scheduled" "$copy_dir/systemd/tunnex-backup.service"
+grep -Fxq "Environment=\"TUNNEX_DIR=$copy_dir\"" "$copy_dir/systemd/tunnex-backup.service"
+grep -Fxq 'Unit=tunnex-backup.service' "$copy_dir/systemd/tunnex-backup.timer"
+grep -Fxq "PathExists=$copy_dir/upgrade-state/requests/backup-request" "$copy_dir/systemd/tunnex-backup-request.path"
+grep -Fxq 'enable --now tunnex-backup.timer' "$copy_dir/systemctl.log"
+grep -Fxq 'enable --now tunnex-backup-request.path' "$copy_dir/systemctl.log"
+grep -Fxq 'timer=on' "$copy_dir/upgrade-state/status/backups"
+# The units are installed only after the upgrade is healthy and the helper is in place.
+cmp -s "$MOCK_HOST_FILES/upgrade.sh" "$copy_dir/root/upgrade.sh"
+# An operator who turned the timer off keeps it off across the next upgrade.
+: >"$copy_dir/systemctl.log"
+run_backup_upgrade env TUNNEX_UPGRADE_PRIVILEGED=1 TUNNEX_UPGRADE_REQUEST_ID=adopt-again \
+  ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+! grep -Fq 'enable --now tunnex-backup.timer' "$copy_dir/systemctl.log" || bkp_fail 'a disabled timer was enabled again'
+grep -Fxq 'timer=off' "$copy_dir/upgrade-state/status/backups"
+# An upgrade never reads or changes the schedule setting.
+if grep -Fq 'backupctl schedule' "$copy_dir/docker.log"; then bkp_fail 'the upgrade asked for the backup schedule'; fi
+[ "$(grep -c '^item=' "$copy_dir/upgrade-state/status/backups")" = 2 ]
+# A command-line upgrade by an ordinary user installs no unit and leaves the
+# root copies alone, even where they exist.
+make_backup_install cli
+mkdir "$copy_dir/root"
+run_backup_upgrade env TUNNEX_UPGRADE_REQUEST_ID=cli-units ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+[ ! -e "$copy_dir/systemd/tunnex-backup.timer" ] || bkp_fail 'an unprivileged upgrade installed units'
+[ ! -s "$copy_dir/systemctl.log" ] || bkp_fail 'an unprivileged upgrade called systemctl'
+[ -z "$(ls -A "$copy_dir/root")" ] || bkp_fail 'an unprivileged upgrade wrote the root copies'
+# Walk finding: an upgrade run from the command line has no request id. Its
+# backup is still named by an id, so the console shows it as taken before an
+# upgrade, never as a manual backup, and its cloud copy name stays valid. The
+# upgrade status keeps request_id=manual. A request id that is not an id is
+# treated the same way.
+for cli_id in none not-an-id; do
+  make_backup_install "cli-$cli_id"
+  if [ "$cli_id" = none ]; then
+    run_backup_upgrade env -u TUNNEX_UPGRADE_REQUEST_ID ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+    grep -Fxq 'request_id=manual' "$copy_dir/status" || bkp_fail "status request id: $(cat "$copy_dir/status")"
+  else
+    run_backup_upgrade env TUNNEX_UPGRADE_REQUEST_ID="$cli_id" ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+  fi
+  cli_dump=$(ls "$copy_dir/backups" | grep '\.dump$' || true)
+  printf '%s\n' "$cli_dump" | grep -Eq '^tunnex-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.dump$' ||
+    bkp_fail "command-line upgrade backup name: $cli_dump"
+  grep -q "^item=$cli_dump|pre_upgrade|" "$copy_dir/upgrade-state/status/backups" ||
+    bkp_fail "command-line upgrade backup kind: $(cat "$copy_dir/upgrade-state/status/backups")"
+done
+# H7: the same command run as root, on a host that has the dashboard runner,
+# refreshes the root copies the units start and adopts the backup units. "id -u"
+# says 0 here and ownership changes are dropped; nothing outside is written.
+mkdir -p "$TMP/bin-backup-root"
+printf '%s\n' '#!/bin/sh' 'if [ "${1:-}" = -u ]; then echo 0; else exec /usr/bin/id "$@"; fi' >"$TMP/bin-backup-root/id"
+cat >"$TMP/bin-backup-root/install" <<'SH'
+#!/bin/sh
+set -eu
+for argument in "$@"; do
+  shift
+  case "$argument" in -o|-g) skip=1; continue ;; esac
+  if [ "${skip:-}" = 1 ]; then skip=; continue; fi
+  set -- "$@" "$argument"
+done
+exec /usr/bin/install "$@"
+SH
+chmod 0755 "$TMP/bin-backup-root/id" "$TMP/bin-backup-root/install"
+make_backup_install rootcli
+mkdir "$copy_dir/root"
+printf '%s\n' '#!/bin/sh' '# an older runner' >"$copy_dir/root/upgrade-runner.sh"
+(cd "$copy_dir" && PATH="$TMP/bin-backup-root:$TMP/bin-backup:$TMP/bin:$PATH" MOCK_CATALOG="$TMP/catalog.json" MOCK_DOCKER_LOG="$copy_dir/docker.log" \
+  MOCK_SYSTEMCTL_LOG="$copy_dir/systemctl.log" TUNNEX_SYSTEMD_DIR="$copy_dir/systemd" TUNNEX_RELEASEVERIFY="$TMP/bin/releaseverify" \
+  TUNNEX_UPGRADE_STATUS_FILE="$copy_dir/status" TUNNEX_ROOT_UPGRADE_DIR="$copy_dir/root" TUNNEX_UPGRADE_REQUEST_ID=root-cli \
+  ./upgrade.sh --apply) >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+grep -Fxq 'state=healthy' "$copy_dir/status"
+cmp -s "$MOCK_HOST_FILES/upgrade.sh" "$copy_dir/root/upgrade.sh" || bkp_fail 'a root command-line upgrade left the root helper stale'
+cmp -s "$MOCK_HOST_FILES/upgrade-runner.sh" "$copy_dir/root/upgrade-runner.sh" || bkp_fail 'a root command-line upgrade left the root runner stale'
+grep -Fxq "ExecStart=$copy_dir/root/upgrade.sh --backup --scheduled" "$copy_dir/systemd/tunnex-backup.service"
+grep -Fxq 'enable --now tunnex-backup-request.path' "$copy_dir/systemctl.log"
+grep -Fxq 'bridge=on' "$copy_dir/upgrade-state/status/backups"
+# A host without the root helper directory has no runner to refresh.
+make_backup_install rootless
+(cd "$copy_dir" && PATH="$TMP/bin-backup-root:$TMP/bin-backup:$TMP/bin:$PATH" MOCK_CATALOG="$TMP/catalog.json" MOCK_DOCKER_LOG="$copy_dir/docker.log" \
+  MOCK_SYSTEMCTL_LOG="$copy_dir/systemctl.log" TUNNEX_SYSTEMD_DIR="$copy_dir/systemd" TUNNEX_RELEASEVERIFY="$TMP/bin/releaseverify" \
+  TUNNEX_UPGRADE_STATUS_FILE="$copy_dir/status" TUNNEX_ROOT_UPGRADE_DIR="$copy_dir/root" TUNNEX_UPGRADE_REQUEST_ID=root-less \
+  ./upgrade.sh --apply) >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+[ ! -e "$copy_dir/root" ] || bkp_fail 'a root upgrade created root helpers on a host without the runner'
+[ ! -e "$copy_dir/systemd/tunnex-backup.timer" ] || bkp_fail 'a root upgrade installed units on a host without the runner'
+# D10: an upgrade does not fill the disk either; it stops before the dump.
+make_backup_install disk
+if run_backup_upgrade env MOCK_FREE_KB=1000 TUNNEX_UPGRADE_REQUEST_ID=disk-low ./upgrade.sh --apply >"$copy_dir/output" 2>&1; then
+  echo 'upgrade continued without room for its backup' >&2; exit 1
+fi
+grep -Fxq 'reason_code=disk_space_low' "$copy_dir/status"
+grep -Fq 'error: upgrade blocked; not enough free disk space for a backup' "$copy_dir/output"
+grep -Fxq 'state=failed' "$copy_dir/upgrade-state/status/backups"
+grep -Fxq 'reason_code=disk_space_low' "$copy_dir/upgrade-state/status/backups"
+! grep -Eq 'pg_dump| (up|stop) ' "$copy_dir/docker.log" || bkp_fail 'an upgrade without room for its backup reached the stack'
+[ -z "$(ls -A "$copy_dir/backups" | grep -v '^\.lock$')" ] || bkp_fail "a refused upgrade left files: $(ls -A "$copy_dir/backups")"
+# An upgrade does not start while a restore holds the lock.
+make_backup_install locked
+mkdir -p "$copy_dir/backups/.lock.d"
+printf '%s\n' "$$" >"$copy_dir/backups/.lock.d/pid"
+printf '%s\n' restore >"$copy_dir/backups/.lock.d/kind"
+: >"$copy_dir/backups/.lock.d/boot"
+if run_backup_upgrade env TUNNEX_BACKUP_LOCK=dir TUNNEX_UPGRADE_REQUEST_ID=locked ./upgrade.sh --apply >"$copy_dir/output" 2>&1; then
+  echo 'upgrade ran during a restore' >&2; exit 1
+fi
+grep -Fq 'error: upgrade blocked; another upgrade, backup or restore is running on this server. Nothing was changed.' "$copy_dir/output"
+grep -Fxq 'reason_code=backup_failed' "$copy_dir/status"
+[ -d "$copy_dir/backups/.lock.d" ] || bkp_fail 'the upgrade removed a lock it did not hold'
+! grep -Fq pg_dump "$copy_dir/docker.log" || bkp_fail 'the upgrade backed up during a restore'
+# BKP-UX-3 D4: a restore test gives way to an upgrade. The upgrade asks once,
+# and goes on as soon as the test has let go of the lock.
+mkdir -p "$TMP/bin-fastsleep"
+printf '%s\n' '#!/bin/sh' 'exit 0' >"$TMP/bin-fastsleep/sleep"
+chmod 0755 "$TMP/bin-fastsleep/sleep"
+hold_restore_test_lock() {
+  mkdir -p "$copy_dir/backups/.lock.d"
+  printf '%s\n' "$1" >"$copy_dir/backups/.lock.d/pid"
+  printf '%s\n' restore_test >"$copy_dir/backups/.lock.d/kind"
+  : >"$copy_dir/backups/.lock.d/boot"
+}
+make_backup_install yielded
+/bin/sleep 60 & rt_holder=$!
+hold_restore_test_lock "$rt_holder"
+( while [ -d "$copy_dir/backups/.lock.d" ] && [ "$(cat "$copy_dir/backups/.lock.d/kind" 2>/dev/null)" = restore_test ]; do
+    if [ -e "$copy_dir/backups/.restore-test-yield" ]; then
+      grep -Fxq upgrade "$copy_dir/backups/.restore-test-yield" && rm -rf "${copy_dir:?}/backups/.lock.d"
+    fi
+    /bin/sleep 0.02
+  done ) &
+run_backup_upgrade env TUNNEX_BACKUP_LOCK=dir TUNNEX_UPGRADE_REQUEST_ID=yielded ./upgrade.sh --apply >"$copy_dir/output" 2>&1 ||
+  { kill "$rt_holder" 2>/dev/null; cat "$copy_dir/output" >&2; bkp_fail 'the upgrade did not run after the restore test gave way'; }
+kill "$rt_holder" 2>/dev/null || true
+wait 2>/dev/null || true
+grep -Fq 'a restore test is running; it is being stopped so that this upgrade can run' "$copy_dir/output" || bkp_fail 'the upgrade did not ask the restore test to stop'
+grep -Fq pg_dump "$copy_dir/docker.log" || bkp_fail 'the upgrade did not take its backup after the restore test gave way'
+# A test that never lets go: the upgrade asks once and keeps its own limit.
+make_backup_install stuck
+/bin/sleep 120 & rt_holder=$!
+hold_restore_test_lock "$rt_holder"
+if run_backup_upgrade env PATH="$TMP/bin-fastsleep:$TMP/bin-backup:$TMP/bin:$PATH" TUNNEX_BACKUP_LOCK=dir TUNNEX_UPGRADE_REQUEST_ID=stuck ./upgrade.sh --apply >"$copy_dir/output" 2>&1; then
+  kill "$rt_holder" 2>/dev/null; bkp_fail 'the upgrade ran while a restore test held the lock'
+fi
+kill "$rt_holder" 2>/dev/null || true
+wait 2>/dev/null || true
+grep -Fq 'error: upgrade blocked; another upgrade, backup or restore is running on this server. Nothing was changed.' "$copy_dir/output" || bkp_fail 'stuck restore test: wrong refusal'
+[ "$(grep -c 'it is being stopped so that this upgrade can run' "$copy_dir/output")" = 1 ] || bkp_fail 'the upgrade asked the restore test more than once'
+grep -Fxq upgrade "$copy_dir/backups/.restore-test-yield" || bkp_fail 'the yield request does not name the upgrade'
+! grep -Fq pg_dump "$copy_dir/docker.log" || bkp_fail 'the upgrade backed up while a restore test held the lock'
+
+# ---------------------------------------------------------------------------
 # UPG-2 U6, population 1: a v0.1.45 host with the dashboard runner and no App
 # Access. Its old helper applies the first UPG-2 release and, being privileged,
 # installs the new helper from the release source; the next upgrade hands off.

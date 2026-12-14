@@ -1434,6 +1434,13 @@ fi
 mv "$STAGE_DIR/tunnex.yml" tunnex.yml
 mv "$STAGE_DIR/upgrade.sh" upgrade.sh
 chmod 0755 upgrade.sh
+# BKP-UX-1: get.tunnex.io serves this installer from main while the selected
+# release may be older. Name the backup commands only when its helper has them.
+BACKUP_COMMANDS=false
+BACKUP_SCHEDULED=false
+if grep -Fq -- '--export-key' upgrade.sh && grep -Fq -- '--install-backup-units' upgrade.sh; then
+	BACKUP_COMMANDS=true
+fi
 mv "$STAGE_DIR/release.json" release.json
 # Signed release metadata is mounted into the unprivileged API container. It is not
 # secret, so keep it world-readable while the bind mount itself stays read-only.
@@ -1457,8 +1464,21 @@ if [ "$LOCAL_BUNDLE" = true ]; then
     CLIENT_PACKAGE=$(local_bundle_value TUNNEX_CLIENT_PACKAGE_PATH)
     mkdir -p "local-bundle/$(dirname "$CLIENT_PACKAGE")"
     cp "$LOCAL_BUNDLE_STAGE/$CLIENT_PACKAGE" "local-bundle/$CLIENT_PACKAGE"
+    # BKP-UX-1: backups, key export and restore do not need an update channel.
+    # The bundle's own helper keeps doing them; it refuses to upgrade under this name.
+    if [ "$BACKUP_COMMANDS" = true ]; then
+        mv upgrade.sh tunnex-backup-helper.sh
+        chmod 0755 tunnex-backup-helper.sh
+    fi
     cat >upgrade.sh <<'LOCAL_UPGRADE'
 #!/bin/sh
+for _argument in "$@"; do
+  case "$_argument" in
+    --backup|--export-key|--restore)
+      _helper="$(dirname -- "$0")/tunnex-backup-helper.sh"
+      [ ! -f "$_helper" ] || exec /bin/sh "$_helper" "$@" ;;
+  esac
+done
 printf '%s\n' 'This private local bundle has no published update channel. Keep its signed provenance and use a separately reviewed upgrade package.' >&2
 exit 1
 LOCAL_UPGRADE
@@ -1514,6 +1534,16 @@ EOF
 	rm -f tunnex-upgrade-runner.service.next tunnex-upgrade-runner.path.next
 	as_root systemctl daemon-reload
 	as_root systemctl enable --now tunnex-upgrade-runner.path
+	# BKP-UX-1 D9: a verified backup every day, and "Back up now" from the
+	# dashboard. The helper owns the unit text so an upgrade installs the same
+	# units on an existing server. It never re-enables a timer that was disabled.
+	if [ "$BACKUP_COMMANDS" = true ] && [ "$LOCAL_BUNDLE" != true ]; then
+		if as_root env TUNNEX_DIR="$INSTALL_DIR" "$ROOT_UPGRADE_DIR/upgrade.sh" --install-backup-units >/dev/null; then
+			BACKUP_SCHEDULED=true
+		else
+			say '>> Daily backups could not be scheduled on this host; ./upgrade.sh --backup takes one when you ask.'
+		fi
+	fi
 else
 	if [ "$LOCAL_BUNDLE" = true ]; then
         say '>> Public and dashboard upgrades are disabled for this private local bundle.'
@@ -1789,6 +1819,18 @@ say '   5. Configure private routes and access permissions, then invite users to
 say '      Split tunnel keeps normal internet traffic local. Full tunnel can be enabled later.'
 say ''
 say "   Config:   $(pwd)/.env       (edit values here; never hand-edit tunnex.yml)"
+# BKP-UX-1 D2: the master key is named where an operator looks.
+if [ "$BACKUP_COMMANDS" = true ]; then
+	if [ "$BACKUP_SCHEDULED" = true ]; then
+		say "   Backups:  taken every day into $(pwd)/backups. Change the schedule in Settings, Backups."
+	else
+		say "   Backups:  ./upgrade.sh --backup takes a verified backup into $(pwd)/backups (none is scheduled on this host)."
+	fi
+	say '   Master key: it is in the tunnex_secrets Docker volume, never in a backup. A backup is useless without it.'
+	say '             Copy it out once, away from the backups:  ./upgrade.sh --export-key /root/tunnex-master.key'
+else
+	say '   Master key: it is in the tunnex_secrets Docker volume, never in a backup. A backup is useless without it.'
+fi
 if [ "$LOCAL_BUNDLE" = true ]; then
     say "   Provenance: signed private local bundle ${LOCAL_BUNDLE_SHA256} (linux/amd64)."
     say "   Mac client: $(pwd)/local-bundle/${CLIENT_PACKAGE} (verified package; install on the client separately)."

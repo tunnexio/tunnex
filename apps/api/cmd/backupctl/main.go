@@ -18,14 +18,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/tunnexio/tunnex/apps/api/internal/dbconn"
 
+	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
 	"github.com/tunnexio/tunnex/apps/api/internal/backup"
+	"github.com/tunnexio/tunnex/apps/api/internal/backupschedule"
 	"github.com/tunnexio/tunnex/apps/api/internal/config"
 	"github.com/tunnexio/tunnex/apps/api/internal/crypto"
 	"github.com/tunnexio/tunnex/apps/api/internal/secrets"
@@ -66,6 +72,21 @@ func main() {
 		}
 		return
 	}
+	if os.Args[1] == "schedule" {
+		// No master key is needed to read a setting, and the host's timer must
+		// not depend on one being loadable.
+		if err := writeSchedule(context.Background(), cfg.DatabaseURL, os.Stdout); err != nil {
+			fatal("%v", err)
+		}
+		return
+	}
+	if os.Args[1] == "restore-test-setting" {
+		// BKP-UX-3 D5: like schedule, no master key is needed to read a setting.
+		if err := writeRestoreTestSetting(context.Background(), cfg.DatabaseURL, os.Stdout); err != nil {
+			fatal("%v", err)
+		}
+		return
+	}
 	if os.Args[1] == "app-recovery" {
 		if err := appRecovery(context.Background(), cfg, os.Args[2:], os.Stdout); err != nil {
 			fatal("%v", err)
@@ -86,10 +107,13 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "upload", "fetch", "list", "destination-check", "destination-id", "prune":
+		// BKP-UX-2: cloud copies of verified backups, encrypted with a key
+		// derived from the master key (internal/backupcloud).
+		os.Exit(cloudMain(cfg.DatabaseURL, sec.MasterKey, sealer, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	case "manifest":
-		m := backup.NewManifestWithDump(sealer, schemaVersion(cfg), noteFromArgs(), os.Getenv("TUNNEX_BACKUP_DUMP_SHA256"))
-		if err := m.Write(os.Stdout); err != nil {
-			fatal("write manifest: %v", err)
+		if err := writeManifest(context.Background(), cfg.DatabaseURL, sealer, noteFromArgs(), os.Getenv("TUNNEX_BACKUP_DUMP_SHA256"), os.Stdout); err != nil {
+			fatal("%v", err)
 		}
 	case "verify":
 		m, err := backup.Read(os.Stdin)
@@ -128,21 +152,88 @@ func main() {
 	}
 }
 
-// schemaVersion records the applied migration version. Verification refuses an
-// unknown version, so a failed read cannot authorize a restore.
-func schemaVersion(cfg config.Config) int64 {
-	ctx := context.Background()
-	pool, err := dbconn.NewPool(ctx, cfg.DatabaseURL)
+// A manifest that cannot name the schema it was taken at is refused when it is
+// taken (BKP-UX-1 D5), not later at restore time. The sentences are fixed: a
+// driver error can carry the database address.
+var (
+	errManifestDatabaseUnreadable = errors.New("NO MANIFEST WRITTEN\n\nbackupctl could not read the database, so it cannot record the schema version " +
+		"this backup was taken at. Check that the database is running and reachable from the API container, then take the backup again.")
+	errManifestSchemaDirty = errors.New("NO MANIFEST WRITTEN\n\nThe database schema is marked dirty: a migration did not finish. " +
+		"A backup taken now could not be restored safely. Let the control plane finish or repair its migration, then take the backup again.")
+)
+
+var errScheduleUnreadable = errors.New("backupctl could not read the backup schedule from the database. " +
+	"Check that the database is running and reachable from the API container.")
+
+// writeSchedule prints the deployment's scheduled-backup setting for the
+// host's daily run (BKP-UX-1 D9): exactly `schedule=<value>` and `keep=<n>`.
+// On refusal nothing is written to out, and the host takes the backup.
+func writeSchedule(ctx context.Context, databaseURL string, out io.Writer) error {
+	if strings.TrimSpace(databaseURL) == "" {
+		return errScheduleUnreadable
+	}
+	ctx, cancel := context.WithTimeout(ctx, manifestDatabaseTimeout)
+	defer cancel()
+	pool, err := dbconn.NewPool(ctx, databaseURL)
 	if err != nil {
-		return 0
+		return errScheduleUnreadable
+	}
+	defer pool.Close()
+	setting, err := backupschedule.Read(ctx, sqlc.New(pool))
+	if err != nil {
+		return errScheduleUnreadable
+	}
+	if _, err := fmt.Fprintf(out, "schedule=%s\nkeep=%d\n", setting.Schedule, setting.Keep); err != nil {
+		return fmt.Errorf("write schedule: %w", err)
+	}
+	return nil
+}
+
+const manifestDatabaseTimeout = 30 * time.Second
+
+// writeManifest writes the manifest only after the schema version was read
+// from a clean database. On refusal nothing is written to out.
+func writeManifest(ctx context.Context, databaseURL string, sealer backup.Fingerprinter, note, dumpSHA256 string, out io.Writer) error {
+	version, err := schemaVersion(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := backup.NewManifestWithDump(sealer, version, note, dumpSHA256).Write(&buf); err != nil {
+		return fmt.Errorf("write manifest: %w", err)
+	}
+	if _, err := out.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("write manifest: %w", err)
+	}
+	return nil
+}
+
+// schemaVersion reads the applied migration version. It never reports a
+// version it did not read: an unreachable database, a missing or empty
+// schema_migrations and a dirty schema are refusals.
+func schemaVersion(ctx context.Context, databaseURL string) (int64, error) {
+	if strings.TrimSpace(databaseURL) == "" {
+		return 0, errManifestDatabaseUnreadable
+	}
+	ctx, cancel := context.WithTimeout(ctx, manifestDatabaseTimeout)
+	defer cancel()
+	pool, err := dbconn.NewPool(ctx, databaseURL)
+	if err != nil {
+		return 0, errManifestDatabaseUnreadable
 	}
 	defer pool.Close()
 	var v int64
 	var dirty bool
-	if err := pool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&v, &dirty); err != nil || dirty {
-		return 0
+	if err := pool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&v, &dirty); err != nil {
+		return 0, errManifestDatabaseUnreadable
 	}
-	return v
+	if dirty {
+		return 0, errManifestSchemaDirty
+	}
+	if v <= 0 {
+		return 0, errManifestDatabaseUnreadable
+	}
+	return v, nil
 }
 
 func noteFromArgs() string {
@@ -167,6 +258,14 @@ func usage() {
 
   backupctl manifest [note]  > backup.manifest.json
   backupctl verify [--dump-sha256 SHA256] < backup.manifest.json
+  backupctl schedule
+  backupctl upload --name NAME --size BYTES < FILE
+  backupctl fetch --name NAME [--destination-stdin] > FILE
+  backupctl list [--destination-stdin]
+  backupctl destination-check [--destination-stdin]
+  backupctl destination-id [--destination-stdin]
+  backupctl prune < NAMES
+  backupctl restore-test-setting
   backupctl app-preflight
   backupctl app-restore-begin --barrier ABSOLUTE_PATH
   backupctl app-recovery --barrier ABSOLUTE_PATH --barrier-id UUID --operator NAME

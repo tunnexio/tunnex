@@ -6,6 +6,7 @@ operator must use this procedure for either restored store; raw restores are
 not automatically detected by a generation stored in that same database.
 """
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -22,6 +23,50 @@ PARTICIPANTS = {'api', 'app-proxy'}
 
 class RestoreError(Exception):
     pass
+
+
+class CommandFailed(RestoreError):
+    """A Docker command exited non-zero. Its output is never read into a message."""
+
+
+# What a failed helper step means to the operator. The step is named; the
+# helper's own output (URLs, fingerprints, environment) is never shown.
+STEP_REFUSALS = {
+    'verify': "backup verification refused: the manifest does not match this dump, "
+              "this control plane's master key or a schema version this release supports",
+    'app-restore-begin': 'the restore marker could not be created; listeners were not stopped and the database was not changed',
+    'app-recovery': 'authority recovery did not complete; the marker is retained and listeners must remain stopped',
+}
+GUIDANCE = ('Restore refused or incomplete. Keep listeners stopped, retain the external marker, '
+            'and inspect the scoped recovery state.')
+
+
+def known_refusals():
+    """Every refusal sentence written in this file. Only these are ever printed."""
+    found = set(STEP_REFUSALS.values())
+    for node in ast.walk(ast.parse(Path(__file__).read_text())):
+        if (isinstance(node, ast.Call) and getattr(node.func, 'id', None) in {'RestoreError', 'CommandFailed'}
+                and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            found.add(node.args[0].value)
+    return frozenset(found)
+
+
+def refusal_message(error):
+    """The specific reason, when it is one of this file's fixed sentences, then the guidance."""
+    reason = None
+    try:
+        if isinstance(error, RestoreError) and str(error) in known_refusals():
+            reason = str(error)
+        elif isinstance(error, FileNotFoundError):
+            reason = 'a dump, manifest, compose file or directory named on the command line does not exist'
+        elif isinstance(error, PermissionError):
+            reason = 'a file named on the command line, or the Docker socket, cannot be read by this user'
+    except (OSError, SyntaxError):
+        reason = None
+    if reason is None:
+        return GUIDANCE + '\n'
+    return 'Restore refused: ' + reason + '.\n' + GUIDANCE + '\n'
 
 
 def local_environment():
@@ -42,7 +87,7 @@ def command(args, *, data=None):
     if result.returncode:
         # Do not print subprocess output: environment-derived URLs and secrets
         # must not leak through a failed restore command.
-        raise RestoreError('command failed; keep every listener stopped and retain the restore marker')
+        raise CommandFailed('command failed; keep every listener stopped and retain the restore marker')
     return result.stdout
 
 
@@ -86,7 +131,13 @@ class Runner:
                 stream.flush()
                 os.fsync(stream.fileno())
             compose = self.compose[:-1] + [str(snapshot)]
-        return command(compose + options + ['--entrypoint', 'backupctl', 'api'] + args, data=data)
+        try:
+            return command(compose + options + ['--entrypoint', 'backupctl', 'api'] + args, data=data)
+        except CommandFailed:
+            step = STEP_REFUSALS.get(args[0]) if args else None
+            if step is None:
+                raise
+            raise RestoreError(step) from None
 
     def participants(self):
         identifiers = command(self.docker + ['ps', '-a', '--filter',
@@ -264,8 +315,8 @@ def main():
         result = runner.restore(
             args.dump, args.manifest, args.operator, args.apply, args.resume_marker)
         print(json.dumps(result))
-    except (RestoreError, OSError, ValueError, KeyError):
-        parser.exit(1, 'Restore refused or incomplete. Keep listeners stopped, retain the external marker, and inspect the scoped recovery state.\n')
+    except (RestoreError, OSError, ValueError, KeyError) as error:
+        parser.exit(1, refusal_message(error))
     finally:
         if runner is not None:
             runner.close()

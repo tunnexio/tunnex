@@ -94,7 +94,12 @@ YAML
 */deploy/ai-bootstrap.sh) cp "$TUNNEX_TEST_SOURCE_ROOT/deploy/ai-bootstrap.sh" "$out" ;;
 */deploy/ai-gateway/config-managed.json) cp "$TUNNEX_TEST_SOURCE_ROOT/deploy/ai-gateway/config-managed.json" "$out" ;;
 */deploy/upgrade.sh)
-	printf '#!/bin/sh\nexit 0\n' >"$out"
+	# An older release has no backup commands; the AI fixtures install this source's helper.
+	if [ -n "${TUNNEX_TEST_SOURCE_ROOT:-}" ]; then
+		cp "$TUNNEX_TEST_SOURCE_ROOT/deploy/upgrade.sh" "$out"
+	else
+		printf '#!/bin/sh\nexit 0\n' >"$out"
+	fi
 	;;
 */deploy/upgrade-runner.sh)
 	exit 22
@@ -750,6 +755,20 @@ grep -Fq 'Externally terminated HTTPS requires TUNNEX_EDGE_TRUSTED_PROXIES' "$TM
 (TUNNEX_TEST_EDGE_TRUST=1 TUNNEX_TLS_MODE=terminated TUNNEX_EDGE_TRUSTED_PROXIES='10.20.0.12/32 2001:db8::12/128' run_ai_install "$TMP/proxy-peers" https://preview.tunnex.test) >"$TMP/proxy-peers-output"
 grep -Fxq 'TUNNEX_EDGE_TRUSTED_PROXIES=10.20.0.12/32 2001:db8::12/128' "$TMP/proxy-peers/.env" || fail 'explicit proxy peers were not persisted'
 cp "$TMP/proxy-peers/.env" "$TMP/proxy-peers-before.env"
+# BKP-UX-1 D2: the closing summary names the master key and the command that
+# copies it out. This host has no systemd runner, so no backup is scheduled.
+grep -Fq 'Master key: it is in the tunnex_secrets Docker volume, never in a backup. A backup is useless without it.' "$TMP/proxy-peers-output" ||
+	fail 'closing summary does not name the master key'
+grep -Fq 'Copy it out once, away from the backups:  ./upgrade.sh --export-key /root/tunnex-master.key' "$TMP/proxy-peers-output" ||
+	fail 'closing summary does not give the key export command'
+grep -q '\./upgrade\.sh --backup takes a verified backup into /.*/proxy-peers/backups (none is scheduled on this host)\.' "$TMP/proxy-peers-output" ||
+	fail 'closing summary does not say that no backup is scheduled'
+cmp -s "$ROOT/deploy/upgrade.sh" "$TMP/proxy-peers/upgrade.sh" || fail 'installed helper is not the release helper'
+[ ! -e "$TMP/proxy-peers/backups" ] || fail 'installation created a backup directory without a backup'
+# An older release without the backup commands is still told about the key, without a command it lacks.
+grep -Fq 'Master key: it is in the tunnex_secrets Docker volume, never in a backup.' "$OUTPUT" ||
+	fail 'closing summary of an older release does not name the master key'
+! grep -Fq -- '--export-key' "$OUTPUT" || fail 'closing summary names a command the installed helper does not have'
 (TUNNEX_TEST_EDGE_TRUST=1 run_ai_install "$TMP/proxy-peers" http://51.20.98.153) >"$TMP/proxy-peers-rerun-output"
 cmp -s "$TMP/proxy-peers-before.env" "$TMP/proxy-peers/.env" || fail 'rerun did not preserve the installed terminated transport'
 # A retained terminated origin still needs peers even with a new input URL.

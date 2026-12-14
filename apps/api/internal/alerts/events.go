@@ -71,6 +71,8 @@ func Keys() []EventKey {
 		EventAIWorkloadStaticKeyExpiring,
 		EventAIBudgetThreshold,
 		EventAIPriceUnknown,
+		// BKP-UX-3 D10: the deployment's backups (backup_conditions.go).
+		EventBackupFailed, EventBackupOverdue, EventBackupScheduleNotRunning, EventBackupRestoreTestFailed, EventBackupRestored,
 	}
 }
 
@@ -162,7 +164,7 @@ func (e Event) Validate() error {
 func knownResourceType(resourceType string) bool {
 	switch resourceType {
 	case "ipsec_connection", "agent", "gateway", "site", "device", "kubernetes_cluster", "kubernetes_service",
-		"ai_workload", "user_group", "agent_group":
+		"ai_workload", "user_group", "agent_group", "control_plane":
 		return true
 	default:
 		return false

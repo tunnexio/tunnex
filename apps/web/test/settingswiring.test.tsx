@@ -920,6 +920,37 @@ describe("Settings — server Applications domain permission", () => {
   });
 });
 
+describe("Settings: Backups is the deployment administrator's (BKP-UX-1 D12)", () => {
+  beforeEach(() => { vi.mocked(api.GET).mockClear(); });
+  it("does not offer or read backups for an organization owner", async () => {
+    window.history.replaceState({}, "", "/settings?section=backups");
+    withAuth(<Settings />);
+    await screen.findByRole("tab", { name: "Organization" });
+    expect(screen.queryByRole("tab", { name: "Backups" })).toBeNull();
+    expect(screen.queryByTestId("backups-settings")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("tabpanel").id).not.toBe("backups"));
+    const reads = vi.mocked(api.GET).mock.calls as unknown as Array<[string, ...unknown[]]>;
+    expect(reads.some(([path]) => path === "/api/v1/admin/backups")).toBe(false);
+  });
+
+  it("opens under Installation for a server administrator", async () => {
+    serverAdmin = true;
+    const get = defaultGetImplementation as unknown as (path: string, options: unknown) => Promise<unknown>;
+    vi.mocked(api.GET).mockImplementation(((path: string, options: unknown) => path === "/api/v1/admin/backups"
+      ? Promise.resolve({ data: { available: true, directory: "/opt/tunnex/backups", schedule: "daily", keep: 7, state: "idle", last_success_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(), items: [] } })
+      : get(path, options)) as typeof defaultGetImplementation);
+    window.history.replaceState({}, "", "/settings?section=backups");
+    withAuth(<Settings />);
+    expect((await screen.findByTestId("backup-status-line")).textContent).toBe("Last verified backup: 3 hours ago.");
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.id).toBe("backups");
+    expect(screen.getByRole("tab", { name: "Backups" }).getAttribute("aria-selected")).toBe("true");
+    const rail = screen.getByRole("tablist", { name: "Settings sections" }).textContent ?? "";
+    expect(rail.indexOf("Installation · all organizations")).toBeGreaterThan(-1);
+    expect(rail.indexOf("Backups")).toBeGreaterThan(rail.indexOf("Installation · all organizations"));
+  });
+});
+
 describe("Settings — Beam installation checks stay operator scoped", () => {
   it("does not expose or read installation checks for an organization owner", async () => {
     const read = vi.spyOn(beamApi, "readiness").mockResolvedValue({ ok: false, error: "Must not be read" });
