@@ -268,6 +268,9 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
   const [pendingEdit, setPendingEdit] = useState<{ key: string; preview: FQDNResourceMutationPreview } | null>(null);
   const editKey = JSON.stringify([name.trim(), fqdn.trim(), label.trim(), protocol, portScope, portLow, portHigh, siteId, gatewayId]);
   const confirmEdit = pendingEdit && pendingEdit.key === editKey ? pendingEdit.preview : null;
+  // The list sits at the top of the panel while Save is at the bottom: bring it into view and focus it.
+  const confirmRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => { if (confirmEdit && confirmRef.current) { confirmRef.current.scrollIntoView?.({ block: "nearest" }); confirmRef.current.focus(); } }, [confirmEdit]);
   const nameValid = !!name.trim() && withinLimit(name, FQDN_NAME_MAX), labelValid = withinLimit(label, FQDN_LABEL_MAX);
   const parsedLow = portLow === "" ? null : Number(portLow);
   const parsedHigh = portHigh === "" ? null : Number(portHigh);
@@ -424,7 +427,7 @@ function FQDNResources({ orgId, role, createToken }: { orgId: string; role: Memb
     ><div className="access-resource-editor">
       <p>One exact hostname, looked up through the DNS profile of the site and gateway you choose.</p>
       <ErrorText>{error}</ErrorText>
-      {confirmEdit && selected && <div role="alert" className="space-y-2 rounded-md border border-warn/40 bg-warn/5 p-3 text-sm"><p className="text-ink-heading">This change replaces the resolved addresses. These rules stop allowing traffic until the new lookup finishes:</p><ul className="space-y-1 text-xs">{confirmEdit.referencing_rules.map(rule => <li key={rule.id}>{ruleReferenceLabel(rule, selected.name)}</li>)}</ul>{moreRules(confirmEdit.referencing_rules.length, confirmEdit.referencing_rule_count) && <p className="text-xs text-ink-tertiary">{moreRules(confirmEdit.referencing_rules.length, confirmEdit.referencing_rule_count)}</p>}<p className="text-xs text-ink-tertiary">Select Confirm and save to continue, or change the form to cancel.</p></div>}
+      {confirmEdit && selected && <div ref={confirmRef} tabIndex={-1} role="alert" className="space-y-2 rounded-md border border-warn/40 bg-warn/5 p-3 text-sm"><p className="text-ink-heading">This change replaces the resolved addresses. These rules stop allowing traffic until the new lookup finishes:</p><ul className="space-y-1 text-xs">{confirmEdit.referencing_rules.map(rule => <li key={rule.id}>{ruleReferenceLabel(rule, selected.name)}</li>)}</ul>{moreRules(confirmEdit.referencing_rules.length, confirmEdit.referencing_rule_count) && <p className="text-xs text-ink-tertiary">{moreRules(confirmEdit.referencing_rules.length, confirmEdit.referencing_rule_count)}</p>}<p className="text-xs text-ink-tertiary">Select Confirm and save to continue, or change the form to cancel.</p></div>}
       <ZeroTrustRequirement orgId={orgId} role={role} />
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-ink-heading">Identity</legend>

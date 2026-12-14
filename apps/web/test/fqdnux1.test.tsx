@@ -383,6 +383,7 @@ describe("FQDN-UX-1 D25 updating", () => {
 
 describe("FQDN-UX-1 D24 edit names the affected rules", () => {
   it("lists the rules by source before Save when the resolved addresses will be replaced", async () => {
+    const scrolled = vi.fn(); Element.prototype.scrollIntoView = scrolled;
     rows = [resource()];
     vi.mocked(api.POST).mockResolvedValueOnce({ data: { resource_id: "fqdn-1", enforcement_inputs_changed: true, expected_impact_token: "tok", referencing_rule_count: 34, referencing_rule_ids: [], referencing_rules: [{ id: "r1", source_kind: "group", source_name: "Engineering", enabled: true }, { id: "r2", source_kind: "user", source_name: "Rajan", enabled: true }], rule_ids_truncated: true, generation_withdrawal_required: true, mutation_allowed: true, refusal_reason: null } } as never);
     vi.mocked(api.PATCH).mockClear();
@@ -392,6 +393,8 @@ describe("FQDN-UX-1 D24 edit names the affected rules", () => {
     fireEvent.change(form.getByLabelText("Exact hostname"), { target: { value: "orders2.internal.example.com" } });
     fireEvent.click(form.getByRole("button", { name: "Save resource" }));
     expect(await form.findByText("group Engineering → Orders")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement?.textContent).toMatch(/This change replaces the resolved addresses/));
+    expect(scrolled).toHaveBeenCalled();
     expect(form.getByText("user Rajan → Orders")).toBeTruthy();
     expect(form.getByText("and 32 more")).toBeTruthy();
     expect(api.PATCH).not.toHaveBeenCalled();
