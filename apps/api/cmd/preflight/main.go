@@ -14,7 +14,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,49 +35,15 @@ type check struct {
 
 func main() {
 	cfg := config.Load()
+	if args := os.Args[1:]; isDatabaseMode(args) {
+		// Each database mode bounds its own time: a restore or dump outlives the upgrade check's 30 seconds.
+		os.Exit(runDatabase(context.Background(), args, databaseEnv{url: cfg.DatabaseURL, requireTLS: cfg.ExternalDatabase,
+			stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}))
+	} else if len(args) > 0 {
+		os.Exit(usage(databaseEnv{stderr: os.Stderr}))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if len(os.Args) == 2 {
-		switch os.Args[1] {
-		case "--database-only":
-			if err := dbcheck.Run(ctx, cfg.DatabaseURL, cfg.ExternalDatabase, true); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			fmt.Println("Database preflight passed: connectivity, TLS/authentication, supported writable PostgreSQL (16-18) and migration prerequisites")
-			return
-		case "--database-dump", "--database-verify-archive":
-			// Never place the DSN in argv or forward pg_dump stderr (server text may contain secrets).
-			var tool string
-			var err error
-			args := []string{"--format=custom", "--no-owner"}
-			if os.Args[1] == "--database-verify-archive" {
-				// Offline listing: newest reader understands all supported archive formats.
-				tool, err = dbcheck.NativeToolPath(180000, "pg_restore")
-				args = []string{"--list"}
-			} else {
-				tool, err = dbcheck.DumpTool(ctx, cfg.DatabaseURL, cfg.ExternalDatabase)
-			}
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			backupCtx, stop := context.WithTimeout(context.Background(), 30*time.Minute)
-			defer stop()
-			cmd := exec.CommandContext(backupCtx, tool, args...)
-			cmd.Env, err = dbcheck.DumpEnvironment(cfg.DatabaseURL, os.Environ())
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
-			if err := cmd.Run(); err != nil {
-				fmt.Fprintln(os.Stderr, "database_backup_failed: check database permissions, connection and PostgreSQL client compatibility")
-				os.Exit(1)
-			}
-			return
-		}
-	}
 
 	pool, err := dbconn.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -135,7 +100,7 @@ func migrationsClean(ctx context.Context, pool *pgxpool.Pool) check {
 	var dirty bool
 	err := pool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&version, &dirty)
 	if err != nil {
-		return check{"migration state", false, "cannot read schema_migrations: " + err.Error()}
+		return check{"migration state", false, "cannot read schema_migrations: " + dbcheck.SafeError(err)}
 	}
 	if dirty {
 		return check{"migration state", false, fmt.Sprintf(
@@ -177,7 +142,7 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 	if err != nil {
 		// The column/table may not exist on an older schema — report honestly rather than guessing.
 		return check{"agent version window", false,
-			"cannot read agent versions (" + err.Error() + ") — cannot confirm the fleet is in the window"}
+			"cannot read agent versions (" + dbcheck.SafeError(err) + ") — cannot confirm the fleet is in the window"}
 	}
 	defer rows.Close()
 
@@ -185,12 +150,12 @@ func agentCompatWindow(ctx context.Context, pool *pgxpool.Pool) check {
 	for rows.Next() {
 		var g upgradecheck.Gateway
 		if err := rows.Scan(&g.Name, &g.MaxPolicyVersion, &g.ReportedAt, &g.CertNotAfter, &g.HasRecordedKey); err != nil {
-			return check{"agent version window", false, "scan: " + err.Error()}
+			return check{"agent version window", false, "scan: " + dbcheck.SafeError(err)}
 		}
 		fleetRows = append(fleetRows, g)
 	}
 	if err := rows.Err(); err != nil {
-		return check{"agent version window", false, err.Error()}
+		return check{"agent version window", false, dbcheck.SafeError(err)}
 	}
 	// UPG-UX-1 D1: the sorting is shared with the console's readiness answer, so the two cannot
 	// disagree about a gateway. The sentences below are this tool's own.

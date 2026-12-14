@@ -44,6 +44,36 @@ ai_public_host() {
   printf '%s\n' "$_ai_host" | tr '[:upper:]' '[:lower:]'
 }
 
+# BYODB-UX-1 D12: the external database's host, from the URL in .env, never the credential. It joins the
+# AI egress protected hosts, which the proxy also resolves to addresses at dial time, so AI traffic can
+# never be pointed at the control plane's database.
+ai_database_host() {
+  _ai_db_url=$(ai_env_value TUNNEX_DATABASE_URL)
+  _ai_db_url=${_ai_db_url#\'}
+  _ai_db_url=${_ai_db_url%\'}
+  case "$_ai_db_url" in
+    postgres://*|postgresql://*) _ai_db_auth=${_ai_db_url#*://} ;;
+    *) unset _ai_db_url; return 1 ;;
+  esac
+  unset _ai_db_url
+  _ai_db_auth=${_ai_db_auth%%/*}
+  _ai_db_auth=${_ai_db_auth%%\?*}
+  _ai_db_auth=${_ai_db_auth##*@}
+  case "$_ai_db_auth" in
+    \[*\]*)
+      _ai_db_host=${_ai_db_auth#\[}
+      _ai_db_host=${_ai_db_host%%\]*}
+      case "$_ai_db_host" in ''|*[![:xdigit:].:]*) unset _ai_db_auth _ai_db_host; return 1 ;; esac
+      ;;
+    *)
+      _ai_db_host=${_ai_db_auth%%:*}
+      case "$_ai_db_host" in ''|*[![:alnum:].-]*) unset _ai_db_auth _ai_db_host; return 1 ;; esac
+      ;;
+  esac
+  printf '%s\n' "$_ai_db_host" | tr '[:upper:]' '[:lower:]'
+  unset _ai_db_auth _ai_db_host
+}
+
 ai_windows_paths() {
   case "${HOST_KERNEL:-${TUNNEX_HOST_KERNEL:-$(uname -s)}}" in
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 ;;
@@ -167,7 +197,10 @@ ai_prepare_policy() {
   fi
   case "$_ai_database_mode" in
     bundled) _ai_postgres=',"postgres"' ;;
-    external) _ai_postgres='' ;;
+    external)
+      _ai_db_protected=$(ai_database_host) || ai_fail 'AI egress requires the external database URL in the installation configuration.'
+      _ai_postgres=',"'"$_ai_db_protected"'"'
+      ;;
     *) ai_fail 'AI egress requires a valid bundled or external database mode.' ;;
   esac
   _ai_policy_tmp=$(mktemp "$_ai_policy_dir/.ai-egress-policy.XXXXXX") || ai_fail 'Could not prepare the AI egress policy.'

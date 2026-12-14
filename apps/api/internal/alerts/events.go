@@ -73,6 +73,8 @@ func Keys() []EventKey {
 		EventAIPriceUnknown,
 		// BKP-UX-3 D10: the deployment's backups (backup_conditions.go).
 		EventBackupFailed, EventBackupOverdue, EventBackupScheduleNotRunning, EventBackupRestoreTestFailed, EventBackupRestored,
+		// BYODB-UX-1 D4, D6: the deployment's database (database_conditions.go).
+		EventDatabaseTransactionPooling, EventDatabaseUnreachable,
 	}
 }
 

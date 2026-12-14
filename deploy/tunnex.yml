@@ -17,7 +17,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-tunnex}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set by install.sh}
+      # Not required by interpolation: an external-database installation has no
+      # bundled password (BYODB-UX-1 D12). The image itself refuses to initialize
+      # an empty volume without one, so the bundled mode still fails loudly.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-tunnex}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -92,7 +95,10 @@ services:
       # Deployment composition gate only. OFF is inert even when an edition
       # unlocks HA; each organization must also opt in before a pool can arm.
       TUNNEX_K8S_HA_ENABLED: ${TUNNEX_K8S_HA_ENABLED:-false}
-      DATABASE_URL: ${DATABASE_URL:?set by install.sh}
+      # The API is the only service that holds a database URL. TUNNEX_DATABASE_URL
+      # (external mode) wins; DATABASE_URL is the bundled one and is absent in
+      # external mode (BYODB-UX-1 D12).
+      DATABASE_URL: ${DATABASE_URL:-}
       TUNNEX_DATABASE_URL: ${TUNNEX_DATABASE_URL:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       # SMTP: install.sh sets these when configured; empty = email features disabled (the dashboard
@@ -120,6 +126,10 @@ services:
       TUNNEX_HOST_UPGRADE_REQUEST_PATH: /var/lib/tunnex/upgrade/requests/request
       TUNNEX_HOST_UPGRADE_STATUS_PATH: /var/lib/tunnex/upgrade/status/status
     volumes:
+      # BYODB-UX-1: install.sh copies the database CA to ./database-tls/ca.crt and the
+      # URL names sslrootcert=/etc/tunnex/database-tls/ca.crt. This release's image
+      # answers preflight --database-check, --database-restore and
+      # --database-empty-check, which install.sh and upgrade.sh look for here.
       - ${TUNNEX_DATABASE_TLS_SOURCE:-tunnex_database_tls}:/etc/tunnex/database-tls:ro
       - server_access_recordings:/var/lib/tunnex/recordings
       - tunnex_secrets:/var/lib/tunnex/secrets # master key / JWT / session — auto-generated on first boot (S0.3)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -46,6 +47,12 @@ func SafeError(err error) string {
 	}
 }
 
+// MinPoolConns and MaxPoolConns bound pool_max_conns (BYODB-UX-1 D11).
+const (
+	MinPoolConns = 8
+	MaxPoolConns = 200
+)
+
 // ValidateURL constrains the common URL contract used by pgx and native libpq tools.
 func ValidateURL(raw string, requireTLS bool) error {
 	u, err := url.Parse(raw)
@@ -69,6 +76,13 @@ func ValidateURL(raw string, requireTLS bool) error {
 			case "require", "prefer", "disable":
 			default:
 				return errors.New("database_channel_binding_invalid: use require, prefer or disable")
+			}
+		case "pool_max_conns":
+			// BYODB-UX-1 D11: small managed tiers need a smaller pool than the floor of 16. Below 8 the
+			// scheduler's dedicated connection and background work starve interactive requests.
+			n, err := strconv.Atoi(values[0])
+			if err != nil || n < MinPoolConns || n > MaxPoolConns || strings.ContainsAny(values[0], "+-") {
+				return fmt.Errorf("database_pool_size_invalid: pool_max_conns must be a whole number from %d to %d", MinPoolConns, MaxPoolConns)
 			}
 		case "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout", "application_name", "target_session_attrs":
 		default:
@@ -187,4 +201,39 @@ func Run(parent context.Context, raw string, requireTLS, migration bool) error {
 		}
 	}
 	return nil
+}
+
+// connectSignature is how pgx's ConnectError text begins; it goes on to name the user, the database and
+// the host. Wrapped by pool acquisition, it can reach any log line that prints a query error.
+const connectSignature = "failed to connect to `"
+
+// IsConnectionError reports a database connection-class error: one whose text names the database's
+// identity (BYODB-UX-1 D7).
+func IsConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var connect *pgconn.ConnectError
+	return errors.As(err, &connect) || strings.Contains(err.Error(), connectSignature)
+}
+
+// LogError is the loggable form of any error: a database connection error is redacted with SafeError,
+// every other error is unchanged.
+func LogError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if IsConnectionError(err) {
+		return SafeError(err)
+	}
+	return err.Error()
+}
+
+// RedactLogText redacts a log value that carries a database connection error's text, for loggers that
+// only see strings.
+func RedactLogText(value string) (string, bool) {
+	if strings.Contains(value, connectSignature) {
+		return SafeError(errors.New("redacted")), true
+	}
+	return value, false
 }

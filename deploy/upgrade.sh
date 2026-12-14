@@ -12,7 +12,7 @@ for _bk_arg in "$@"; do
         echo "error: --directory $_bk_arg is not a directory" >&2; exit 2; }
       unset TUNNEX_ENV_FILE TUNNEX_COMPOSE_FILE
       _bk_prev=; continue ;;
-    --manifest|--public-key|--airgap|--expected-source-sha|--expected-sequence|--note|--export-key|--restore|--manifest-file|--fetch|--destination-file)
+    --manifest|--public-key|--airgap|--expected-source-sha|--expected-sequence|--note|--export-key|--restore|--manifest-file|--fetch|--destination-file|--database-url-file|--database-ca-file)
       _bk_prev=; continue ;;
   esac
   _bk_prev=$_bk_arg
@@ -397,6 +397,10 @@ CLOUD_FETCH_NAME=
 CLOUD_DEST_FILE=
 # BKP-UX-3: restore test.
 RESTORE_TEST_DUMP=
+# BYODB-UX-1: database URL change and move.
+DB_NEW_URL_FILE=
+DB_NEW_CA_FILE=
+MOVE_BACK=false
 UPGRADE_OPTION=false
 MODE_OPTION=false
 usage() {
@@ -408,6 +412,9 @@ usage() {
     echo "       upgrade.sh --list-cloud [--destination-file FILE] [--directory DIR]"
     echo "       upgrade.sh --fetch NAME [--destination-file FILE] [--directory DIR]"
     echo "       upgrade.sh --restore-test [DUMP] [--directory DIR]"
+    echo "       upgrade.sh --database-url-file FILE [--database-ca-file CA] [--apply] [--directory DIR]"
+    echo "       upgrade.sh --move-database --database-url-file FILE [--database-ca-file CA] [--apply] [--directory DIR]"
+    echo "       upgrade.sh --move-database --back [--apply] [--directory DIR]"
   } >&2
   exit 2
 }
@@ -438,15 +445,32 @@ while [ "$#" -gt 0 ]; do
     # BKP-UX-3 D1: one restore test into a scratch database; DUMP is optional.
     --restore-test) set_mode restore-test; shift
       case "${1:-}" in ''|--*) ;; *) RESTORE_TEST_DUMP=$1; shift ;; esac ;;
+    # BYODB-UX-1 D8 and D10.
+    --database-url-file) [ "$#" -ge 2 ] || usage; DB_NEW_URL_FILE=$2; MODE_OPTION=true; shift 2;;
+    --database-ca-file) [ "$#" -ge 2 ] || usage; DB_NEW_CA_FILE=$2; MODE_OPTION=true; shift 2;;
+    --move-database) set_mode move-database; shift;;
+    --back) MOVE_BACK=true; MODE_OPTION=true; shift;;
     *) usage;;
   esac
 done
+# D8: a URL file on its own changes the URL of the external database.
+[ -n "$MODE" ] || [ -z "$DB_NEW_URL_FILE" ] || MODE=rotate-database
 # The backup modes take none of the upgrade's options, and the reverse.
 if [ -z "$MODE" ]; then
   [ "$MODE_OPTION" = false ] || usage
 else
   [ "$UPGRADE_OPTION" = false ] && [ "${TUNNEX_UPGRADE_HANDOFF:-}" != 1 ] || usage
-  [ "$APPLY" = false ] || [ "$MODE" = restore ] || usage
+  case "$MODE" in restore|rotate-database|move-database) ;; *) [ "$APPLY" = false ] || usage ;; esac
+  case "$MODE" in
+    rotate-database) [ -n "$DB_NEW_URL_FILE" ] && [ "$MOVE_BACK" = false ] || usage ;;
+    move-database)
+      if [ "$MOVE_BACK" = true ]; then
+        [ -z "$DB_NEW_URL_FILE" ] && [ -z "$DB_NEW_CA_FILE" ] || usage
+      else
+        [ -n "$DB_NEW_URL_FILE" ] || usage
+      fi ;;
+    *) [ -z "$DB_NEW_URL_FILE" ] && [ -z "$DB_NEW_CA_FILE" ] && [ "$MOVE_BACK" = false ] || usage ;;
+  esac
   [ "$MODE" = backup ] || { [ "$BACKUP_SCHEDULED" = false ] && [ -z "$BACKUP_NOTE" ]; } || usage
   [ "$MODE" = restore ] || { [ -z "$RESTORE_MANIFEST" ] && [ "$RESTORE_SAFETY_BACKUP" = true ]; } || usage
   [ "$MODE" = fetch ] || [ "$MODE" = list-cloud ] || [ -z "$CLOUD_DEST_FILE" ] || usage
@@ -1142,7 +1166,7 @@ export_key_mode() {
 
 # --- ./upgrade.sh --restore DUMP --manifest-file MANIFEST [--apply] (D4) ----
 restore_refuse() {
-  echo "error: restore refused; $*. Nothing was changed." >&2
+  echo "error: ${DB_ACTION:-restore} refused; $*. Nothing was changed." >&2
   exit 13
 }
 # Single-quote a path for a command the operator will copy.
@@ -1158,6 +1182,7 @@ RESTORE_NEW_DB=
 RESTORE_OLD_DB=
 RESTORE_STAGE=
 RESTORE_UNDO=
+RESTORE_SAFETY_DUMP=
 restore_psql() {
   compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 --username "$RESTORE_USER" --dbname postgres "$@"
 }
@@ -1218,6 +1243,13 @@ restore_mode_exit() {
       RESTORE_STAGE=created
     fi
   fi
+  if [ "$RESTORE_STAGE" = external ]; then
+    # D9: the restore runs in one transaction; an interrupted one is rolled
+    # back by the server. The API stays stopped so that someone looks first.
+    echo 'The restore into the external database was interrupted. It runs in one transaction, so the server rolls it back.' >&2
+    echo "  The API stays stopped. Check the database, then start it: $(mode_compose_prefix) up -d" >&2
+    [ -z "$RESTORE_UNDO" ] || echo "  The safety backup puts the state from before the restore back: $RESTORE_UNDO" >&2
+  fi
   if [ "$RESTORE_STAGE" = created ]; then
     restore_drop_database "$RESTORE_NEW_DB" ||
       echo "warning: the unused database \"$RESTORE_NEW_DB\" could not be removed; drop it when the database is reachable" >&2
@@ -1256,15 +1288,57 @@ restore_verify() {
        if [ "$_rv_probe" -eq 64 ]; then RESTORE_VERIFY=refused; else RESTORE_VERIFY=unavailable; fi ;;
   esac
 }
-restore_mode() {
-  [ -n "$RESTORE_DUMP" ] && [ -n "$RESTORE_MANIFEST" ] || usage
-  # 1. This directory is the installation, and it is the one that is running.
-  [ "$ENV_FILE" = "$DIR/.env" ] && [ "$COMPOSE" = "$DIR/tunnex.yml" ] && [ -f "$ENV_FILE" ] && [ -f "$COMPOSE" ] ||
-    restore_refuse "$DIR does not hold this installation's .env and tunnex.yml; run this from the installation directory or pass --directory"
-  for _rs_file in "$RESTORE_DUMP" "$RESTORE_MANIFEST"; do
-    [ -f "$_rs_file" ] && [ -r "$_rs_file" ] && [ -s "$_rs_file" ] ||
-      restore_refuse "$_rs_file is missing, empty or not readable"
-  done
+# BYODB-UX-1 D9: restore into the external database, with the API stopped.
+# The API image's pg_restore (matching the server) reads the dump on its
+# standard input; the password reaches it from .env through the environment,
+# never a command line. Objects owned by the Tunnex role are cleared and the
+# dump restored in one transaction. When that fails, the safety backup is
+# restored the same way. Ends the restore mode.
+restore_external() {
+  _re_target=$(db_url_target "$(db_current_url)")
+  echo "restoring into the external PostgreSQL server ($_re_target)"
+  RESTORE_STAGE=external
+  if ! db_restore_dump "$RESTORE_DUMP"; then
+    if [ -n "$RESTORE_SAFETY_DUMP" ]; then
+      echo 'error: restore failed; the dump could not be restored into the external database. The safety backup is being restored the same way.' >&2
+      if db_restore_dump "$RESTORE_SAFETY_DUMP"; then
+        RESTORE_STAGE=stopped
+        echo "The database holds the state from before the restore again. $_rs_after" >&2
+        exit 13
+      fi
+      RESTORE_STAGE=failed
+      echo 'error: the safety backup could not be restored either. The API stays stopped.' >&2
+      echo "  Look at the database server, then put the safety backup back: $RESTORE_UNDO" >&2
+      exit 14
+    fi
+    RESTORE_STAGE=stopped
+    echo "error: restore failed; the dump could not be restored into the external database. The restore runs in one transaction, so the database was not changed. $_rs_after" >&2
+    exit 13
+  fi
+  restore_committed
+  echo 'the external database holds the backup; starting the control plane'
+  if ! compose_up -d --wait --wait-timeout 900 || ! healthcheck; then
+    echo "error: the database was restored, but the control plane did not become healthy. Look at its log: $(mode_compose_prefix) logs --tail 100 api" >&2
+    [ -z "$RESTORE_UNDO" ] || echo "  The safety backup puts the state from before the restore back: $RESTORE_UNDO" >&2
+    exit 14
+  fi
+  echo 'restore complete; the control plane is healthy'
+  echo 'Check next:'
+  echo '  1. Sign in to the dashboard. Everyone signs in again.'
+  echo '  2. Open Gateways. Each gateway reconnects on its own within a few minutes.'
+  echo '  3. Keep the dump, its manifest and the master key until you have checked both.'
+  if [ -n "$RESTORE_UNDO" ]; then
+    echo 'The safety backup file is the way back. To undo this restore:'
+    echo "  $RESTORE_UNDO"
+  else
+    echo 'No safety backup was taken; this restore cannot be undone.'
+  fi
+  exit 0
+}
+# The installation in $DIR is the one running here, and it is a plain one:
+# App Access and Local Sharing keep a restore barrier and their own runners.
+# Sets RESTORE_API_RUNNING. Shared by --restore and the BYODB-UX-1 modes.
+restore_check_installation() {
   _rs_dir=$(CDPATH= cd -- "$DIR" && pwd -P)
   _rs_api=$(compose ps -a -q api 2>/dev/null | head -1) || _rs_api=
   [ -n "$_rs_api" ] ||
@@ -1284,6 +1358,8 @@ restore_mode() {
   classify_existing_app_access "$PROJECT" "$_rs_dir" || restore_refuse 'the running installation could not be inspected'
   if [ "$AA_API_COUNT" -gt 0 ] || [ "$AA_PROXY_COUNT" -gt 0 ] || [ -f "$AA_OVERLAY" ] || [ "$LS_PROXY_COUNT" -gt 0 ] ||
      [ "$LS_INIT_COUNT" -gt 0 ] || [ "$LS_IN_COMPOSITION" = true ] || [ -f "$LS_OVERLAY" ] || [ -n "$_rs_barrier" ]; then
+    [ -z "$DB_ACTION" ] ||
+      restore_refuse 'App Access or Local Sharing is installed on this control plane, and this command does not recreate their composition yet. Contact support for a reviewed procedure'
     if [ "$AA_PROXY_COUNT" -eq 0 ] && [ ! -f "$AA_OVERLAY" ] &&
        { [ "$LS_PROXY_COUNT" -gt 0 ] || [ "$LS_INIT_COUNT" -gt 0 ] || [ "$LS_IN_COMPOSITION" = true ] || [ -f "$LS_OVERLAY" ]; }; then
       restore_refuse 'Local Sharing is installed, and its proxy credential must be revoked and issued again around a restore. Follow "Returning to the previous release" in deploy/beam/README.md'
@@ -1298,6 +1374,17 @@ restore_mode() {
   fi
   RESTORE_API_RUNNING=false
   [ "$_rs_running" != true ] || RESTORE_API_RUNNING=true
+}
+restore_mode() {
+  [ -n "$RESTORE_DUMP" ] && [ -n "$RESTORE_MANIFEST" ] || usage
+  # 1. This directory is the installation, and it is the one that is running.
+  [ "$ENV_FILE" = "$DIR/.env" ] && [ "$COMPOSE" = "$DIR/tunnex.yml" ] && [ -f "$ENV_FILE" ] && [ -f "$COMPOSE" ] ||
+    restore_refuse "$DIR does not hold this installation's .env and tunnex.yml; run this from the installation directory or pass --directory"
+  for _rs_file in "$RESTORE_DUMP" "$RESTORE_MANIFEST"; do
+    [ -f "$_rs_file" ] && [ -r "$_rs_file" ] && [ -s "$_rs_file" ] ||
+      restore_refuse "$_rs_file is missing, empty or not readable"
+  done
+  restore_check_installation
   # 2. Verify before anything is written. Key mismatch is exit 2.
   _rs_sha=$(file_sha256 "$RESTORE_DUMP")
   restore_verify "$_rs_sha"
@@ -1324,19 +1411,35 @@ restore_mode() {
       restore_refuse "$RESTORE_DUMP is not a PostgreSQL archive this database can read, or the database is not running"
     restore_database_exists "$RESTORE_DB" ||
       restore_refuse "the database $RESTORE_DB (POSTGRES_DB in .env) was not found in the postgres service"
+  else
+    # BYODB-UX-1 D9: the archive is read by the API image's pg_restore, in the
+    # running API or, when it is stopped, in a one-off container of its image.
+    if [ "$RESTORE_API_RUNNING" = true ] &&
+       compose exec -T api preflight --database-verify-archive <"$RESTORE_DUMP" >/dev/null 2>&1; then
+      :
+    elif compose run --rm --no-deps --pull never -T --entrypoint preflight api --database-verify-archive \
+         <"$RESTORE_DUMP" >/dev/null 2>&1; then
+      :
+    else
+      restore_refuse "$RESTORE_DUMP is not a PostgreSQL archive this release can read"
+    fi
   fi
   echo 'backup verified: the manifest matches this dump and this control plane holds its master key'
   if [ "$APPLY" != true ]; then
     echo 'dry run: nothing was changed.'
     echo "  A restore replaces the whole database of the control plane in $DIR with this backup."
+    # D9: the target is named; its credentials never are.
+    [ "$_rs_external" = false ] ||
+      echo "  Target: the external PostgreSQL server, $(db_url_target "$(db_current_url)")."
     echo '  Everything changed after the backup was taken is lost. The control plane is stopped while it runs.'
     echo '  With --apply the current database is backed up first, so the restore can be undone.'
     echo '  To restore, run the same command with --apply:'
     echo "    $(shell_quote "$DIR/upgrade.sh") --restore $(shell_quote "$RESTORE_DUMP") --manifest-file $(shell_quote "$RESTORE_MANIFEST") --apply"
     exit 0
   fi
-  [ "$_rs_external" = false ] ||
-    restore_refuse 'this installation uses an external database (TUNNEX_DATABASE_MODE=external), which this command does not write to. Restore the dump with your database tools; the verification above has passed (docs/backup-restore.md, "External database")'
+  # D9: an external database is restored by the API image of a release that can.
+  [ "$_rs_external" = false ] || db_supported ||
+    restore_refuse 'this installation uses an external database, and its release cannot restore into one. Upgrade to a newer release first; the verification above has passed'
   backup_dir_ready || restore_refuse "the backups directory $BACKUP_DIR cannot be created or written; run this command as the user that owns it (usually root)"
   if ! backup_lock_acquire restore && ! restore_test_yield_acquire restore; then
     case "$BACKUP_LOCK_OWNER" in
@@ -1368,6 +1471,7 @@ restore_mode() {
     fi
     write_backup_index idle '' success
     RESTORE_STAGE=
+    RESTORE_SAFETY_DUMP=$BACKUP_DUMP
     RESTORE_UNDO="$(shell_quote "$DIR/upgrade.sh") --restore $(shell_quote "$BACKUP_DUMP") --manifest-file $(shell_quote "$BACKUP_MANIFEST") --apply"
     echo "  safety backup: $BACKUP_DUMP"
     echo '  To put the current state back after this restore:'
@@ -1387,6 +1491,7 @@ restore_mode() {
     echo "error: restore stopped; the dump changed after it was verified. The database was not changed. $_rs_after" >&2
     exit 13
   }
+  [ "$_rs_external" = false ] || restore_external
   # 4. Restore into a new, empty database with the live one's owner, encoding
   # and locale. The live database is not touched: a dump older than the
   # running schema restores cleanly, because nothing of the newer schema is there.
@@ -1440,6 +1545,589 @@ SQL
     echo 'No safety backup was taken; this restore cannot be undone.'
   fi
   exit 0
+}
+
+# --- BYODB-UX-1: --database-url-file (D8) and --move-database (D10) --------
+# Both change which database the control plane uses. A new URL is checked by
+# the installed release's database check before anything is written; the URL
+# reaches containers through the environment, never a command line or a log.
+DB_ACTION=
+DB_CA_PATH=/etc/tunnex/database-tls/ca.crt
+DB_NEW_URL=
+DB_NEW_TLS=
+DB_CHECK_TLS=
+DB_CUR_TLS=
+DB_STAGE=
+DB_DONE=false
+DB_STOPPED=
+DB_ENV_PREVIOUS=
+DB_FINAL_DUMP=
+DB_CA_STAGED=false
+DB_CA_SWAPPED=false
+DB_UP_TIMEOUT=900
+db_supported() { grep -Fq 'preflight --database-check' "$COMPOSE" 2>/dev/null; }
+db_strip_quotes() { _dsq=${1#\'}; printf '%s\n' "${_dsq%\'}"; }
+db_current_url() { db_strip_quotes "$(dotenv_value TUNNEX_DATABASE_URL)"; }
+db_url_param() {
+  case "$1" in *\?*) ;; *) return 0 ;; esac
+  _dup=${1#*\?}; _dup=${_dup%%#*}
+  printf '%s\n' "$_dup" | tr '&' '\n' | sed -n "s/^$2=//p" | head -1
+}
+db_url_path() { printf '%s\n' "$1" | sed -e 's/%2[Ff]/\//g' -e 's/%2[Ee]/./g' -e 's/%2[Dd]/-/g' -e 's/%5[Ff]/_/g'; }
+# "host H, database D": nothing left of the last @ and no parameter is printed.
+db_url_target() {
+  _dut=${1#*://}; _dut=${_dut%%\?*}; _dut=${_dut%%#*}
+  case "$_dut" in *@*) _dut=${_dut##*@} ;; esac
+  _dut_host=${_dut%%/*}; _dut_db=
+  case "$_dut" in */*) _dut_db=${_dut#*/} ;; esac
+  printf 'host %s, database %s\n' "${_dut_host:-unknown}" "${_dut_db:-(the user name)}"
+}
+# Sets DB_NEW_URL to the URL with sslrootcert naming the mounted CA, or refuses
+# when it names another file.
+db_url_with_ca() {
+  _dwc=$(db_url_param "$1" sslrootcert)
+  if [ -n "$_dwc" ]; then
+    _dwc=$(db_url_path "$_dwc")
+    [ "$_dwc" = "$DB_CA_PATH" ] ||
+      restore_refuse "the URL names sslrootcert=$_dwc, but the CA certificate is mounted at $DB_CA_PATH. Change sslrootcert in the URL file to $DB_CA_PATH, or remove it"
+    DB_NEW_URL=$1
+    return 0
+  fi
+  case "$1" in
+    *\#*) restore_refuse 'the URL ends with a #fragment, which PostgreSQL does not use; remove it' ;;
+    *\?*) DB_NEW_URL="$1&sslrootcert=$DB_CA_PATH" ;;
+    *) DB_NEW_URL="$1?sslrootcert=$DB_CA_PATH" ;;
+  esac
+}
+# The install is this directory's, running here, plain, and on a release that
+# can do this. Sets RESTORE_API_RUNNING.
+db_check_installation() {
+  [ "$ENV_FILE" = "$DIR/.env" ] && [ "$COMPOSE" = "$DIR/tunnex.yml" ] && [ -f "$ENV_FILE" ] && [ -f "$COMPOSE" ] ||
+    restore_refuse "$DIR does not hold this installation's .env and tunnex.yml; run this from the installation directory or pass --directory"
+  restore_check_installation
+  db_supported ||
+    restore_refuse "the installed release ($(dotenv_value TUNNEX_RELEASE_VERSION)) cannot do this. Upgrade to a newer release first"
+}
+# Reads --database-url-file and --database-ca-file into DB_NEW_URL and
+# DB_NEW_TLS (the TLS source the new URL needs).
+db_read_inputs() {
+  [ -f "$DB_NEW_URL_FILE" ] && [ -r "$DB_NEW_URL_FILE" ] && [ -s "$DB_NEW_URL_FILE" ] ||
+    restore_refuse "the URL file $DB_NEW_URL_FILE is missing, empty or not readable"
+  DB_NEW_URL=$(cat "$DB_NEW_URL_FILE")
+  case "$DB_NEW_URL" in postgres://*|postgresql://*) ;; *)
+    restore_refuse "$DB_NEW_URL_FILE does not hold a PostgreSQL connection URL (postgres://...)" ;; esac
+  case "$DB_NEW_URL" in *"'"*|*'\'*|*"
+"*|*"$(printf '\r')"*) restore_refuse 'the URL contains a quote, a backslash or a line break; percent-encode them' ;; esac
+  DB_CUR_TLS=$(dotenv_value TUNNEX_DATABASE_TLS_SOURCE)
+  DB_CUR_TLS=${DB_CUR_TLS:-tunnex_database_tls}
+  DB_NEW_TLS=$DB_CUR_TLS
+  if [ -n "$DB_NEW_CA_FILE" ]; then
+    [ -f "$DB_NEW_CA_FILE" ] && [ -r "$DB_NEW_CA_FILE" ] && [ "$(wc -c <"$DB_NEW_CA_FILE" | tr -d ' ')" -le 1048576 ] &&
+      grep -q -- '-----BEGIN CERTIFICATE-----' "$DB_NEW_CA_FILE" ||
+      restore_refuse "$DB_NEW_CA_FILE is not readable, is larger than 1 MB, or holds no PEM certificate (-----BEGIN CERTIFICATE-----)"
+    db_url_with_ca "$DB_NEW_URL"
+    DB_NEW_TLS=./database-tls
+  elif [ "$DB_NEW_TLS" = ./database-tls ]; then
+    # The CA copied at installation stays; the new URL names it too.
+    db_url_with_ca "$DB_NEW_URL"
+  fi
+  DB_CHECK_TLS=$DB_NEW_TLS
+}
+# A new CA is staged in database-tls.next, readable only by the API user, and
+# checked from there. It takes the place of database-tls only with --apply.
+db_stage_ca() {
+  [ -n "$DB_NEW_CA_FILE" ] || return 0
+  rm -rf "${DIR:?}/database-tls.next"
+  DB_CA_STAGED=true
+  # Docker Desktop and Colima (portable control plane) read bind mounts as the
+  # host user; there the public certificate is readable by everyone instead.
+  _dsc_file=0400 _dsc_dir=0500
+  [ "$(dotenv_value TUNNEX_PORTABLE_CONTROL_PLANE)" != true ] || _dsc_file=0444 _dsc_dir=0555
+  (umask 077 && mkdir "$DIR/database-tls.next" && cp "$DB_NEW_CA_FILE" "$DIR/database-tls.next/ca.crt" &&
+    chmod "$_dsc_file" "$DIR/database-tls.next/ca.crt" && chmod "$_dsc_dir" "$DIR/database-tls.next") ||
+    restore_refuse "the CA certificate could not be copied into $DIR"
+  [ "$_dsc_file" = 0444 ] || chown -R 10001:10001 "$DIR/database-tls.next" 2>/dev/null ||
+    restore_refuse 'the CA certificate could not be given to the API user (UID 10001); run this as root'
+  DB_CHECK_TLS=./database-tls.next
+}
+db_ca_swap_in() {
+  [ "$DB_CA_STAGED" = true ] || return 0
+  rm -rf "${DIR:?}/database-tls.previous"
+  [ ! -e "$DIR/database-tls" ] || mv "$DIR/database-tls" "$DIR/database-tls.previous"
+  mv "$DIR/database-tls.next" "$DIR/database-tls"
+  DB_CA_STAGED=false DB_CA_SWAPPED=true
+}
+db_ca_swap_back() {
+  [ "$DB_CA_SWAPPED" = true ] || return 0
+  rm -rf "${DIR:?}/database-tls"
+  [ ! -e "$DIR/database-tls.previous" ] || mv "$DIR/database-tls.previous" "$DIR/database-tls"
+  DB_CA_SWAPPED=false
+}
+# db_preflight FLAG URL TLS_SOURCE: the installed API image's preflight
+# against URL, in a one-off container that is removed again.
+db_preflight() {
+  (
+    TUNNEX_DATABASE_URL=$2 TUNNEX_DATABASE_TLS_SOURCE=$3
+    export TUNNEX_DATABASE_URL TUNNEX_DATABASE_TLS_SOURCE
+    compose run --rm --no-deps --pull never -T --entrypoint preflight api "$1" </dev/null
+  )
+}
+# db_restore_dump DUMP [URL TLS_SOURCE]: preflight --database-restore with the
+# dump on standard input; the installed URL when none is given.
+db_restore_dump() {
+  (
+    if [ -n "${2:-}" ]; then
+      TUNNEX_DATABASE_URL=$2 TUNNEX_DATABASE_TLS_SOURCE=$3
+      export TUNNEX_DATABASE_URL TUNNEX_DATABASE_TLS_SOURCE
+    fi
+    compose run --rm --no-deps --pull never -T --entrypoint sh api \
+      -c 'cat >/tmp/tunnex-restore.dump && exec preflight --database-restore /tmp/tunnex-restore.dump' <"$1"
+  )
+}
+# db_env_next: $ENV_FILE.next from $ENV_FILE, readable only by its owner. Keys
+# in DBE_SET take the value of DBV_<key> from the environment (so no value is
+# ever an argument); keys in DBE_DEL are removed. db_env_commit swaps it in.
+db_env_next() {
+  (
+    umask 077
+    awk -v set="$DBE_SET" -v del="$DBE_DEL" '
+      BEGIN { n = split(set, s, " "); for (i = 1; i <= n; i++) want[s[i]] = 1
+              n = split(del, d, " "); for (i = 1; i <= n; i++) drop[d[i]] = 1 }
+      { k = $0; sub(/=.*/, "", k) }
+      k in drop { next }
+      k in want { if (!(k in done)) print k "=" ENVIRON["DBV_" k]; done[k] = 1; next }
+      { print }
+      END { for (k in want) if (!(k in done)) print k "=" ENVIRON["DBV_" k] }
+    ' "$ENV_FILE" >"$ENV_FILE.next" && chmod 0600 "$ENV_FILE.next"
+  ) || { rm -f "$ENV_FILE.next"; restore_refuse "$ENV_FILE could not be prepared"; }
+}
+db_env_commit() { mv "$ENV_FILE.next" "$ENV_FILE"; }
+# db_profiles_swap LIST FROM TO: the COMPOSE_PROFILES list with FROM replaced
+# by TO, TO present once, and the other profiles kept in their order.
+db_profiles_swap() {
+  _dps_out= _dps_seen=false _dps_ifs=$IFS
+  IFS=,
+  for _dps_p in $1; do
+    [ -n "$_dps_p" ] || continue
+    [ "$_dps_p" != "$2" ] || _dps_p=$3
+    if [ "$_dps_p" = "$3" ]; then
+      [ "$_dps_seen" = false ] || continue
+      _dps_seen=true
+    fi
+    _dps_out="${_dps_out:+$_dps_out,}$_dps_p"
+  done
+  IFS=$_dps_ifs
+  [ "$_dps_seen" = true ] || _dps_out="$3${_dps_out:+,$_dps_out}"
+  printf '%s\n' "$_dps_out"
+}
+# The previous .env, which holds the previous URL, is kept until the new one is
+# healthy and then deleted.
+db_env_keep_previous() {
+  DB_ENV_PREVIOUS="$DIR/.env.database-previous"
+  (umask 077 && cp "$ENV_FILE" "$DB_ENV_PREVIOUS" && chmod 0600 "$DB_ENV_PREVIOUS") ||
+    restore_refuse "a copy of $ENV_FILE could not be kept"
+}
+# --- The AI egress policy protects the control plane's database by name. It
+# must name the database in use: "postgres" for the bundled one, the server's
+# host for an external one. ai-egress reads the file only at start, through a
+# single-file bind mount, so a changed file needs ai-egress recreated.
+DB_POLICY=
+DB_POLICY_PREVIOUS=
+DB_POLICY_CHANGED=false
+# db_url_host URL: the lowercase host of a PostgreSQL URL, nothing else.
+db_url_host() {
+  _duh=${1#*://}; _duh=${_duh%%/*}; _duh=${_duh%%\?*}; _duh=${_duh##*@}
+  case "$_duh" in
+    \[*\]*) _duh=${_duh#\[}; _duh=${_duh%%\]*}; case "$_duh" in ''|*[![:xdigit:].:]*) return 1 ;; esac ;;
+    *) _duh=${_duh%%:*}; case "$_duh" in ''|*[![:alnum:].-]*) return 1 ;; esac ;;
+  esac
+  printf '%s\n' "$_duh" | tr '[:upper:]' '[:lower:]'
+}
+db_policy_file() {
+  grep -Fq 'ai-egress' "$COMPOSE" 2>/dev/null || return 1
+  _dpf=$(dotenv_value TUNNEX_AI_CUSTOM_ENDPOINTS_FILE)
+  case "$_dpf" in /*) ;; '') _dpf="$DIR/ai-egress-policy.json" ;; *) return 1 ;; esac
+  [ -f "$_dpf" ] || return 1
+  printf '%s\n' "$_dpf"
+}
+# db_policy_rewrite FILE OLD NEW: FILE with OLD removed from protected_hosts
+# and NEW added once. Everything else is kept as it is. Fails when the file
+# has no protected_hosts list it can read.
+db_policy_rewrite() {
+  awk -v old="$2" -v new="$3" '
+    { text = text (NR > 1 ? "\n" : "") $0 }
+    END {
+      start = match(text, /"protected_hosts"[ \t\r\n]*:[ \t\r\n]*\[/)
+      if (!start) exit 3
+      head = substr(text, 1, RSTART + RLENGTH - 1); rest = substr(text, RSTART + RLENGTH)
+      close_at = index(rest, "]"); if (!close_at) exit 3
+      list = substr(rest, 1, close_at - 1); tail = substr(rest, close_at)
+      n = split(list, items, ","); out = ""; seen = 0
+      fixed["api"]; fixed["bifrost"]; fixed["redis"]; fixed["web"]; fixed["nginx"]; fixed["caddy"]; fixed["ai-egress"]
+      for (i = 1; i <= n; i++) {
+        item = items[i]; gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", item)
+        if (item == "") continue
+        if (item !~ /^"[^"\\]*"$/) exit 3
+        name = tolower(substr(item, 2, length(item) - 2))
+        if (name == old && !(name in fixed)) continue
+        if (name == new) { if (seen) continue; seen = 1 }
+        out = out (out == "" ? "" : ",") item
+      }
+      if (!seen) out = out (out == "" ? "" : ",") "\"" new "\""
+      printf "%s%s%s\n", head, out, tail
+    }' "$1"
+}
+# db_policy_prepare OLD NEW: stage the policy for NEW next to it. Nothing is
+# staged when there is no AI stack or the host does not change.
+db_policy_prepare() {
+  DB_POLICY_CHANGED=false
+  [ "$1" != "$2" ] || return 0
+  DB_POLICY=$(db_policy_file) || { DB_POLICY=; return 0; }
+  (umask 022 && db_policy_rewrite "$DB_POLICY" "$1" "$2" >"$DB_POLICY.database-next" &&
+    chmod 0644 "$DB_POLICY.database-next") || {
+    rm -f "$DB_POLICY.database-next"
+    restore_refuse "the AI egress policy $DB_POLICY has no protected_hosts list this command can update; restore it from the installation first"
+  }
+  DB_POLICY_CHANGED=true
+}
+# Swapped in together with .env; the previous file is kept until healthy.
+db_policy_commit() {
+  [ "$DB_POLICY_CHANGED" = true ] || return 0
+  DB_POLICY_PREVIOUS="$DB_POLICY.database-previous"
+  cp -p "$DB_POLICY" "$DB_POLICY_PREVIOUS"
+  mv "$DB_POLICY.database-next" "$DB_POLICY"
+}
+db_policy_put_back() {
+  [ -n "$DB_POLICY_PREVIOUS" ] && [ -f "$DB_POLICY_PREVIOUS" ] || return 0
+  mv "$DB_POLICY_PREVIOUS" "$DB_POLICY"
+  DB_POLICY_PREVIOUS=
+  db_egress_recreate >/dev/null 2>&1 || true
+}
+db_egress_recreate() {
+  [ "$DB_POLICY_CHANGED" = true ] || return 0
+  echo 'starting the AI egress proxy again with the protected database host'
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 300 ai-egress
+}
+db_env_put_back() {
+  [ -n "$DB_ENV_PREVIOUS" ] && [ -f "$DB_ENV_PREVIOUS" ] || return 1
+  mv "$DB_ENV_PREVIOUS" "$ENV_FILE"
+  DB_ENV_PREVIOUS=
+  db_ca_swap_back
+  db_policy_put_back
+}
+db_env_forget_previous() {
+  [ -z "$DB_ENV_PREVIOUS" ] || rm -f "$DB_ENV_PREVIOUS"
+  DB_ENV_PREVIOUS=
+  rm -rf "${DIR:?}/database-tls.previous"
+  [ -z "$DB_POLICY_PREVIOUS" ] || rm -f "$DB_POLICY_PREVIOUS"
+  DB_POLICY_PREVIOUS=
+}
+db_lock() {
+  backup_dir_ready || restore_refuse "the backups directory $BACKUP_DIR cannot be created or written; run this command as the user that owns it (usually root)"
+  if ! backup_lock_acquire restore && ! restore_test_yield_acquire restore; then
+    case "$BACKUP_LOCK_OWNER" in
+      upgrade) restore_refuse 'an upgrade is running' ;;
+      restore) restore_refuse 'a restore or another database change is running' ;;
+      restore_test) restore_refuse 'a restore test is running and did not stop in time; try again in a few minutes' ;;
+      *) restore_refuse 'a backup is running; try again when it has finished' ;;
+    esac
+  fi
+}
+# db_backup NOTE: a verified backup before the change, kept like a manual one.
+db_backup() {
+  echo 'taking a verified backup first'
+  DB_STAGE=backup
+  backup_prepare manual
+  write_backup_index running
+  if ! backup_run "$1"; then
+    rm -f "${BACKUP_DUMP:?}" "${BACKUP_DUMP:?}.next" "${BACKUP_MANIFEST:?}.next"
+    write_backup_index failed "$BACKUP_REASON"
+    DB_STAGE=
+    restore_refuse "the backup failed ($BACKUP_ERROR)"
+  fi
+  write_backup_index idle '' success
+  DB_STAGE=
+  echo "  backup: $BACKUP_DUMP"
+}
+db_stop() {
+  DB_STOPPED="$*"
+  DB_STAGE=stopped
+  compose stop "$@"
+}
+db_start_all() { compose_up -d --wait --wait-timeout "$DB_UP_TIMEOUT" && healthcheck; }
+db_mode_exit() {
+  _dme_status=$?
+  trap - EXIT
+  exec 1>&7 2>&8
+  backup_heartbeat_stop
+  if [ "$DB_DONE" != true ]; then
+    if [ "$DB_STAGE" = backup ]; then
+      [ "${BACKUP_INCOMPLETE:-false}" != true ] || rm -f "${BACKUP_DUMP:?}" 2>/dev/null || true
+      rm -f "${BACKUP_DUMP:+${BACKUP_DUMP}.next}" "${BACKUP_MANIFEST:+${BACKUP_MANIFEST}.next}" 2>/dev/null || true
+      write_backup_index failed backup_failed
+    elif [ "$DB_STAGE" = switched ]; then
+      # Interrupted after the switch: the previous configuration comes back.
+      if db_env_put_back; then
+        echo 'The previous database configuration was put back; starting the control plane with it.' >&2
+        db_start_all >/dev/null 2>&1 || echo "  It did not become healthy. Look at: $(mode_compose_prefix) logs --tail 100 api" >&2
+      fi
+    elif [ "$DB_STAGE" = stopped ] && [ -n "$DB_STOPPED" ]; then
+      # shellcheck disable=SC2086
+      compose start $DB_STOPPED >/dev/null 2>&1 || true
+    fi
+  fi
+  [ "$DB_CA_STAGED" != true ] || rm -rf "${DIR:?}/database-tls.next"
+  rm -f "${ENV_FILE:?}.next" 2>/dev/null || true
+  [ -z "$DB_FINAL_DUMP" ] || rm -f "$DB_FINAL_DUMP" 2>/dev/null || true
+  [ -z "$DB_POLICY" ] || rm -f "$DB_POLICY.database-next" 2>/dev/null || true
+  # A copy of the previous configuration stays only while it can still be put back.
+  [ -z "$DB_ENV_PREVIOUS" ] || [ "$DB_STAGE" = switched ] || rm -f "$DB_ENV_PREVIOUS" 2>/dev/null || true
+  backup_lock_release
+  exit "$_dme_status"
+}
+db_begin() {
+  exec 7>&1 8>&2
+  trap db_mode_exit EXIT
+  trap 'exit 130' INT TERM
+}
+db_check_target() {
+  echo "checking $(db_url_target "$DB_NEW_URL") with the database check of the installed release"
+  db_preflight --database-check "$DB_NEW_URL" "$DB_CHECK_TLS" ||
+    restore_refuse 'the new URL did not pass the database check (the reason is above)'
+  echo 'database check passed: TLS verified, supported version, writable primary, privileges, pooling and connections'
+}
+
+# --- ./upgrade.sh --database-url-file FILE [--database-ca-file CA] [--apply] (D8)
+rotate_database_mode() {
+  DB_ACTION='database URL change'
+  db_check_installation
+  [ "$(dotenv_value TUNNEX_DATABASE_MODE)" = external ] ||
+    restore_refuse 'this installation uses the bundled database, whose password the installation manages. To move onto your own PostgreSQL, use --move-database'
+  db_read_inputs
+  [ "$DB_NEW_URL" != "$(db_current_url)" ] || [ -n "$DB_NEW_CA_FILE" ] ||
+    restore_refuse "$DB_NEW_URL_FILE holds the URL that is already in use"
+  db_begin
+  db_stage_ca
+  db_check_target
+  _rd_tls_change=false
+  [ "$DB_NEW_TLS" = "$DB_CUR_TLS" ] || _rd_tls_change=true
+  if [ "$APPLY" != true ]; then
+    echo 'dry run: nothing was changed.'
+    echo "  Now:   $(db_url_target "$(db_current_url)")"
+    echo "  After: $(db_url_target "$DB_NEW_URL")"
+    echo '  With --apply:'
+    echo "  1. TUNNEX_DATABASE_URL in $ENV_FILE is replaced in one step; the file stays readable only by its owner."
+    if [ -n "$DB_NEW_CA_FILE" ]; then
+      echo "  2. The CA certificate is copied to $DIR/database-tls/ca.crt, readable only by the API (UID 10001), and mounted at $DB_CA_PATH."
+    else
+      echo '  2. The CA certificate stays as it is.'
+    fi
+    echo '  3. The API, the only service that holds the URL, is started again with it. Gateways stay connected.'
+    echo '  4. If the API is not healthy, the previous URL is put back and the API started again with it.'
+    echo '  5. When it is healthy, the copy of the previous URL is deleted: no second credential stays on disk.'
+    echo '  To change it, run the same command with --apply:'
+    _rd_cmd="$(shell_quote "$DIR/upgrade.sh") --database-url-file $(shell_quote "$DB_NEW_URL_FILE")"
+    [ -z "$DB_NEW_CA_FILE" ] || _rd_cmd="$_rd_cmd --database-ca-file $(shell_quote "$DB_NEW_CA_FILE")"
+    echo "    $_rd_cmd --apply"
+    exit 0
+  fi
+  db_lock
+  db_env_keep_previous
+  DB_SET='TUNNEX_DATABASE_URL'
+  [ "$_rd_tls_change" = false ] || DB_SET="$DB_SET TUNNEX_DATABASE_TLS_SOURCE"
+  (DBV_TUNNEX_DATABASE_URL="'$DB_NEW_URL'" DBV_TUNNEX_DATABASE_TLS_SOURCE=$DB_NEW_TLS
+   export DBV_TUNNEX_DATABASE_URL DBV_TUNNEX_DATABASE_TLS_SOURCE
+   DBE_SET=$DB_SET DBE_DEL= db_env_next)
+  _rd_host=$(db_url_host "$DB_NEW_URL") || restore_refuse 'the host of the new URL could not be read'
+  db_policy_prepare "$(db_url_host "$(db_current_url)" || echo unknown)" "$_rd_host"
+  DB_STAGE=switched
+  db_ca_swap_in
+  db_policy_commit
+  db_env_commit
+  echo 'starting the API again with the new URL'
+  if db_egress_recreate && compose up -d --no-deps --force-recreate --wait --wait-timeout 300 api && healthcheck; then
+    db_env_forget_previous
+    DB_DONE=true
+    echo 'the API is healthy with the new URL; the copy of the previous URL was deleted'
+    echo "  Delete $DB_NEW_URL_FILE now, or keep it somewhere safe: the URL is kept in $ENV_FILE."
+    echo '  Revoke the previous credential on the database server when you no longer need it.'
+    echo "  Older copies of .env can still hold it: $DIR/.env.bak.* (installer reruns) and the .ai.env files of pre-upgrade backups in $BACKUP_DIR."
+    exit 0
+  fi
+  DB_DONE=true
+  echo 'error: the API did not become healthy with the new URL; the previous URL is being put back.' >&2
+  db_env_put_back
+  if compose up -d --no-deps --force-recreate --wait --wait-timeout 300 api && healthcheck; then
+    echo "  The API is healthy again with the previous URL. Look at what the new URL got: $(mode_compose_prefix) logs --tail 100 api" >&2
+  else
+    echo "  The previous URL is back in $ENV_FILE, but the API is not healthy with it either. Look at: $(mode_compose_prefix) logs --tail 100 api" >&2
+  fi
+  exit 14
+}
+
+# --- ./upgrade.sh --move-database --database-url-file FILE [--database-ca-file CA] [--apply] (D10)
+move_database_mode() {
+  [ "$MOVE_BACK" = false ] || { move_back_mode; return; }
+  DB_ACTION='database move'
+  db_check_installation
+  [ "$(dotenv_value TUNNEX_DATABASE_MODE)" != external ] ||
+    restore_refuse 'this installation already uses an external database. To change its URL, use --database-url-file without --move-database'
+  [ -n "$(dotenv_value POSTGRES_PASSWORD)" ] ||
+    restore_refuse 'POSTGRES_PASSWORD is missing from .env, and it is kept so that --move-database --back can return to the bundled database'
+  db_read_inputs
+  db_begin
+  db_stage_ca
+  db_check_target
+  _md_empty=0
+  db_preflight --database-empty-check "$DB_NEW_URL" "$DB_CHECK_TLS" || _md_empty=$?
+  case "$_md_empty" in
+    0) echo 'the target database is empty' ;;
+    1) restore_refuse 'the target database is not empty: the role owns tables or other objects in it. Move onto an empty database (an installed citext extension is fine)' ;;
+    *) restore_refuse 'whether the target database is empty could not be checked (the reason is above)' ;;
+  esac
+  if [ "$APPLY" != true ]; then
+    echo 'dry run: nothing was changed.'
+    echo "  From: the bundled PostgreSQL of $DIR"
+    echo "  To:   $(db_url_target "$DB_NEW_URL")"
+    echo '  With --apply:'
+    echo '  1. A verified backup of the bundled database is taken into the backups directory.'
+    echo '  2. The API is stopped. Gateways keep their tunnels; the dashboard is down until step 6.'
+    echo '  3. The backup is restored into the target with the API image'"'"'s pg_restore, in one transaction.'
+    echo '  4. The bundled PostgreSQL is stopped. Its data volume is kept untouched.'
+    echo "  5. $ENV_FILE is switched in one step: TUNNEX_DATABASE_MODE=external, the new URL, COMPOSE_PROFILES external-db."
+    [ -z "$DB_NEW_CA_FILE" ] ||
+      echo "     The CA certificate is copied to $DIR/database-tls/ca.crt, readable only by the API (UID 10001)."
+    echo '  6. The control plane is started and must become healthy. If it does not, it goes back to the bundled database.'
+    echo '  To move, run the same command with --apply:'
+    _md_cmd="$(shell_quote "$DIR/upgrade.sh") --move-database --database-url-file $(shell_quote "$DB_NEW_URL_FILE")"
+    [ -z "$DB_NEW_CA_FILE" ] || _md_cmd="$_md_cmd --database-ca-file $(shell_quote "$DB_NEW_CA_FILE")"
+    echo "    $_md_cmd --apply"
+    echo '  Afterwards, --move-database --back --apply returns to the bundled database as it was at the move.'
+    exit 0
+  fi
+  [ "$RESTORE_API_RUNNING" = true ] ||
+    restore_refuse 'the API is not running, and the backup that is moved needs it. Start it and run this again'
+  db_lock
+  db_backup 'before moving the database'
+  echo 'stopping the control plane API'
+  db_stop api
+  # What moves is a dump taken after the API stopped, so nothing written
+  # between the verified backup and the stop is left behind. The verified
+  # backup stays the way back. The final dump is not a backup and is removed.
+  DB_FINAL_DUMP="$BACKUP_DIR/.database-move.dump"
+  rm -f "$DB_FINAL_DUMP"
+  (umask 077 && database_dump >"$DB_FINAL_DUMP") && [ -s "$DB_FINAL_DUMP" ] &&
+    database_verify_archive "$DB_FINAL_DUMP" >/dev/null 2>&1 || {
+    echo 'error: database move failed; the bundled database could not be dumped after the API stopped. Nothing was moved, and the control plane is started again.' >&2
+    exit 13
+  }
+  echo "restoring the database into $(db_url_target "$DB_NEW_URL")"
+  db_restore_dump "$DB_FINAL_DUMP" "$DB_NEW_URL" "$DB_CHECK_TLS" || {
+    echo 'error: database move failed; the backup could not be restored into the target. The bundled database was not changed, and the control plane is started again on it.' >&2
+    echo '  The restore runs in one transaction. If the target is no longer empty, empty it before trying again.' >&2
+    exit 13
+  }
+  echo 'stopping the bundled PostgreSQL; its data volume is kept'
+  db_stop api postgres
+  db_env_keep_previous
+  _md_profiles=$(dotenv_value COMPOSE_PROFILES)
+  _md_profiles=$(db_profiles_swap "$_md_profiles" bundled-db external-db)
+  DB_SET='TUNNEX_DATABASE_MODE TUNNEX_DATABASE_URL COMPOSE_PROFILES TUNNEX_DATABASE_BUNDLED_RETAINED'
+  [ "$DB_NEW_TLS" = "$DB_CUR_TLS" ] || DB_SET="$DB_SET TUNNEX_DATABASE_TLS_SOURCE"
+  (DBV_TUNNEX_DATABASE_MODE=external DBV_TUNNEX_DATABASE_URL="'$DB_NEW_URL'" DBV_COMPOSE_PROFILES=$_md_profiles
+   DBV_TUNNEX_DATABASE_BUNDLED_RETAINED=true DBV_TUNNEX_DATABASE_TLS_SOURCE=$DB_NEW_TLS
+   export DBV_TUNNEX_DATABASE_MODE DBV_TUNNEX_DATABASE_URL DBV_COMPOSE_PROFILES DBV_TUNNEX_DATABASE_BUNDLED_RETAINED DBV_TUNNEX_DATABASE_TLS_SOURCE
+   DBE_SET=$DB_SET DBE_DEL= db_env_next)
+  _md_host=$(db_url_host "$DB_NEW_URL") || restore_refuse 'the host of the new URL could not be read'
+  db_policy_prepare postgres "$_md_host"
+  DB_STAGE=switched
+  db_ca_swap_in
+  db_policy_commit
+  db_env_commit
+  echo 'starting the control plane on the external database'
+  if db_egress_recreate && db_start_all; then
+    db_env_forget_previous
+    DB_DONE=true
+    echo 'database move complete; the control plane is healthy on the external database'
+    echo "  The bundled database volume is kept untouched. $DIR/upgrade.sh --move-database --back --apply returns to it."
+    echo "  Delete $DB_NEW_URL_FILE now, or keep it somewhere safe: the URL is kept in $ENV_FILE."
+    echo '  The scheduled restore test does not run against an external database; use the point-in-time recovery of your provider.'
+    exit 0
+  fi
+  DB_DONE=true
+  echo 'error: the control plane did not become healthy on the external database; going back to the bundled database.' >&2
+  db_env_put_back
+  if db_start_all; then
+    echo '  The control plane is healthy again on the bundled database, which was not changed.' >&2
+  else
+    echo "  The bundled configuration is back in $ENV_FILE, but the control plane is not healthy. Look at: $(mode_compose_prefix) logs --tail 100 api" >&2
+  fi
+  echo '  The target now holds a copy of the data; empty it before trying again.' >&2
+  exit 14
+}
+
+# --- ./upgrade.sh --move-database --back [--apply] (D10) ----------------------
+move_back_mode() {
+  DB_ACTION='return to the bundled database'
+  db_check_installation
+  [ "$(dotenv_value TUNNEX_DATABASE_MODE)" = external ] && [ "$(dotenv_value TUNNEX_DATABASE_BUNDLED_RETAINED)" = true ] ||
+    restore_refuse 'this installation was not moved from its bundled database with --move-database, so there is no bundled database to return to'
+  [ -n "$(dotenv_value POSTGRES_PASSWORD)" ] ||
+    restore_refuse 'POSTGRES_PASSWORD, the password of the bundled database, is missing from .env'
+  [ -n "$PROJECT" ] && docker volume inspect "${PROJECT}_postgres_data" >/dev/null 2>&1 ||
+    restore_refuse 'the data volume of the bundled database is not on this server'
+  db_begin
+  if [ "$APPLY" != true ]; then
+    echo 'dry run: nothing was changed.'
+    echo "  From: $(db_url_target "$(db_current_url)")"
+    echo "  To:   the bundled PostgreSQL of $DIR, as it was when the installation moved"
+    echo '  Everything changed since the move is NOT carried back. The backup of step 1 holds it,'
+    echo '  up to the moment it is taken; the API is stopped right after it.'
+    echo '  With --apply:'
+    echo '  1. A verified backup of the external database is taken into the backups directory.'
+    echo '  2. The API is stopped.'
+    echo "  3. $ENV_FILE is switched in one step: TUNNEX_DATABASE_MODE=bundled, COMPOSE_PROFILES bundled-db; the external URL is removed."
+    echo '  4. The bundled PostgreSQL and the control plane are started and must become healthy; if not, the external configuration comes back.'
+    echo '  The external database is not changed. To bring the data of step 1 into the bundled database afterwards, restore that backup with --restore.'
+    echo '  To return, run the same command with --apply:'
+    echo "    $(shell_quote "$DIR/upgrade.sh") --move-database --back --apply"
+    exit 0
+  fi
+  [ "$RESTORE_API_RUNNING" = true ] ||
+    restore_refuse 'the API is not running, and the backup taken first needs it. Start it and run this again'
+  db_lock
+  db_backup 'before returning to the bundled database'
+  echo 'stopping the control plane API'
+  db_stop api
+  db_env_keep_previous
+  _mb_profiles=$(dotenv_value COMPOSE_PROFILES)
+  _mb_profiles=$(db_profiles_swap "$_mb_profiles" external-db bundled-db)
+  (DBV_TUNNEX_DATABASE_MODE=bundled DBV_TUNNEX_DATABASE_URL="''" DBV_COMPOSE_PROFILES=$_mb_profiles
+   export DBV_TUNNEX_DATABASE_MODE DBV_TUNNEX_DATABASE_URL DBV_COMPOSE_PROFILES
+   DBE_SET='TUNNEX_DATABASE_MODE TUNNEX_DATABASE_URL COMPOSE_PROFILES' DBE_DEL=TUNNEX_DATABASE_BUNDLED_RETAINED db_env_next)
+  db_policy_prepare "$(db_url_host "$(db_current_url)" || echo unknown)" postgres
+  DB_STAGE=switched
+  db_policy_commit
+  db_env_commit
+  echo 'starting the bundled PostgreSQL and the control plane'
+  if db_egress_recreate && db_start_all; then
+    db_env_forget_previous
+    DB_DONE=true
+    echo 'the control plane is healthy on the bundled database again'
+    echo "  The backup of the external database: $BACKUP_DUMP"
+    echo '  To bring what changed since the move into the bundled database, restore it:'
+    echo "    $(shell_quote "$DIR/upgrade.sh") --restore $(shell_quote "$BACKUP_DUMP") --manifest-file $(shell_quote "$BACKUP_MANIFEST") --apply"
+    exit 0
+  fi
+  DB_DONE=true
+  echo 'error: the control plane did not become healthy on the bundled database; the external configuration is being put back.' >&2
+  db_env_put_back
+  if db_start_all; then
+    echo '  The control plane is healthy again on the external database.' >&2
+  else
+    echo "  The external configuration is back in $ENV_FILE, but the control plane is not healthy. Look at: $(mode_compose_prefix) logs --tail 100 api" >&2
+  fi
+  exit 14
 }
 
 # --- BKP-UX-3: ./upgrade.sh --restore-test [DUMP] (D1-D6) -------------------
@@ -2641,6 +3329,8 @@ case "$MODE" in
   install-backup-units) install_units_mode ;;
   list-cloud) cloud_list_mode ;;
   fetch) cloud_fetch_mode ;;
+  rotate-database) rotate_database_mode ;;
+  move-database) move_database_mode ;;
 esac
 # A private local bundle keeps this file as tunnex-backup-helper.sh for the
 # modes above. It has no update channel, so under that name nothing else runs.

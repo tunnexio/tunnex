@@ -19,6 +19,9 @@
 # Non-interactive / piped-with-no-terminal: set the inputs as env vars so the pipe still works:
 #     curl -fsSL <url> | TUNNEX_PUBLIC_BASE_URL=https://vpn.acme.com TUNNEX_ADMIN_EMAIL=owner@example.com TUNNEX_SMTP=skip sh
 # For SMTP=configure non-interactively, also export SMTP_HOST/SMTP_PORT/SMTP_USERNAME/SMTP_PASSWORD/SMTP_FROM.
+# Your own PostgreSQL: TUNNEX_DATABASE_URL_FILE (a 0600 file with the URL) and TUNNEX_DATABASE_CA_FILE
+# (the server's CA, PEM). `sh install.sh --check-database` with the same inputs checks the server and
+# changes nothing; the installation runs the same check before it writes anything.
 #
 # Idempotent: re-running against an existing ./tunnex REUSES the generated DB password (a fresh one
 # would not match the existing postgres volume) and never leaves a half-written .env (write-then-move).
@@ -774,6 +777,278 @@ select_tls_mode() {
 	[ "$SCHEME" = https ] && COOKIE_SECURE=true || COOKIE_SECURE=false
 }
 
+# BEGIN BYODB INPUT — tested independently without host mutation.
+# BYODB-UX-1 D2: the database CA is copied into the installation and mounted
+# read-only at this path in the API container.
+DATABASE_CA_PATH=/etc/tunnex/database-tls/ca.crt
+DB_CA_FILE=
+# database_url_param URL NAME: the raw value of one query parameter, or nothing.
+database_url_param() {
+	case "$1" in *\?*) ;; *) return 0 ;; esac
+	_dup_query=${1#*\?}
+	_dup_query=${_dup_query%%#*}
+	printf '%s\n' "$_dup_query" | tr '&' '\n' | sed -n "s/^$2=//p" | head -1
+}
+# database_url_path VALUE: a percent-encoded path parameter, decoded far enough
+# to compare it with a path.
+database_url_path() {
+	printf '%s\n' "$1" | sed -e 's/%2[Ff]/\//g' -e 's/%2[Ee]/./g' -e 's/%2[Dd]/-/g' -e 's/%5[Ff]/_/g'
+}
+# database_url_target URL: "host H, database D" for people to read. Nothing
+# left of the last @ (user and password) and no query parameter is printed.
+database_url_target() {
+	_dut=${1#*://}
+	_dut=${_dut%%\?*}
+	_dut=${_dut%%#*}
+	case "$_dut" in *@*) _dut=${_dut##*@} ;; esac
+	_dut_host=${_dut%%/*}
+	_dut_db=
+	case "$_dut" in */*) _dut_db=${_dut#*/} ;; esac
+	printf 'host %s, database %s\n' "${_dut_host:-unknown}" "${_dut_db:-(the user name)}"
+}
+# database_ca_url URL: the URL with sslrootcert naming the mounted CA. Stops
+# when the URL names another file, and says which path to use.
+database_ca_url() {
+	_dcu_root=$(database_url_param "$1" sslrootcert)
+	if [ -n "$_dcu_root" ]; then
+		_dcu_root=$(database_url_path "$_dcu_root")
+		[ "$_dcu_root" = "$DATABASE_CA_PATH" ] ||
+			die "The database URL names sslrootcert=${_dcu_root}. The CA certificate you give is mounted at ${DATABASE_CA_PATH}: change sslrootcert in the URL to ${DATABASE_CA_PATH}, or remove it, and run this again."
+		printf '%s\n' "$1"
+		return
+	fi
+	case "$1" in
+	*\#*) die 'The database URL ends with a #fragment, which PostgreSQL does not use. Remove it and run this again.' ;;
+	*\?*) printf '%s&sslrootcert=%s\n' "$1" "$DATABASE_CA_PATH" ;;
+	*) printf '%s?sslrootcert=%s\n' "$1" "$DATABASE_CA_PATH" ;;
+	esac
+}
+# database_ca_file_ok FILE: a readable file of at most 1 MB with a PEM certificate.
+database_ca_file_ok() {
+	[ -f "$1" ] && [ -r "$1" ] || return 1
+	_dcf_bytes=$(wc -c <"$1" | tr -d ' ')
+	[ "$_dcf_bytes" -le 1048576 ] && grep -q -- '-----BEGIN CERTIFICATE-----' "$1"
+}
+# install_database_ca FILE: copy the CA into ./database-tls, readable only by
+# the API container user (UID 10001), which mounts it read-only.
+# Docker Desktop and Colima (the portable control plane on macOS and Windows)
+# read bind mounts as the host user, so there the public certificate is
+# readable by everyone instead of owned by UID 10001.
+install_database_ca() {
+	umask 077
+	_idc_file=0400 _idc_dir=0500
+	[ "${PORTABLE_CONTROL_PLANE:-false}" != true ] || _idc_file=0444 _idc_dir=0555
+	mkdir -p database-tls &&
+		cp "$1" database-tls/ca.crt.next &&
+		chmod "$_idc_file" database-tls/ca.crt.next &&
+		mv database-tls/ca.crt.next database-tls/ca.crt &&
+		chmod "$_idc_dir" database-tls ||
+		die 'Could not copy the database CA certificate into the installation directory.'
+	[ "$_idc_file" = 0444 ] || as_root chown -R 10001:10001 database-tls ||
+		die 'Could not give the database CA certificate to the Tunnex Server user (UID 10001).'
+}
+configure_database() {
+	DB_MODE=${TUNNEX_DATABASE_MODE:-}
+	DB_URL=${TUNNEX_DATABASE_URL:-}
+	DB_TLS_SOURCE=${TUNNEX_DATABASE_TLS_SOURCE:-tunnex_database_tls}
+	DB_CA_FILE=${TUNNEX_DATABASE_CA_FILE:-}
+	if [ -f "$DIR/.env" ]; then
+		_saved_mode=$(sed -n 's/^TUNNEX_DATABASE_MODE=//p' "$DIR/.env" | head -1)
+		_saved_mode=${_saved_mode:-bundled}
+		[ -z "$DB_MODE" ] || [ "$DB_MODE" = "$_saved_mode" ] || die 'Database mode cannot change on reinstall; use a planned data migration.'
+		[ -z "$DB_CA_FILE" ] || die 'Existing database configuration is preserved; change its CA certificate with ./upgrade.sh --database-url-file FILE --database-ca-file CA, not by reinstalling.'
+		if [ -n "${TUNNEX_DATABASE_URL_FILE:-}" ]; then
+			[ -z "$DB_URL" ] || die 'Choose either TUNNEX_DATABASE_URL or TUNNEX_DATABASE_URL_FILE.'
+			[ -f "$TUNNEX_DATABASE_URL_FILE" ] && [ -r "$TUNNEX_DATABASE_URL_FILE" ] || die 'Database URL file is not readable.'
+			DB_URL=$(cat "$TUNNEX_DATABASE_URL_FILE")
+		fi
+		if [ -n "$DB_URL" ]; then
+			_saved_url=$(sed -n 's/^TUNNEX_DATABASE_URL=//p' "$DIR/.env" | head -1)
+			# Our generated dotenv uses literal single quotes, never shell evaluation.
+			_saved_url=${_saved_url#\'}
+			_saved_url=${_saved_url%\'}
+			if [ "$DB_URL" != "$_saved_url" ]; then
+				# The first install may have added sslrootcert for the CA it copied.
+				_with_ca=$(database_ca_url "$DB_URL" 2>/dev/null) || _with_ca=
+				[ -n "$_with_ca" ] && [ "$_with_ca" = "$_saved_url" ] ||
+					die 'Existing database configuration is preserved; rotate its credential with ./upgrade.sh --database-url-file FILE, not by reinstalling.'
+			fi
+		fi
+		DB_MODE=$_saved_mode
+		return
+	fi
+	if [ -z "$DB_MODE" ]; then
+		if [ -n "$DB_URL" ] || [ -n "${TUNNEX_DATABASE_URL_FILE:-}" ]; then
+			DB_MODE=external
+		elif have_tty; then
+			DB_MODE=$(ask 'Server database: bundled or external PostgreSQL? [bundled]: ')
+		fi
+	fi
+	DB_MODE=${DB_MODE:-bundled}
+	case "$DB_MODE" in
+	bundled)
+		[ -z "$DB_URL" ] && [ -z "${TUNNEX_DATABASE_URL_FILE:-}" ] && [ -z "$DB_CA_FILE" ] || die 'External database inputs conflict with bundled mode.'
+		;;
+	external)
+		_db_file=${TUNNEX_DATABASE_URL_FILE:-}
+		if [ -z "$DB_URL" ] && [ -z "$_db_file" ] && have_tty; then
+			_db_file=$(ask 'Path to a protected file containing the PostgreSQL connection URL: ')
+		fi
+		if [ -n "$_db_file" ]; then
+			[ -z "$DB_URL" ] || die 'Choose either TUNNEX_DATABASE_URL or TUNNEX_DATABASE_URL_FILE.'
+			[ -f "$_db_file" ] && [ -r "$_db_file" ] || die 'Database URL file is not readable.'
+			DB_URL=$(cat "$_db_file")
+		fi
+		case "$DB_URL" in postgres://*|postgresql://*) ;; *) die 'External mode requires a PostgreSQL connection URL.' ;; esac
+		# Single-quoted dotenv preserves dollar signs; quote/newline characters must
+		# be percent-encoded in a URI, never interpreted as dotenv syntax.
+		case "$DB_URL" in *"'"*|*'\'*|*"
+"*|*"$(printf '\r')"*) die 'URL contains unsafe literal characters; percent-encode credentials.' ;; esac
+		case "$DB_TLS_SOURCE" in
+		tunnex_database_tls) ;;
+		/*) [ -d "$DB_TLS_SOURCE" ] || die 'Database TLS source must be an existing directory.' ;;
+		*) die 'Database TLS source must be an absolute directory path.' ;;
+		esac
+		case "$DB_TLS_SOURCE" in *[!a-zA-Z0-9_./-]*) die 'Database TLS path must contain only letters, numbers, slash, dot, underscore and hyphen.' ;; esac
+		# D2: the CA that signed the server certificate. A directory given with
+		# TUNNEX_DATABASE_TLS_SOURCE keeps working and is mounted as it is.
+		if [ -n "${TUNNEX_DATABASE_TLS_SOURCE:-}" ]; then
+			[ -z "$DB_CA_FILE" ] || die 'Choose either TUNNEX_DATABASE_CA_FILE or TUNNEX_DATABASE_TLS_SOURCE.'
+		elif [ -z "$DB_CA_FILE" ] && have_tty; then
+			DB_CA_FILE=$(ask 'CA certificate file that signed the PostgreSQL server certificate (PEM; press Enter if a public CA signed it): ')
+		fi
+		if [ -n "$DB_CA_FILE" ]; then
+			database_ca_file_ok "$DB_CA_FILE" || die 'The database CA certificate file is not readable, is larger than 1 MB, or holds no PEM certificate (-----BEGIN CERTIFICATE-----).'
+			_ca_dir=$(CDPATH= cd -- "$(dirname -- "$DB_CA_FILE")" && pwd -P) || die 'The database CA certificate file is not readable.'
+			DB_CA_FILE="$_ca_dir/$(basename -- "$DB_CA_FILE")"
+			DB_URL=$(database_ca_url "$DB_URL") || exit 1
+			DB_TLS_SOURCE=./database-tls
+		elif [ -z "${TUNNEX_DATABASE_TLS_SOURCE:-}" ]; then
+			_root=$(database_url_path "$(database_url_param "$DB_URL" sslrootcert)")
+			case "$_root" in
+			/etc/tunnex/database-tls/*) die "The database URL names sslrootcert=${_root}, but no CA certificate was given. Give the CA certificate file (TUNNEX_DATABASE_CA_FILE when there is no terminal) and run this again." ;;
+			esac
+		fi
+		;;
+	*) die 'TUNNEX_DATABASE_MODE must be bundled or external.' ;;
+	esac
+}
+# BYODB-UX-1 D3: run the database check of the API image in a one-off
+# container. IMAGE WORKDIR COMPOSE: WORKDIR is a private temporary directory
+# that this removes nothing from but its own files. The URL reaches the
+# container through a 0600 file read by Docker, never through a command line.
+# A release whose tunnex.yml does not name the full check runs the
+# connection, TLS, version and privilege check it has.
+run_database_check() {
+	_rdc_flag=--database-only
+	! grep -Fq 'preflight --database-check' "$3" || _rdc_flag=--database-check
+	(umask 077; printf 'TUNNEX_DATABASE_URL=%s\n' "$DB_URL" >"$2/database.env") ||
+		die 'Could not prepare the database check.'
+	set -- "$1" "$2" "$_rdc_flag" run --rm --env-file "$2/database.env"
+	if [ -n "$DB_CA_FILE" ]; then
+		mkdir -p "$2/database-tls" && cp "$DB_CA_FILE" "$2/database-tls/ca.crt" &&
+			chmod 0755 "$2/database-tls" && chmod 0444 "$2/database-tls/ca.crt" ||
+			die 'Could not prepare the database CA certificate for the check.'
+		set -- "$@" -v "$2/database-tls:/etc/tunnex/database-tls:ro"
+	else
+		case "$DB_TLS_SOURCE" in /*) set -- "$@" -v "$DB_TLS_SOURCE:/etc/tunnex/database-tls:ro" ;; esac
+	fi
+	_rdc_image=$1 _rdc_dir=$2 _rdc_flag=$3
+	shift 3
+	_rdc_status=0
+	docker_cli "$@" --entrypoint preflight "$_rdc_image" "$_rdc_flag" || _rdc_status=$?
+	rm -rf "$_rdc_dir/database.env" "$_rdc_dir/database-tls"
+	return "$_rdc_status"
+}
+# END BYODB INPUT
+
+# Published releases carry a signed descriptor. Bind its semantic release tag
+# to the exact resolved source commit before starting any image. STAGE receives
+# release.json; RELEASE_ENV receives the verified image pins.
+verify_published_release() {
+	case "$VERSION" in
+		v*) RELEASE_DESCRIPTOR_TAG="$VERSION" ;;
+		sha-*) RELEASE_DESCRIPTOR_TAG="tunnex-build-${SOURCE_REF}" ;;
+		*) die "a signed release descriptor is required for version ${VERSION}" ;;
+	esac
+	RELEASE_MANIFEST_URL="${TUNNEX_RELEASE_MANIFEST_URL:-https://github.com/tunnexio/tunnex/releases/download/${RELEASE_DESCRIPTOR_TAG}/release.json}"
+	curl -fsSL "$RELEASE_MANIFEST_URL" -o "$1/release.json" || die "could not download the signed release manifest for ${SOURCE_REF}; refusing an unverifiable install"
+	# The API image runs releaseverify as an unprivileged user. The descriptor is
+	# public metadata, so make the staged bind mount readable before verification;
+	# a restrictive caller umask must not turn a valid release into a false reject.
+	chmod 0644 "$1/release.json"
+	run_with_loader 'Downloading the signed release verifier' docker_cli pull "ghcr.io/tunnexio/tunnex-api:${VERSION}" ||
+		die 'could not download the signed release verifier image'
+	case "$(docker_cli version --format '{{.Server.Arch}}' 2>/dev/null || true)" in
+		amd64|x86_64) RELEASE_ARCH=amd64 ;;
+		arm64|aarch64) RELEASE_ARCH=arm64 ;;
+		*) die "could not determine a supported Docker server architecture for release verification" ;;
+	esac
+	if ! RELEASE_ENV="$(docker_cli run --rm --entrypoint releaseverify \
+		-v "$1/release.json:/tmp/release.json:ro" \
+		"ghcr.io/tunnexio/tunnex-api:${VERSION}" \
+		-manifest /tmp/release.json -public-key "$TRUSTED_RELEASE_PUBLIC_KEY" \
+		-expected-source-sha "$SOURCE_REF" -platform "$RELEASE_ARCH" -print-env)"; then
+		die "signed release verification failed; refusing to publish deployment files or privileged updater code"
+	fi
+}
+
+# BYODB-UX-1 D3: ./install.sh --check-database runs the database check against
+# the server named by the same inputs as an installation. It installs nothing:
+# Docker must already work, and the only files are in a temporary directory
+# that is removed again. The signed API image of the selected release runs it.
+check_database_mode() {
+	stage 3 'Checking your PostgreSQL server'
+	[ "$LOCAL_BUNDLE" != true ] ||
+		die '--check-database uses a published release. A signed local bundle runs the same check during installation, before it starts anything.'
+	[ ! -f "$DIR/.env" ] ||
+		die "${DIR} already holds an installation. Check a new URL for it with ./upgrade.sh --database-url-file FILE, which is a dry run until --apply."
+	TUNNEX_DATABASE_MODE=${TUNNEX_DATABASE_MODE:-external}
+	configure_database
+	[ "$DB_MODE" = external ] ||
+		die '--check-database checks an external PostgreSQL server. Give its URL with TUNNEX_DATABASE_URL_FILE (or answer the question).'
+	plan_start
+	plan_item 'Server database' "external PostgreSQL, $(database_url_target "$DB_URL") (credentials hidden)"
+	if [ -n "$DB_CA_FILE" ]; then
+		plan_item 'Database CA' "$DB_CA_FILE"
+	elif [ "$DB_TLS_SOURCE" != tunnex_database_tls ]; then
+		plan_item 'Database CA' "files in $DB_TLS_SOURCE"
+	else
+		plan_item 'Database CA' 'the trust store of the API image (public CAs)'
+	fi
+	plan_item 'Changes' 'None. A one-off container checks the server; nothing is installed.'
+	plan_end
+	if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+		DOCKER_AS_ROOT=false
+	elif command -v docker >/dev/null 2>&1 && as_root docker info >/dev/null 2>&1; then
+		DOCKER_AS_ROOT=true
+	else
+		die 'The check runs in a container, and Docker is not usable on this host. Nothing was installed. Start Docker, or let the installer prepare it, then check again.'
+	fi
+	# Docker Desktop and Colima share the user's directories with their VM, not
+	# always the system temporary directory, so the work directory is created here.
+	CHECK_DIR=$(mktemp -d "$PWD/.tunnex-database-check.XXXXXX" 2>/dev/null) ||
+		CHECK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tunnex-database-check.XXXXXX") ||
+		die 'Could not create a temporary directory for the check.'
+	trap 'rm -rf "$CHECK_DIR"' EXIT
+	trap 'exit 130' INT TERM
+	curl -fsSL "${RAW}/${SOURCE_REF}/deploy/tunnex.yml" -o "$CHECK_DIR/tunnex.yml" || die "could not download deploy/tunnex.yml at ${SOURCE_REF}"
+	grep -Fq 'TUNNEX_DATABASE_URL:' "$CHECK_DIR/tunnex.yml" ||
+		die 'The selected signed release does not support an external database. Select a newer release.'
+	verify_published_release "$CHECK_DIR"
+	_cd_image=$(printf '%s\n' "$RELEASE_ENV" | sed -n 's/^TUNNEX_API_IMAGE=//p' | head -1)
+	[ -n "$_cd_image" ] || die 'signed release verifier omitted TUNNEX_API_IMAGE'
+	grep -Fq 'preflight --database-check' "$CHECK_DIR/tunnex.yml" ||
+		warn 'This release checks connection, TLS, version and privileges; newer releases also check pooling and connection headroom.'
+	if run_with_loader 'Checking the PostgreSQL server' \
+		run_database_check "$_cd_image" "$CHECK_DIR" "$CHECK_DIR/tunnex.yml"; then
+		success 'The PostgreSQL server passed the database check. Nothing was installed or changed.'
+		say "   Install with the same inputs, without --check-database."
+		exit 0
+	fi
+	die 'The PostgreSQL server did not pass the database check (the reason is above). Nothing was installed or changed.'
+}
+
 # Offline presentation demo: intentionally exits before host/release operations.
 ui_preview() {
 	print_wordmark
@@ -809,10 +1084,12 @@ AUTO_CONFIRM=false
 DRY_RUN=false
 UI_PREVIEW=false
 GATEWAY_BUNDLE=false
+CHECK_DATABASE=false
 for _arg in "$@"; do
 	case "$_arg" in
 	--ui-preview) UI_PREVIEW=true ;;
 	--gateway-bundle) GATEWAY_BUNDLE=true ;;
+	--check-database) CHECK_DATABASE=true ;;
 	--yes|-y) AUTO_CONFIRM=true ;;
 	--dry-run|--preview) DRY_RUN=true ;;
 	*) die "unknown installer option: $_arg" ;;
@@ -820,6 +1097,9 @@ for _arg in "$@"; do
 done
 
 setup_palette
+if [ "$CHECK_DATABASE" = true ] && { [ "$UI_PREVIEW" = true ] || [ "$GATEWAY_BUNDLE" = true ]; }; then
+	die '--check-database cannot be combined with --ui-preview or --gateway-bundle.'
+fi
 if [ "$UI_PREVIEW" = true ]; then ui_preview; exit 0; fi
 print_wordmark
 show_setup_boundary
@@ -890,6 +1170,8 @@ if [ "$GATEWAY_BUNDLE" = true ]; then
     say '   Run the normal enrollment command from the dashboard of the server installed from this same bundle.'
     exit 0
 fi
+
+if [ "$CHECK_DATABASE" = true ]; then check_database_mode; fi
 
 # ── 2. public address — env override OR prompt; loopback refused at the SOURCE (both paths) ───────
 stage 3 "Configuring your Tunnex Server"
@@ -980,68 +1262,6 @@ warn 'SMTP skipped — invitations, password resets, and verification emails are
 	;;
 esac
 
-# BEGIN BYODB INPUT — tested independently without host mutation.
-configure_database() {
-	DB_MODE=${TUNNEX_DATABASE_MODE:-}
-	DB_URL=${TUNNEX_DATABASE_URL:-}
-	DB_TLS_SOURCE=${TUNNEX_DATABASE_TLS_SOURCE:-tunnex_database_tls}
-	if [ -f "$DIR/.env" ]; then
-		_saved_mode=$(sed -n 's/^TUNNEX_DATABASE_MODE=//p' "$DIR/.env" | head -1)
-		_saved_mode=${_saved_mode:-bundled}
-		[ -z "$DB_MODE" ] || [ "$DB_MODE" = "$_saved_mode" ] || die 'Database mode cannot change on reinstall; use a planned data migration.'
-		if [ -n "${TUNNEX_DATABASE_URL_FILE:-}" ]; then
-			[ -z "$DB_URL" ] || die 'Choose either TUNNEX_DATABASE_URL or TUNNEX_DATABASE_URL_FILE.'
-			[ -f "$TUNNEX_DATABASE_URL_FILE" ] && [ -r "$TUNNEX_DATABASE_URL_FILE" ] || die 'Database URL file is not readable.'
-			DB_URL=$(cat "$TUNNEX_DATABASE_URL_FILE")
-		fi
-		if [ -n "$DB_URL" ]; then
-			_saved_url=$(sed -n 's/^TUNNEX_DATABASE_URL=//p' "$DIR/.env" | head -1)
-			# Our generated dotenv uses literal single quotes, never shell evaluation.
-			_saved_url=${_saved_url#\'}
-			_saved_url=${_saved_url%\'}
-			[ "$DB_URL" = "$_saved_url" ] || die 'Existing database configuration is preserved; rotate its credential in the installed configuration, not by reinstalling.'
-		fi
-		DB_MODE=$_saved_mode
-		return
-	fi
-	if [ -z "$DB_MODE" ]; then
-		if [ -n "$DB_URL" ] || [ -n "${TUNNEX_DATABASE_URL_FILE:-}" ]; then
-			DB_MODE=external
-		elif have_tty; then
-			DB_MODE=$(ask 'Server database: bundled or external PostgreSQL? [bundled]: ')
-		fi
-	fi
-	DB_MODE=${DB_MODE:-bundled}
-	case "$DB_MODE" in
-	bundled)
-		[ -z "$DB_URL" ] && [ -z "${TUNNEX_DATABASE_URL_FILE:-}" ] || die 'External database inputs conflict with bundled mode.'
-		;;
-	external)
-		_db_file=${TUNNEX_DATABASE_URL_FILE:-}
-		if [ -z "$DB_URL" ] && [ -z "$_db_file" ] && have_tty; then
-			_db_file=$(ask 'Path to a protected file containing the PostgreSQL connection URL: ')
-		fi
-		if [ -n "$_db_file" ]; then
-			[ -z "$DB_URL" ] || die 'Choose either TUNNEX_DATABASE_URL or TUNNEX_DATABASE_URL_FILE.'
-			[ -f "$_db_file" ] && [ -r "$_db_file" ] || die 'Database URL file is not readable.'
-			DB_URL=$(cat "$_db_file")
-		fi
-		case "$DB_URL" in postgres://*|postgresql://*) ;; *) die 'External mode requires a PostgreSQL connection URL.' ;; esac
-		# Single-quoted dotenv preserves dollar signs; quote/newline characters must
-		# be percent-encoded in a URI, never interpreted as dotenv syntax.
-		case "$DB_URL" in *"'"*|*'\'*|*"
-"*|*"$(printf '\r')"*) die 'URL contains unsafe literal characters; percent-encode credentials.' ;; esac
-		case "$DB_TLS_SOURCE" in
-		tunnex_database_tls) ;;
-		/*) [ -d "$DB_TLS_SOURCE" ] || die 'Database TLS source must be an existing directory.' ;;
-		*) die 'Database TLS source must be an absolute directory path.' ;;
-		esac
-		case "$DB_TLS_SOURCE" in *[!a-zA-Z0-9_./-]*) die 'Database TLS path must contain only letters, numbers, slash, dot, underscore and hyphen.' ;; esac
-		;;
-	*) die 'TUNNEX_DATABASE_MODE must be bundled or external.' ;;
-	esac
-}
-# END BYODB INPUT
 configure_database
 
 # BEGIN FIRST ORGANIZATION AND GATEWAY — safe to exercise without host mutation.
@@ -1207,6 +1427,17 @@ plan_start
 plan_item 'Mode' 'Tunnex Server setup'
 plan_item 'First organization' "$FIRST_ORG_NAME"
 plan_item 'Server database' "$DB_MODE PostgreSQL (credentials hidden)"
+if [ "$DB_MODE" = external ] && [ ! -f "$DIR/.env" ]; then
+	plan_item 'Database server' "$(database_url_target "$DB_URL")"
+	if [ -n "$DB_CA_FILE" ]; then
+		plan_item 'Database CA' "copied to database-tls/ca.crt (readable only by the API)"
+	elif [ "$DB_TLS_SOURCE" != tunnex_database_tls ]; then
+		plan_item 'Database CA' "files in ${DB_TLS_SOURCE}"
+	else
+		plan_item 'Database CA' 'the trust store of the API image (public CAs)'
+	fi
+	plan_item 'Database check' 'runs first; nothing is installed if it fails'
+fi
 plan_item 'Version' "${DISPLAY_VERSION}"
 plan_item 'Public URL' "${BASE_URL}"
 plan_item 'TLS mode' "${TLS_MODE}"
@@ -1276,7 +1507,7 @@ fi
 mkdir -p "$DIR"
 cd "$DIR"
 STAGE_DIR=$(mktemp -d "$PWD/.tunnex-install.XXXXXX")
-trap 'rm -rf "$STAGE_DIR" "$LOCAL_BUNDLE_STAGE" .env.new tunnex-upgrade-runner.service.next tunnex-upgrade-runner.path.next 2>/dev/null' EXIT # never leave a half-written managed file behind on failure
+trap 'rm -rf "$STAGE_DIR" "$LOCAL_BUNDLE_STAGE" .env.new .env.external tunnex-upgrade-runner.service.next tunnex-upgrade-runner.path.next 2>/dev/null' EXIT # never leave a half-written managed file behind on failure
 
 # Fetch the complete host payload before replacing any managed file. The UI's
 # upgrade command is not usable when upgrade.sh is absent, so a partial download
@@ -1348,20 +1579,6 @@ if [ "$LOCAL_BUNDLE" = true ]; then
     RUNNER_PAYLOAD_AVAILABLE=false
     RUNNER_REQUIRED=false
 else
-# Published releases carry a signed descriptor. Bind its semantic release tag
-# to the exact resolved source commit before starting any image.
-case "$VERSION" in
-	v*) RELEASE_DESCRIPTOR_TAG="$VERSION" ;;
-	sha-*) RELEASE_DESCRIPTOR_TAG="tunnex-build-${SOURCE_REF}" ;;
-	*) die "a signed release descriptor is required for version ${VERSION}" ;;
-esac
-RELEASE_MANIFEST_URL="${TUNNEX_RELEASE_MANIFEST_URL:-https://github.com/tunnexio/tunnex/releases/download/${RELEASE_DESCRIPTOR_TAG}/release.json}"
-curl -fsSL "$RELEASE_MANIFEST_URL" -o "$STAGE_DIR/release.json" || die "could not download the signed release manifest for ${SOURCE_REF}; refusing an unverifiable install"
-# The API image runs releaseverify as an unprivileged user. The descriptor is
-# public metadata, so make the staged bind mount readable before verification;
-# a restrictive caller umask must not turn a valid release into a false reject.
-chmod 0644 "$STAGE_DIR/release.json"
-
 # `get.tunnex.io` deliberately serves install.sh from main while the resolver
 # selects the newest published tag. Old release source has no UI updater; do
 # not make that harmless main-before-tag interval break fresh installation.
@@ -1382,24 +1599,21 @@ if [ "$RUNNER_PAYLOAD_AVAILABLE" = true ] && [ "$HOST_KERNEL" = Linux ] &&
 fi
 
 # Verify the staged descriptor before publishing any compose or privileged code.
-run_with_loader 'Downloading the signed release verifier' docker_cli pull "ghcr.io/tunnexio/tunnex-api:${VERSION}" ||
-	die 'could not download the signed release verifier image'
-case "$(docker_cli version --format '{{.Server.Arch}}' 2>/dev/null || true)" in
-	amd64|x86_64) RELEASE_ARCH=amd64 ;;
-	arm64|aarch64) RELEASE_ARCH=arm64 ;;
-	*) die "could not determine a supported Docker server architecture for release verification" ;;
-esac
-if ! RELEASE_ENV="$(docker_cli run --rm --entrypoint releaseverify \
-	-v "$STAGE_DIR/release.json:/tmp/release.json:ro" \
-	"ghcr.io/tunnexio/tunnex-api:${VERSION}" \
-	-manifest /tmp/release.json -public-key "$TRUSTED_RELEASE_PUBLIC_KEY" \
-	-expected-source-sha "$SOURCE_REF" -platform "$RELEASE_ARCH" -print-env)"; then
-	die "signed release verification failed; refusing to publish deployment files or privileged updater code"
-fi
+verify_published_release "$STAGE_DIR"
 fi
 if [ "$DB_MODE" = external ]; then
 	grep -Fq 'TUNNEX_DATABASE_URL:' "$STAGE_DIR/tunnex.yml" && grep -Fq 'bundled-db' "$STAGE_DIR/tunnex.yml" ||
 		die 'The selected signed release does not support BYODB. Select a BYODB-capable release before installing.'
+fi
+# BYODB-UX-1 D3: a new installation checks its database before the first
+# managed file is written, so a refused server leaves nothing to clean up.
+# A signed local bundle loads its images later and checks before startup.
+if [ "$DB_MODE" = external ] && [ ! -f .env ] && [ "$LOCAL_BUNDLE" != true ]; then
+	_db_check_image=$(printf '%s\n' "$RELEASE_ENV" | sed -n 's/^TUNNEX_API_IMAGE=//p' | head -1)
+	[ -n "$_db_check_image" ] || die 'signed release verifier omitted TUNNEX_API_IMAGE'
+	run_with_loader 'Checking the PostgreSQL server before installing' \
+		run_database_check "$_db_check_image" "$STAGE_DIR" "$STAGE_DIR/tunnex.yml" ||
+		die 'The PostgreSQL server did not pass the database check (the reason is above). Nothing was installed. Fix it and run the installer again; ./install.sh --check-database repeats only the check.'
 fi
 
 # Old releases do not declare the bundled engine. Fetch its complete setup only
@@ -1474,7 +1688,7 @@ if [ "$LOCAL_BUNDLE" = true ]; then
 #!/bin/sh
 for _argument in "$@"; do
   case "$_argument" in
-    --backup|--export-key|--restore)
+    --backup|--export-key|--restore|--database-url-file|--move-database)
       _helper="$(dirname -- "$0")/tunnex-backup-helper.sh"
       [ ! -f "$_helper" ] || exec /bin/sh "$_helper" "$@" ;;
   esac
@@ -1577,6 +1791,8 @@ else
 		BOOTSTRAP_GATEWAY_HASH=$(printf '%s' "$BOOTSTRAP_GATEWAY_TOKEN" | openssl dgst -sha256 | awk '{print $NF}')
 		BOOTSTRAP_GATEWAY_NAME=quickstart-gateway
 	fi
+	# BYODB-UX-1 D2: the CA is in place before the configuration that names it.
+	[ -z "$DB_CA_FILE" ] || install_database_ca "$DB_CA_FILE"
 	cat >.env.new <<EOF
 # Tunnex deployment config — generated by install.sh. Safe to edit these values; do NOT hand-edit
 # tunnex.yml. Upgrade through the dashboard or run ./upgrade.sh on this host.
@@ -1629,6 +1845,13 @@ EOF
 		    -e 's|^TUNNEX_HOST_UPGRADE_STATUS_SOURCE=.*$|TUNNEX_HOST_UPGRADE_STATUS_SOURCE=tunnex_host_upgrade_status|' \
 		    .env.new >.env.portable
 		mv .env.portable .env.new
+	fi
+	# BYODB-UX-1 D12: an external database leaves no bundled database password
+	# or URL behind. Older signed releases still require them in tunnex.yml.
+	if [ "$DB_MODE" = external ] && ! grep -Eq '(DATABASE_URL|POSTGRES_PASSWORD):\?' tunnex.yml; then
+		sed -e '/^POSTGRES_USER=/d' -e '/^POSTGRES_PASSWORD=/d' -e '/^POSTGRES_DB=/d' -e '/^DATABASE_URL=/d' \
+			.env.new >.env.external
+		mv .env.external .env.new
 	fi
 	mv .env.new .env # atomic swap — the .env is never observed half-written
 fi
@@ -1723,7 +1946,11 @@ else
     success 'Signed release verified; images pinned by digest.'
 fi
 if [ "$DB_MODE" = external ]; then
-	run_with_loader 'Checking private PostgreSQL from the Tunnex Server network' tunnex_compose run --rm --no-deps --entrypoint preflight api --database-only ||
+	# The installed configuration, from the Tunnex Server network: the mounted
+	# CA must be readable by the API user. The full check when the release has it.
+	_db_installed_check=--database-only
+	! grep -Fq 'preflight --database-check' tunnex.yml || _db_installed_check=--database-check
+	run_with_loader 'Checking private PostgreSQL from the Tunnex Server network' tunnex_compose run --rm --no-deps --entrypoint preflight api "$_db_installed_check" ||
 		die 'External database preflight failed; Tunnex Server was not started. Fix the installed database configuration and rerun.'
 fi
 if [ "$GATEWAY_PLACEMENT" = separate ]; then

@@ -7,7 +7,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(CDPATH= cd -- "$(mktemp -d)" && pwd -P)
-trap 'rm -rf "${TMP:?}"' EXIT HUP INT TERM
+trap 'chmod -R u+w "${TMP:?}" 2>/dev/null; rm -rf "${TMP:?}"' EXIT HUP INT TERM
 fail() { echo "backup contract: $*" >&2; exit 1; }
 
 MASTER_KEY_VALUE='S0VZLW5ldmVyLXByaW50ZWQtb3Itc3RvcmVkLWhlcmUhISE='
@@ -25,7 +25,24 @@ printf '%s\n' "$*" >>"$MOCK_DOCKER_LOG"
 # The databases of the fake postgres service, one name per line.
 dbs="$MOCK_PG"
 has_db() { grep -Fxq "$1" "$dbs"; }
+# BYODB-UX-1: what a one-off API container saw. The URL arrives in the
+# environment of the compose process, never as an argument.
+seen() { printf '%s url=%s tls=%s\n' "$1" "${TUNNEX_DATABASE_URL:-installed}" "${TUNNEX_DATABASE_TLS_SOURCE:-installed}" >>"$MOCK_DOCKER_LOG.seen"; }
+calls() { n=$(($(cat "$MOCK_DOCKER_LOG.count.$1" 2>/dev/null || echo 0) + 1)); echo "$n" >"$MOCK_DOCKER_LOG.count.$1"; echo "$n"; }
 case "$*" in
+  *' run --rm --no-deps --pull never -T --entrypoint preflight api --database-check') seen check; exit "${MOCK_DBCHECK:-0}" ;;
+  *' run --rm --no-deps --pull never -T --entrypoint preflight api --database-empty-check') seen empty; exit "${MOCK_EMPTY:-0}" ;;
+  *' run --rm --no-deps --pull never -T --entrypoint preflight api --database-verify-archive') head -c 5 | grep -Fxq PGDMP ;;
+  *' run --rm --no-deps --pull never -T --entrypoint sh api -c cat >/tmp/tunnex-restore.dump && exec preflight --database-restore /tmp/tunnex-restore.dump')
+    n=$(calls restore); seen "restore$n"
+    cat >"$MOCK_RESTORED.ext$n"
+    case "${MOCK_EXT_RESTORE:-}" in fail) exit 1 ;; fail-first) [ "$n" -gt 1 ] || exit 1 ;; esac ;;
+  *' up -d --no-deps --force-recreate --wait --wait-timeout 300 api')
+    n=$(calls recreate)
+    case "${MOCK_RECREATE:-}" in fail) exit 1 ;; fail-first) [ "$n" -gt 1 ] || exit 1 ;; esac ;;
+  'volume inspect '*) [ "${MOCK_NO_VOLUME:-}" != 1 ] ;;
+  *' up -d --no-deps --force-recreate --wait --wait-timeout 300 ai-egress') calls egress >/dev/null ;;
+  *' stop api postgres'|*' start api postgres') ;;
   'ps -a --filter '*) [ -z "${MOCK_AA_IDS:-}" ] || printf '%s\n' "$MOCK_AA_IDS" ;;
   'inspect --format '*'com.docker.compose.oneoff'*)
     for last in "$@"; do :; done
@@ -115,7 +132,8 @@ case "$*" in
   *'exec -T api wget -qO-'*) [ "${MOCK_HEALTH:-}" != fail ] ;;
   # BKP-UX-2: no cloud copy destination is set on these installations.
   *'exec -T api backupctl destination-id') echo 'No cloud copy destination is set; nothing was copied.' >&2; exit 3 ;;
-  *' stop api'|*' start api'|*' up -d --wait --wait-timeout 900'*) ;;
+  *' up -d --wait --wait-timeout 900'*) n=$(calls up); case "${MOCK_UP:-}" in fail-first) [ "$n" -gt 1 ] || exit 1 ;; esac ;;
+  *' stop api'|*' start api') ;;
   *) echo "unexpected docker call: $*" >&2; exit 97 ;;
 esac
 SH
@@ -1030,5 +1048,324 @@ run ./upgrade.sh --restore "$inst/odd dir/it's.dump" --manifest-file "$inst/odd 
 pasted=$(sed -n 's/^    \(.*--apply\)$/\1/p' "$inst/out")
 eval "set -- $pasted"
 [ "$1" = "$inst/upgrade.sh" ] && [ "$3" = "$inst/odd dir/it's.dump" ] && [ "$5" = "$inst/odd dir/it's.manifest.json" ] || fail "the printed command does not survive a paste: $pasted"
+
+# ---------------------------------------------------------------------------
+# BYODB-UX-1. The secrets of these cases must never be in an argument (the
+# docker log), the output or the index.
+OLD_URL='postgres://tunnex:old-secret@db.internal:5432/cp?sslmode=verify-full'
+NEW_URL='postgres://tunnex:new-secret@db2.internal:5432/cp?sslmode=verify-full'
+CA_PEM='-----BEGIN CERTIFICATE-----
+MIIBfixture
+-----END CERTIFICATE-----'
+no_db_secret() {
+  for leak in "$@"; do
+    [ ! -e "$leak" ] || ! grep -R -Fq -e old-secret -e new-secret -e bundled-secret "$leak" || fail "a database password reached $leak"
+  done
+}
+byodb_install() { # NAME MODE: an installation whose release has the database check
+  make_install "$1"
+  with_runner
+  mkdir -m 0700 "$inst/backups"
+  printf '%s\n' '# installed compose' '# answers preflight --database-check, --database-restore and --database-empty-check' >"$inst/tunnex.yml"
+  printf '%s\n' POSTGRES_PASSWORD=bundled-secret 'DATABASE_URL=postgres://tunnex:bundled-secret@postgres:5432/tunnex?sslmode=disable' >>"$inst/.env"
+  if [ "$2" = external ]; then
+    printf '%s\n' TUNNEX_DATABASE_MODE=external "TUNNEX_DATABASE_URL='$OLD_URL'" COMPOSE_PROFILES=external-db >>"$inst/.env"
+  else
+    printf '%s\n' TUNNEX_DATABASE_MODE=bundled "TUNNEX_DATABASE_URL=''" COMPOSE_PROFILES=bundled-db >>"$inst/.env"
+  fi
+  chmod 0600 "$inst/.env"
+  printf '%s\n' "$NEW_URL" >"$inst/new.url"; chmod 0600 "$inst/new.url"
+  printf '%s\n' "$CA_PEM" >"$inst/ca.pem"
+  : >"$log"; rm -f "$log.seen" "$log".count.*
+}
+dotenv() { sed -n "s/^$1=//p" "$inst/.env"; }
+usage_refused() {
+  # shellcheck disable=SC2086
+  if run ./upgrade.sh $1 >/dev/null 2>"$inst/err"; then fail "accepted: $1"; fi
+  grep -Fq 'usage: upgrade.sh' "$inst/err" || fail "no usage for: $1"
+}
+db_refused() { # MESSAGE COMMAND...
+  message=$1; shift
+  : >"$log"; status=0; before=$(cat "$inst/.env")
+  "$@" >"$inst/out" 2>"$inst/err" || status=$?
+  [ "$status" = 13 ] || fail "'$message': exit $status: $(cat "$inst/err")"
+  grep -Fq -- "$message" "$inst/err" && grep -Fq 'Nothing was changed.' "$inst/err" || fail "refusal said: $(cat "$inst/err")"
+  [ "$(cat "$inst/.env")" = "$before" ] || fail "'$message' changed .env"
+  ! grep -Eq ' (stop|start|up) ' "$log" || fail "'$message' touched the stack: $(cat "$log")"
+  [ ! -e "$inst/.env.database-previous" ] && [ ! -e "$inst/database-tls.next" ] || fail "'$message' left files behind"
+  no_lock "'$message' left the lock"
+  no_db_secret "$inst/out" "$inst/err" "$log" "$inst/upgrade-state"
+}
+
+# Options: the database modes take only their own options.
+byodb_install options external
+for bad in '--database-ca-file ca.pem' '--back' '--move-database' '--move-database --apply' \
+  '--move-database --back --database-url-file new.url' '--database-url-file new.url --back' \
+  '--backup --database-url-file new.url' '--restore x --manifest-file y --database-url-file new.url' \
+  '--database-url-file new.url --manifest x' '--database-url-file new.url --scheduled'; do
+  usage_refused "$bad"
+done
+
+# --- D8: --database-url-file changes the URL of an external database. -------
+byodb_install rotate external
+before=$(cat "$inst/.env")
+run ./upgrade.sh --database-url-file "$inst/new.url" >"$inst/out" 2>"$inst/err" || fail "URL change dry run: $(cat "$inst/err")"
+grep -Fq 'database check passed' "$inst/out" && grep -Fq 'dry run: nothing was changed.' "$inst/out" || fail "URL change dry run: $(cat "$inst/out")"
+grep -Fq 'Now:   host db.internal:5432, database cp' "$inst/out" && grep -Fq 'After: host db2.internal:5432, database cp' "$inst/out" || fail "dry run does not name the servers: $(cat "$inst/out")"
+grep -Fq "'$inst/upgrade.sh' --database-url-file '$inst/new.url' --apply" "$inst/out" || fail 'dry run does not print the apply command'
+grep -Fxq "check url=$NEW_URL tls=tunnex_database_tls" "$log.seen" || fail "the new URL was not checked through the environment: $(cat "$log.seen")"
+[ "$(cat "$inst/.env")" = "$before" ] && ! grep -Eq ' (stop|start|up) ' "$log" || fail 'URL change dry run changed something'
+no_db_secret "$inst/out" "$inst/err" "$log"
+db_refused 'the new URL did not pass the database check' run env MOCK_DBCHECK=1 ./upgrade.sh --database-url-file "$inst/new.url" --apply
+printf '%s\n' "$OLD_URL" >"$inst/same.url"
+db_refused 'holds the URL that is already in use' run ./upgrade.sh --database-url-file "$inst/same.url" --apply
+printf '%s\n' "postgres://tunnex:new-secret'x@db2/cp" >"$inst/bad.url"
+db_refused 'percent-encode them' run ./upgrade.sh --database-url-file "$inst/bad.url" --apply
+printf '%s\n' 'mysql://tunnex@db2/cp' >"$inst/bad.url"
+db_refused 'does not hold a PostgreSQL connection URL' run ./upgrade.sh --database-url-file "$inst/bad.url" --apply
+db_refused 'is missing, empty or not readable' run ./upgrade.sh --database-url-file "$inst/none.url" --apply
+printf 'not a certificate\n' >"$inst/bad.pem"
+db_refused 'holds no PEM certificate' run ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/bad.pem" --apply
+printf '%s\n' "$NEW_URL&sslrootcert=/etc/ssl/rds.pem" >"$inst/other-root.url"
+db_refused 'Change sslrootcert in the URL file to /etc/tunnex/database-tls/ca.crt' \
+  as_root ./upgrade.sh --database-url-file "$inst/other-root.url" --database-ca-file "$inst/ca.pem" --apply
+hold_lock backup
+status=0; before=$(cat "$inst/.env")
+run ./upgrade.sh --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 13 ] && grep -Fq 'a backup is running' "$inst/err" && [ "$(cat "$inst/.env")" = "$before" ] &&
+  [ -d "$inst/backups/.lock.d" ] || fail "URL change during a backup: $(cat "$inst/err")"
+rm -rf "${inst:?}/backups/.lock.d"
+# Apply: the new URL is written in one step, the API alone is recreated.
+: >"$log"; rm -f "$log.seen"
+run ./upgrade.sh --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || fail "URL change: $(cat "$inst/err")"
+[ "$(dotenv TUNNEX_DATABASE_URL)" = "'$NEW_URL'" ] || fail "URL after the change: $(dotenv TUNNEX_DATABASE_URL)"
+[ "$(grep -v '^TUNNEX_DATABASE_URL=' "$inst/.env")" = "$(printf '%s\n' "$before" | grep -v '^TUNNEX_DATABASE_URL=')" ] || fail 'the URL change touched other settings'
+case "$(ls -ln "$inst/.env")" in -rw-------*) ;; *) fail '.env is not 0600 after the URL change' ;; esac
+[ ! -e "$inst/.env.database-previous" ] && [ ! -e "$inst/.env.next" ] || fail 'a copy of the previous URL stayed on disk'
+check_line=$(grep -n 'entrypoint preflight api --database-check' "$log" | cut -d: -f1)
+recreate_line=$(grep -n 'up -d --no-deps --force-recreate --wait --wait-timeout 300 api$' "$log" | cut -d: -f1)
+health_line=$(grep -n 'wget -qO-' "$log" | tail -1 | cut -d: -f1)
+[ -n "$check_line" ] && [ "$check_line" -lt "$recreate_line" ] && [ "$recreate_line" -lt "$health_line" ] || fail "URL change order: $(cat "$log")"
+! grep -Eq ' (stop|start) |up -d --wait --wait-timeout 900' "$log" || fail 'the URL change restarted more than the API'
+grep -Fq 'the API is healthy with the new URL; the copy of the previous URL was deleted' "$inst/out" || fail 'success line'
+no_lock 'the URL change left the lock'
+no_db_secret "$inst/out" "$inst/err" "$log" "$inst/upgrade-state"
+# With a CA: copied for the API user only, and the URL names it.
+byodb_install rotate-ca external
+as_root ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "URL change with a CA: $(cat "$inst/err")"
+[ "$(dotenv TUNNEX_DATABASE_URL)" = "'$NEW_URL&sslrootcert=/etc/tunnex/database-tls/ca.crt'" ] || fail "sslrootcert was not added: $(dotenv TUNNEX_DATABASE_URL)"
+[ "$(dotenv TUNNEX_DATABASE_TLS_SOURCE)" = ./database-tls ] || fail 'TLS source was not set'
+cmp -s "$inst/ca.pem" "$inst/database-tls/ca.crt" || fail 'CA was not copied'
+case "$(ls -ln "$inst/database-tls/ca.crt")" in -r--------*) ;; *) fail 'CA is not 0400' ;; esac
+case "$(ls -lnd "$inst/database-tls")" in dr-x------*) ;; *) fail 'CA directory is not 0500' ;; esac
+grep -Fxq "check url=$NEW_URL&sslrootcert=/etc/tunnex/database-tls/ca.crt tls=./database-tls.next" "$log.seen" || fail "the CA was not checked before use: $(cat "$log.seen")"
+[ ! -e "$inst/database-tls.next" ] && [ ! -e "$inst/database-tls.previous" ] || fail 'CA staging left behind'
+# Docker Desktop and Colima read bind mounts as the host user: the public CA is world-readable there.
+byodb_install rotate-portable external
+printf '%s\n' TUNNEX_PORTABLE_CONTROL_PLANE=true >>"$inst/.env"
+run ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "portable URL change with a CA: $(cat "$inst/err")"
+case "$(ls -ln "$inst/database-tls/ca.crt")" in -r--r--r--*) ;; *) fail 'portable CA is not 0444' ;; esac
+chmod -R u+w "$inst/database-tls"
+byodb_install rotate-ca-again external
+as_root ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "URL change with a CA again: $(cat "$inst/err")"
+# A later change keeps the installed CA, and the new URL names it too.
+chmod -R u+w "$inst/database-tls"
+: >"$log"; rm -f "$log.seen"
+printf '%s\n' 'postgres://tunnex:new-secret@db3.internal/cp?sslmode=verify-full' >"$inst/new2.url"
+run ./upgrade.sh --database-url-file "$inst/new2.url" >"$inst/out" 2>"$inst/err" || fail "change with the installed CA: $(cat "$inst/err")"
+grep -Fxq "check url=postgres://tunnex:new-secret@db3.internal/cp?sslmode=verify-full&sslrootcert=/etc/tunnex/database-tls/ca.crt tls=./database-tls" "$log.seen" ||
+  fail "the installed CA is not named: $(cat "$log.seen")"
+db_refused 'holds the URL that is already in use' run ./upgrade.sh --database-url-file "$inst/new.url"
+# Not healthy with the new URL: the previous one comes back, and is healthy.
+byodb_install rotate-back external
+before=$(cat "$inst/.env"); status=0
+run env MOCK_RECREATE=fail-first ./upgrade.sh --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 14 ] && grep -Fq 'the previous URL is being put back' "$inst/err" && grep -Fq 'The API is healthy again with the previous URL.' "$inst/err" || fail "rollback: exit $status: $(cat "$inst/err")"
+[ "$(cat "$inst/.env")" = "$before" ] && [ ! -e "$inst/.env.database-previous" ] || fail 'the previous URL was not put back'
+[ "$(cat "$log.count.recreate")" = 2 ] || fail 'the API was not started again with the previous URL'
+no_lock 'rollback left the lock'
+no_db_secret "$inst/out" "$inst/err" "$log"
+# Only an external database, on a release that has the check.
+byodb_install rotate-bundled bundled
+db_refused 'uses the bundled database' run ./upgrade.sh --database-url-file "$inst/new.url"
+byodb_install rotate-old external
+printf '%s\n' '# installed compose' >"$inst/tunnex.yml"
+db_refused 'cannot do this. Upgrade to a newer release first' run ./upgrade.sh --database-url-file "$inst/new.url"
+byodb_install rotate-aa external
+: >"$inst/app-access.yml"
+db_refused 'App Access or Local Sharing is installed' run ./upgrade.sh --database-url-file "$inst/new.url" --apply
+
+# --- D9: restore into an external database. ----------------------------------
+byodb_install ext-restore external
+run ./upgrade.sh --backup >/dev/null 2>&1 || fail 'external backup before restore'
+dump=$(ls "$inst/backups"/*.dump); manifest="${dump%.dump}.manifest.json"
+: >"$log"
+run ./upgrade.sh --restore "$dump" --manifest-file "$manifest" >"$inst/out" 2>"$inst/err" || fail "external restore dry run: $(cat "$inst/err")"
+grep -Fq 'Target: the external PostgreSQL server, host db.internal:5432, database cp.' "$inst/out" || fail "dry run does not name the target: $(cat "$inst/out")"
+grep -Fq 'api preflight --database-verify-archive' "$log" || fail 'external dump was not verified'
+no_db_secret "$inst/out" "$inst/err" "$log"
+: >"$log"; rm -f "$log.seen" "$log".count.*
+run ./upgrade.sh --restore "$dump" --manifest-file "$manifest" --apply >"$inst/out" 2>"$inst/err" || fail "external restore: $(cat "$inst/err")"
+cmp -s "$dump" "$inst/restored.ext1" || fail 'the external database did not receive the dump on standard input'
+grep -Fxq 'restore1 url=installed tls=installed' "$log.seen" || fail "external restore did not use the installed URL: $(cat "$log.seen")"
+! grep -Eq 'exec -T postgres|DROP DATABASE|psql' "$log" || fail "external restore touched the bundled service: $(cat "$log")"
+dump_line=$(grep -n 'api preflight --database-dump' "$log" | tail -1 | cut -d: -f1)
+stop_line=$(grep -n ' stop api$' "$log" | cut -d: -f1)
+restore_line=$(grep -n 'database-restore' "$log" | cut -d: -f1)
+up_line=$(grep -n ' up -d --wait --wait-timeout 900' "$log" | cut -d: -f1)
+[ -n "$dump_line" ] && [ "$dump_line" -lt "$stop_line" ] && [ "$stop_line" -lt "$restore_line" ] && [ "$restore_line" -lt "$up_line" ] || fail "external restore order: $(cat "$log")"
+grep -Fq 'restore complete; the control plane is healthy' "$inst/out" && grep -Fq 'To undo this restore:' "$inst/out" || fail 'external restore end'
+[ "$(index last_restore_dump)" = "${dump##*/}" ] || fail 'external restore was not recorded'
+no_lock 'external restore left the lock'
+no_db_secret "$inst/out" "$inst/err" "$log" "$inst/upgrade-state"
+# The restore fails: the safety backup is restored the same way.
+: >"$log"; rm -f "$log.seen" "$log".count.*; status=0
+run env MOCK_EXT_RESTORE=fail-first ./upgrade.sh --restore "$dump" --manifest-file "$manifest" --apply >"$inst/out" 2>"$inst/err" || status=$?
+safety=$(ls -t "$inst/backups"/*-prerestore*.dump | head -1)
+[ "$status" = 13 ] && grep -Fq 'The database holds the state from before the restore again. The API is being started again.' "$inst/err" || fail "failed external restore: exit $status: $(cat "$inst/err")"
+cmp -s "$safety" "$inst/restored.ext2" || fail 'the safety backup was not restored'
+grep -Fq ' start api' "$log" || fail 'the API was not started again'
+# Both fail: the API stays stopped and the way back is named.
+: >"$log"; rm -f "$log".count.*; status=0
+run env MOCK_EXT_RESTORE=fail ./upgrade.sh --restore "$dump" --manifest-file "$manifest" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 14 ] && grep -Fq 'the safety backup could not be restored either. The API stays stopped.' "$inst/err" && ! grep -Fq ' start api' "$log" || fail "double failure: exit $status: $(cat "$inst/err")"
+# Without a safety backup, a failed restore (one transaction) changed nothing.
+: >"$log"; rm -f "$log".count.*; status=0
+run env MOCK_EXT_RESTORE=fail ./upgrade.sh --restore "$dump" --manifest-file "$manifest" --apply --no-safety-backup >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 13 ] && grep -Fq 'so the database was not changed. The API is being started again.' "$inst/err" || fail "failure without safety backup: $(cat "$inst/err")"
+no_db_secret "$inst/out" "$inst/err" "$log"
+
+# --- D10: --move-database and --move-database --back. ------------------------
+byodb_install move bundled
+before=$(cat "$inst/.env")
+run ./upgrade.sh --move-database --database-url-file "$inst/new.url" >"$inst/out" 2>"$inst/err" || fail "move dry run: $(cat "$inst/err")"
+for step in 'database check passed' 'the target database is empty' 'dry run: nothing was changed.' 'To:   host db2.internal:5432, database cp' \
+  '1. A verified backup of the bundled database' '2. The API is stopped.' '3. The backup is restored into the target' \
+  '4. The bundled PostgreSQL is stopped. Its data volume is kept untouched.' 'TUNNEX_DATABASE_MODE=external' '6. The control plane is started' \
+  "'$inst/upgrade.sh' --move-database --database-url-file '$inst/new.url' --apply" '--move-database --back --apply returns to the bundled database'; do
+  grep -Fq -- "$step" "$inst/out" || fail "move dry run does not list: $step"
+done
+grep -Fxq "empty url=$NEW_URL tls=tunnex_database_tls" "$log.seen" || fail "emptiness was not checked on the target: $(cat "$log.seen")"
+[ "$(cat "$inst/.env")" = "$before" ] && ! grep -Eq ' (stop|start|up) |pg_dump' "$log" || fail 'move dry run changed something'
+no_db_secret "$inst/out" "$inst/err" "$log"
+db_refused 'the target database is not empty' run env MOCK_EMPTY=1 ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply
+db_refused 'could not be checked' run env MOCK_EMPTY=3 ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply
+db_refused 'the new URL did not pass the database check' run env MOCK_DBCHECK=1 ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply
+db_refused 'the API is not running' run env MOCK_API_LABELS="tunnex|$inst|false|" ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply
+# Apply.
+: >"$log"; rm -f "$log.seen" "$log".count.*
+run ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || fail "move: $(cat "$inst/err")"
+[ "$(cat "$inst/restored.ext1")" = PGDMP-test-backup ] || fail 'the target did not receive the bundled dump'
+[ -z "$(ls -A "$inst/backups" | grep -v -e '^tunnex-' -e '^\.lock')" ] || fail "the final move dump was left behind: $(ls -A "$inst/backups")"
+grep -Fxq "restore1 url=$NEW_URL tls=tunnex_database_tls" "$log.seen" || fail "the backup was not restored into the target: $(cat "$log.seen")"
+[ "$(dotenv TUNNEX_DATABASE_MODE)" = external ] && [ "$(dotenv TUNNEX_DATABASE_URL)" = "'$NEW_URL'" ] &&
+  [ "$(dotenv COMPOSE_PROFILES)" = external-db ] && [ "$(dotenv TUNNEX_DATABASE_BUNDLED_RETAINED)" = true ] ||
+  fail "move did not switch .env: $(grep -v PASSWORD "$inst/.env")"
+[ "$(dotenv POSTGRES_PASSWORD)" = bundled-secret ] || fail 'the bundled password, needed by --back, was not kept'
+case "$(ls -ln "$inst/.env")" in -rw-------*) ;; *) fail '.env is not 0600 after the move' ;; esac
+[ ! -e "$inst/.env.database-previous" ] || fail 'move left the previous .env'
+# The verified backup is taken with the API running; what moves is a dump
+# taken after it stopped, so nothing written in between is left behind.
+dump_line=$(grep -n 'pg_dump' "$log" | head -1 | cut -d: -f1); stop_line=$(grep -n ' stop api$' "$log" | cut -d: -f1)
+final_line=$(grep -n 'pg_dump' "$log" | tail -1 | cut -d: -f1); final_check_line=$(grep -n 'pg_restore --list' "$log" | tail -1 | cut -d: -f1)
+restore_line=$(grep -n 'database-restore' "$log" | cut -d: -f1); pg_stop_line=$(grep -n ' stop api postgres$' "$log" | cut -d: -f1)
+up_line=$(grep -n ' up -d --wait --wait-timeout 900' "$log" | cut -d: -f1); health_line=$(grep -n 'wget -qO-' "$log" | tail -1 | cut -d: -f1)
+[ "$dump_line" -lt "$stop_line" ] && [ "$stop_line" -lt "$final_line" ] && [ "$final_line" -lt "$final_check_line" ] &&
+  [ "$final_check_line" -lt "$restore_line" ] && [ "$restore_line" -lt "$pg_stop_line" ] &&
+  [ "$pg_stop_line" -lt "$up_line" ] && [ "$up_line" -lt "$health_line" ] || fail "move order: $(cat "$log")"
+! grep -Eq 'down|volume rm|DROP DATABASE' "$log" || fail 'the move touched the bundled data'
+grep -Fq 'database move complete' "$inst/out" && grep -Fq 'The bundled database volume is kept untouched.' "$inst/out" || fail 'move end'
+no_lock 'move left the lock'
+no_db_secret "$inst/out" "$inst/err" "$log" "$inst/upgrade-state"
+db_refused 'already uses an external database' run ./upgrade.sh --move-database --database-url-file "$inst/new.url"
+# --back: dry run says what is not carried back; apply returns to bundled.
+: >"$log"
+run ./upgrade.sh --move-database --back >"$inst/out" 2>"$inst/err" || fail "back dry run: $(cat "$inst/err")"
+grep -Fq 'Everything changed since the move is NOT carried back.' "$inst/out" && grep -Fq "'$inst/upgrade.sh' --move-database --back --apply" "$inst/out" || fail "back dry run: $(cat "$inst/out")"
+! grep -Eq ' (stop|start|up) ' "$log" || fail 'back dry run changed something'
+db_refused 'the data volume of the bundled database is not on this server' run env MOCK_NO_VOLUME=1 ./upgrade.sh --move-database --back --apply
+: >"$log"; rm -f "$log.seen" "$log".count.*
+run ./upgrade.sh --move-database --back --apply >"$inst/out" 2>"$inst/err" || fail "back: $(cat "$inst/err")"
+[ "$(dotenv TUNNEX_DATABASE_MODE)" = bundled ] && [ "$(dotenv TUNNEX_DATABASE_URL)" = "''" ] && [ "$(dotenv COMPOSE_PROFILES)" = bundled-db ] &&
+  ! grep -q '^TUNNEX_DATABASE_BUNDLED_RETAINED=' "$inst/.env" || fail "back did not switch .env: $(grep -v PASSWORD "$inst/.env")"
+grep -Fq 'api preflight --database-dump' "$log" || fail 'back did not back up the external database first'
+grep -Fq -- "--restore '$inst/backups/" "$inst/out" || fail 'back does not say how to bring the newer data'
+no_db_secret "$inst/out" "$inst/err" "$log"
+db_refused 'there is no bundled database to return to' run ./upgrade.sh --move-database --back
+# The target does not come up healthy: back on the bundled database, unchanged.
+byodb_install move-fail bundled
+before=$(cat "$inst/.env"); status=0
+run env MOCK_UP=fail-first ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 14 ] && grep -Fq 'going back to the bundled database' "$inst/err" && grep -Fq 'healthy again on the bundled database' "$inst/err" &&
+  grep -Fq 'empty it before trying again' "$inst/err" || fail "unhealthy move: exit $status: $(cat "$inst/err")"
+[ "$(cat "$inst/.env")" = "$before" ] && [ ! -e "$inst/.env.database-previous" ] || fail 'unhealthy move did not put .env back'
+# The restore into the target fails: nothing switched, the API starts again.
+byodb_install move-restore-fail bundled
+before=$(cat "$inst/.env"); status=0
+run env MOCK_EXT_RESTORE=fail ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 13 ] && grep -Fq 'The bundled database was not changed' "$inst/err" && [ "$(cat "$inst/.env")" = "$before" ] &&
+  grep -Fq ' start api' "$log" || fail "failed move restore: exit $status: $(cat "$inst/err")"
+no_lock 'failed move left the lock'
+
+# --- The AI egress policy names the database in use (D8, D10). --------------
+with_ai() { # an AI stack whose policy an operator formatted and extended
+  printf '%s\n' '  ai-egress:' >>"$inst/tunnex.yml"
+  cat >"$inst/ai-egress-policy.json" <<JSON
+{
+  "public_https": true,
+  "endpoints": [{"host": "llm.example.com", "port": 443}],
+  "protected_hosts": ["api", "bifrost", "redis", "web", "nginx", "caddy", "ai-egress", "vpn.example.com", $1],
+  "denied_cidrs": []
+}
+JSON
+  chmod 0644 "$inst/ai-egress-policy.json"
+}
+hosts() { tr -d '\n' <"$inst/ai-egress-policy.json" | sed 's/.*"protected_hosts": *\[\([^]]*\)\].*/\1/' | tr -d ' "'; }
+byodb_install ai-rotate external
+with_ai '"db.internal"'
+run ./upgrade.sh --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || fail "URL change with AI: $(cat "$inst/err")"
+[ "$(hosts)" = 'api,bifrost,redis,web,nginx,caddy,ai-egress,vpn.example.com,db2.internal' ] || fail "protected hosts after the URL change: $(hosts)"
+grep -Fq '"endpoints": [{"host": "llm.example.com", "port": 443}],' "$inst/ai-egress-policy.json" || fail 'the policy lost its endpoints'
+case "$(ls -ln "$inst/ai-egress-policy.json")" in -rw-r--r--*) ;; *) fail 'policy is not 0644' ;; esac
+[ -z "$(ls -A "$inst" | grep 'ai-egress-policy.json.database')" ] || fail 'policy staging left behind'
+egress_line=$(grep -n 'force-recreate --wait --wait-timeout 300 ai-egress$' "$log" | cut -d: -f1)
+api_line=$(grep -n 'force-recreate --wait --wait-timeout 300 api$' "$log" | cut -d: -f1)
+[ -n "$egress_line" ] && [ "$egress_line" -lt "$api_line" ] || fail "ai-egress was not restarted before the API: $(cat "$log")"
+# Rolled back: the previous policy comes back byte for byte, and ai-egress with it.
+byodb_install ai-rotate-back external
+with_ai '"db.internal"'
+cp "$inst/ai-egress-policy.json" "$inst/policy.before"; status=0
+run env MOCK_RECREATE=fail-first ./upgrade.sh --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 14 ] && cmp -s "$inst/policy.before" "$inst/ai-egress-policy.json" || fail "policy after a rollback: $(hosts)"
+[ "$(cat "$log.count.egress")" = 2 ] || fail 'ai-egress was not restarted with the previous policy'
+# A policy without a readable protected_hosts list is refused, unchanged.
+byodb_install ai-broken external
+printf '%s\n' '  ai-egress:' >>"$inst/tunnex.yml"
+printf '{"protected_hosts": "api"}\n' >"$inst/ai-egress-policy.json"
+db_refused 'has no protected_hosts list this command can update' run ./upgrade.sh --database-url-file "$inst/new.url" --apply
+[ "$(cat "$inst/ai-egress-policy.json")" = '{"protected_hosts": "api"}' ] || fail 'a refused policy was changed'
+# The same host: nothing to change, ai-egress keeps running.
+byodb_install ai-same external
+with_ai '"db.internal"'
+printf '%s\n' 'postgres://tunnex:new-secret@DB.internal:6432/cp?sslmode=verify-full' >"$inst/same-host.url"
+run ./upgrade.sh --database-url-file "$inst/same-host.url" --apply >"$inst/out" 2>"$inst/err" || fail "same-host change: $(cat "$inst/err")"
+! grep -Fq 'ai-egress' "$log" && [ "$(hosts)" = 'api,bifrost,redis,web,nginx,caddy,ai-egress,vpn.example.com,db.internal' ] || fail 'a same-host change rewrote the policy'
+# Move: postgres -> the external host; back: the external host -> postgres.
+byodb_install ai-move bundled
+with_ai '"postgres"'
+run ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || fail "move with AI: $(cat "$inst/err")"
+[ "$(hosts)" = 'api,bifrost,redis,web,nginx,caddy,ai-egress,vpn.example.com,db2.internal' ] || fail "protected hosts after the move: $(hosts)"
+grep -Fq 'force-recreate --wait --wait-timeout 300 ai-egress' "$log" || fail 'ai-egress was not restarted after the move'
+: >"$log"
+run ./upgrade.sh --move-database --back --apply >"$inst/out" 2>"$inst/err" || fail "back with AI: $(cat "$inst/err")"
+[ "$(hosts)" = 'api,bifrost,redis,web,nginx,caddy,ai-egress,vpn.example.com,postgres' ] || fail "protected hosts after --back: $(hosts)"
+grep -Fq 'force-recreate --wait --wait-timeout 300 ai-egress' "$log" || fail 'ai-egress was not restarted after --back'
+# A move that does not come up healthy puts the policy back too.
+byodb_install ai-move-fail bundled
+with_ai '"postgres"'
+cp "$inst/ai-egress-policy.json" "$inst/policy.before"; status=0
+run env MOCK_UP=fail-first ./upgrade.sh --move-database --database-url-file "$inst/new.url" --apply >"$inst/out" 2>"$inst/err" || status=$?
+[ "$status" = 14 ] && cmp -s "$inst/policy.before" "$inst/ai-egress-policy.json" || fail "policy after an unhealthy move: $(hosts)"
+no_db_secret "$inst/out" "$inst/err" "$log" "$inst/ai-egress-policy.json"
 
 echo 'backup contract passed'

@@ -45,7 +45,8 @@
 // SESSION POOLING IS REQUIRED. Advisory locks are per-SESSION, so a transaction-pooling proxy (pgbouncer in
 // transaction mode, RDS Proxy) hands the lock's server connection back after the statement and EVERY replica wins
 // the lock permanently — N leaders, silently, in a topology operators are commonly advised to adopt for connection
-// limits. ConfirmSessionPooling refuses to lead when that cannot be ruled out.
+// limits. The shared detector (internal/dbpooling, also used by the database preflight) refuses to lead when
+// that cannot be ruled out, and BYODB-UX-1 D4 turns the refusal into an Alert through OnPooling.
 //
 // HONEST LIMIT (the fourth such sentence in the S11 paper): after a leader dies, a follower takes over
 // within RetryInterval plus however long Postgres takes to notice the dead connection. With the default
@@ -58,12 +59,16 @@ package leader
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/tunnexio/tunnex/apps/api/internal/dbcheck"
+	"github.com/tunnexio/tunnex/apps/api/internal/dbpooling"
 )
 
 // RetryInterval is how often a follower re-attempts acquisition. It bounds the failover gap.
@@ -92,6 +97,60 @@ type Elector struct {
 	// check called pg_backend_pid() through the pool and was therefore asking about the wrong session entirely.
 	// Storing the pid makes the confirmation a question about the lock we actually hold.
 	leaderPID atomic.Int32
+
+	// state is what this replica last learned (BYODB-UX-1 D5): see State.
+	state atomic.Value
+	// OnPooling, when set, is told what a campaign learned about the database connection: true when
+	// leadership was refused because the connection uses transaction pooling, false when a persistent
+	// session was confirmed. A campaign that learned nothing (lock held elsewhere, probe failed) does not
+	// call it. It is called again only when the answer changes or the previous call failed. Set before Run.
+	OnPooling       func(ctx context.Context, transaction bool) error
+	reportedPooling atomic.Int32 // 0 nothing reported, 1 session, 2 transaction
+}
+
+// State is this replica's scheduler state.
+type State string
+
+const (
+	StateStarting           State = "starting"
+	StateLeading            State = "leading"
+	StateFollowing          State = "following"
+	StatePausedTransactions State = "paused_transaction_pooling"
+	StateDatabaseError      State = "database_unavailable"
+)
+
+// State reports what this replica last learned. Like IsLeader it is a status, not an authorization.
+func (e *Elector) State() State {
+	if v, ok := e.state.Load().(State); ok {
+		return v
+	}
+	return StateStarting
+}
+
+func (e *Elector) setState(s State) { e.state.Store(s) }
+
+// reportPooling calls OnPooling when the answer changed or the previous report failed.
+func (e *Elector) reportPooling(log *slog.Logger, transaction bool) {
+	if e.OnPooling == nil {
+		return
+	}
+	want := int32(1)
+	if transaction {
+		want = 2
+	}
+	if e.reportedPooling.Load() == want {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.OnPooling(ctx, transaction); err != nil {
+		e.reportedPooling.Store(0)
+		if log != nil {
+			log.Warn("leader_pooling_report_failed", "error", dbcheck.SafeError(err))
+		}
+		return
+	}
+	e.reportedPooling.Store(want)
 }
 
 // WithLeaderSession runs fn only while the exact dedicated PostgreSQL session
@@ -187,8 +246,14 @@ func (e *Elector) Run(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger)
 		if ctx.Err() != nil {
 			return
 		}
-		if err := e.campaign(ctx, pool, log); err != nil && ctx.Err() == nil && log != nil {
-			log.Warn("leader_campaign_error", "error", err.Error(), "retry_in", RetryInterval.String())
+		if err := e.campaign(ctx, pool, log); err != nil && ctx.Err() == nil {
+			if !errors.Is(err, dbpooling.ErrTransactionPooling) {
+				e.setState(StateDatabaseError)
+			}
+			if log != nil {
+				// BYODB-UX-1 D7: a driver error names the database host, user and database; never log it raw.
+				log.Warn("leader_campaign_error", "error", campaignError(err), "retry_in", RetryInterval.String())
+			}
 		}
 		// Leadership lost (or never acquired) — always drop the flag before sleeping, so a replica that
 		// lost its DB connection stops ticking immediately rather than at the next successful campaign.
@@ -222,6 +287,7 @@ func (e *Elector) campaign(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 		return err
 	}
 	if !got {
+		e.setState(StateFollowing)
 		return nil // someone else leads; the caller sleeps and retries
 	}
 
@@ -230,18 +296,24 @@ func (e *Elector) campaign(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 	// this lock permanently and the mechanism silently reports N leaders — in a topology operators are routinely
 	// advised to adopt for connection limits. Refusing to lead when we cannot rule that out is the same
 	// refuse-loudly discipline as everything else in this product: an unsafe mechanism must not run quietly.
-	if err := confirmSessionPooling(ctx, conn); err != nil {
+	if mode, err := e.confirmSessionPooling(ctx, pool, conn); err != nil {
 		e.unlock(conn, log, "session_pooling_unconfirmed")
-		if log != nil {
-			log.Error("leader_refusing_transaction_pooling",
-				"error", err.Error(),
-				"consequence", "NOT claiming scheduler leadership. Advisory locks are per-session, so under "+
-					"transaction-mode pooling every replica would win this lock and all of them would tick — "+
-					"double hub promotion and double CRL rebuild.",
-				"remedy", "point the control plane at Postgres directly, or configure the proxy for SESSION pooling")
+		if mode == dbpooling.Transaction {
+			e.setState(StatePausedTransactions)
+			if log != nil {
+				log.Error("leader_refusing_transaction_pooling",
+					"error", err.Error(),
+					"consequence", "NOT claiming scheduler leadership. Advisory locks are per-session, so under "+
+						"transaction-mode pooling every replica would win this lock and all of them would tick — "+
+						"double hub promotion and double CRL rebuild.",
+					"remedy", dbpooling.Fix)
+			}
+			e.reportPooling(log, true)
+			return err
 		}
-		return errors.New("session-level pooling could not be confirmed; refusing scheduler leadership")
+		return fmt.Errorf("session-level pooling could not be confirmed; refusing scheduler leadership: %w", err)
 	}
+	e.reportPooling(log, false)
 
 	// Capture the lock-holding backend's pid so ConfirmLeader can ask about THIS session (see Elector.leaderPID).
 	var pid int32
@@ -256,6 +328,7 @@ func (e *Elector) campaign(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 	e.leaderConn = conn
 	e.sessionMu.Unlock()
 	e.leading.Store(true)
+	e.setState(StateLeading)
 	if log != nil {
 		log.Info("leader_acquired", "key", SchedulerLockKey, "backend_pid", pid)
 	}
@@ -294,6 +367,11 @@ func (e *Elector) campaign(ctx context.Context, pool *pgxpool.Pool, log *slog.Lo
 				return err // connection dead → leadership lost → Postgres has freed the lock
 			}
 			e.sessionMu.Unlock()
+			// A session report that failed is retried while leading, so a pause alert cannot stay open
+			// while scheduled work runs (BYODB-UX-1 D4).
+			if e.reportedPooling.Load() == 0 {
+				e.reportPooling(log, false)
+			}
 		}
 	}
 }
@@ -315,7 +393,7 @@ func (e *Elector) unlock(conn *pgxpool.Conn, log *slog.Logger, reason string) {
 	if err := conn.QueryRow(ctx, "SELECT pg_advisory_unlock($1)", SchedulerLockKey).Scan(&released); err != nil {
 		if log != nil {
 			log.Error("leader_unlock_failed",
-				"key", SchedulerLockKey, "reason", reason, "error", err.Error(),
+				"key", SchedulerLockKey, "reason", reason, "error", dbcheck.SafeError(err),
 				"consequence", "the advisory lock may still be held by this connection's session; releasing the "+
 					"connection to the pool does NOT free it, so scheduler leadership can be stranded until this "+
 					"connection is recycled or the process exits")
@@ -334,30 +412,29 @@ func (e *Elector) unlock(conn *pgxpool.Conn, log *slog.Logger, reason string) {
 	}
 }
 
-// confirmSessionPooling checks that this connection is a real, persistent PostgreSQL session rather than a
-// transaction-scoped borrow from a pooling proxy.
-//
-// The test is direct rather than heuristic: set a SESSION-level parameter, then read it back on what should be the
-// same session. Under transaction pooling the second statement can land on a different server connection and the
-// value is gone. It cannot detect every proxy configuration — a proxy in session mode is indistinguishable from a
-// direct connection, which is correct, because in session mode the mechanism is sound.
+// campaignError is the loggable form of a campaign error: the leader's own sentences as they are, any
+// driver error redacted.
+func campaignError(err error) string {
+	if errors.Is(err, dbpooling.ErrTransactionPooling) {
+		return err.Error()
+	}
+	return dbcheck.SafeError(err)
+}
+
+// confirmSessionPooling checks that the lock-holding connection is a real, persistent PostgreSQL session rather
+// than a transaction-scoped borrow from a pooling proxy, with the detector the database preflight also uses
+// (internal/dbpooling). A second pool connection, when one is free within a second, lets the detector also
+// catch a pooler that hands this session's backend to another client.
 //
 // This runs while the advisory lock is HELD, so it is a check on the very session that holds it.
-func confirmSessionPooling(ctx context.Context, conn *pgxpool.Conn) error {
-	const marker = "tunnex_leader_session_probe"
-	// set_config rather than SET: PostgreSQL's SET does not accept bind parameters, so the parameterised form is a
-	// syntax error — which the integration test caught as "never acquired leadership" rather than as a probe bug.
-	if _, err := conn.Exec(ctx, "SELECT set_config('application_name', $1, false)", marker); err != nil {
-		return err
+func (e *Elector) confirmSessionPooling(ctx context.Context, pool *pgxpool.Pool, conn *pgxpool.Conn) (dbpooling.Mode, error) {
+	var other dbpooling.Querier
+	acqCtx, cancel := context.WithTimeout(ctx, time.Second)
+	second, err := pool.Acquire(acqCtx)
+	cancel()
+	if err == nil {
+		defer second.Release()
+		other = second
 	}
-	var got string
-	if err := conn.QueryRow(ctx, "SHOW application_name").Scan(&got); err != nil {
-		return err
-	}
-	if got != marker {
-		return errors.New("a SESSION-level setting did not survive to the next statement, which means this " +
-			"connection is not a persistent session (transaction-mode pooling): advisory locks cannot elect a " +
-			"single leader through it")
-	}
-	return nil
+	return dbpooling.Probe(ctx, conn, other)
 }

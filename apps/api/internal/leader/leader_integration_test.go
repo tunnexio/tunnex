@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -255,5 +256,104 @@ func TestLeadershipIsConfirmedAgainstPGLOCKS(t *testing.T) {
 		t.Errorf("after the leader stops, the advisory lock must be RELEASED IN POSTGRES, pg_locks still shows %d "+
 			"holder(s). A cleared in-process flag proves nothing: releasing the connection to the pool leaves the "+
 			"session — and its lock — intact, which strands leadership until the connection is recycled", n)
+	}
+}
+
+// BYODB-UX-1 D4, D5: through PgBouncer in transaction mode no replica leads, the state says why, and
+// OnPooling is told once; on a direct connection the leader reports a confirmed session once.
+func TestTransactionPoolingRefusesLeadershipAndReportsIt(t *testing.T) {
+	raw := os.Getenv("TUNNEX_TEST_PGBOUNCER_TRANSACTION_URL")
+	if raw == "" {
+		t.Skip("TUNNEX_TEST_PGBOUNCER_TRANSACTION_URL not set")
+	}
+	direct := testPool(t)
+	// A lock left on a pooled server connection would outlive this test; end those sessions afterwards.
+	t.Cleanup(func() {
+		_, _ = direct.Exec(context.Background(), `SELECT pg_terminate_backend(pid) FROM pg_locks
+			WHERE locktype='advisory' AND objsubid=1 AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = $1
+			AND pid <> pg_backend_pid()`, SchedulerLockKey)
+	})
+	pooled, err := pgxpool.New(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pooled.Close)
+	var mu sync.Mutex
+	var reports []bool
+	e := &Elector{OnPooling: func(_ context.Context, transaction bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		reports = append(reports, transaction)
+		return nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.Run(ctx, pooled, quiet())
+	if !waitFor(t, 10*time.Second, func() bool { return e.State() == StatePausedTransactions }) {
+		t.Fatalf("state = %s, want %s", e.State(), StatePausedTransactions)
+	}
+	if e.IsLeader() {
+		t.Fatal("led through transaction pooling")
+	}
+	mu.Lock()
+	got := append([]bool(nil), reports...)
+	mu.Unlock()
+	if len(got) != 1 || !got[0] {
+		t.Fatalf("reports = %v, want one transaction report", got)
+	}
+}
+
+func TestSessionConfirmedIsReportedOnce(t *testing.T) {
+	pool := testPool(t)
+	var mu sync.Mutex
+	var reports []bool
+	e := &Elector{OnPooling: func(_ context.Context, transaction bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		reports = append(reports, transaction)
+		return nil
+	}}
+	if e.State() != StateStarting {
+		t.Fatalf("initial state %s", e.State())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); e.Run(ctx, pool, quiet()) }()
+	if !waitFor(t, 10*time.Second, e.IsLeader) || e.State() != StateLeading {
+		t.Fatalf("state = %s, want leading", e.State())
+	}
+	follower := &Elector{}
+	fctx, fcancel := context.WithCancel(context.Background())
+	go follower.Run(fctx, pool, quiet())
+	if !waitFor(t, 5*time.Second, func() bool { return follower.State() == StateFollowing }) {
+		t.Fatalf("follower state = %s", follower.State())
+	}
+	fcancel()
+	cancel()
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reports) != 1 || reports[0] {
+		t.Fatalf("reports = %v, want one session report", reports)
+	}
+}
+
+func TestCampaignErrorsAreRedacted(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("postgres://secret_user:secret_password@127.0.0.1:1/secret_database?sslmode=disable&connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	err = pool.Ping(context.Background())
+	if err == nil {
+		t.Skip("something listens on port 1")
+	}
+	if got := campaignError(err); strings.Contains(got, "secret") || strings.Contains(got, "127.0.0.1") {
+		t.Fatalf("campaign error leaks the database identity: %q", got)
 	}
 }

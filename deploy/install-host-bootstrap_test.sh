@@ -10,7 +10,7 @@ INSTALLER="$ROOT/deploy/install.sh"
 PYTHON3=$(command -v python3 || true)
 [ -n "$PYTHON3" ] || { printf 'install host bootstrap contract: FAIL: python3 is required for the pseudo-terminal walkthrough\n' >&2; exit 1; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/tunnex-install-host-test.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
 BIN="$TMP/bin"
 mkdir -p "$BIN"
 
@@ -46,11 +46,15 @@ EOF
 # truthfully model a host with no Docker CLI until apt installs the test double.
 SYSTEM_BIN="$TMP/system-bin"
 mkdir -p "$SYSTEM_BIN"
-for tool in awk basename cat chmod cmp cp cut date dd dirname env grep head mkdir mktemp mv openssl rm sed sh shasum sleep sort stty tail tr; do
+for tool in awk basename cat chmod cmp cp cut date dd dirname env grep head ls mkdir mktemp mv openssl rm sed sh shasum sleep sort stty tail tr wc; do
 	tool_path=$(command -v "$tool" || true)
 	[ -n "$tool_path" ] && ln -s "$tool_path" "$SYSTEM_BIN/$tool"
 done
 TEST_PATH="$BIN:$SYSTEM_BIN"
+cat >"$BIN/chown" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"${TUNNEX_TEST_CHOWN_LOG:-/dev/null}"
+EOF
 cat >"$BIN/install" <<'EOF'
 #!/bin/sh
 # Package-repository writes are intentionally absorbed by this disposable stub.
@@ -87,6 +91,14 @@ YAML
 	if [ "${TUNNEX_TEST_EDGE_TRUST:-}" = 1 ]; then
 		printf '%s\n' '# TUNNEX_EDGE_TRUSTED_PROXIES' >>"$out"
 	fi
+	# BYODB-UX-1: a release whose API image has the full database check, and an
+	# older one whose tunnex.yml still requires the bundled database variables.
+	if [ "${TUNNEX_TEST_DBCHECK_MARKER:-}" = 1 ]; then
+		printf '%s\n' '# answers preflight --database-check' >>"$out"
+	fi
+	if [ "${TUNNEX_TEST_LEGACY_DB:-}" = 1 ]; then
+		printf '%s\n' '# DATABASE_URL: ${DATABASE_URL:?set by install.sh}' >>"$out"
+	fi
 	if [ "${TUNNEX_TEST_AI:-}" = 1 ]; then
 		printf '%s\n' '  bifrost:' '    image: ${TUNNEX_AI_ENGINE_IMAGE:?set by signed release verification}' >>"$out"
 	fi
@@ -122,6 +134,20 @@ info) exit 0 ;;
 version) printf 'amd64\n' ;;
 pull) exit 0 ;;
 run)
+	case " $* " in
+	*' --entrypoint preflight '*)
+		# BYODB-UX-1 D3: the one-off database check. Record its arguments and
+		# whether its URL arrived in a private file.
+		printf '%s\n' "$*" >>"${TUNNEX_TEST_DOCKER_LOG:-/dev/null}"
+		while [ "$#" -gt 0 ]; do
+			if [ "$1" = --env-file ]; then
+				case "$(ls -ln "$2")" in -rw-------*) ;; *) echo 'env file is not private' >>"${TUNNEX_TEST_DOCKER_LOG:-/dev/null}" ;; esac
+				grep -q '^TUNNEX_DATABASE_URL=postgres://' "$2" && echo 'env file holds the URL' >>"${TUNNEX_TEST_DOCKER_LOG:-/dev/null}"
+			fi
+			shift
+		done
+		exit "${TUNNEX_TEST_DBCHECK_STATUS:-0}" ;;
+	esac
 	cat <<'ENV'
 TUNNEX_API_IMAGE=ghcr.io/tunnexio/tunnex-api@sha256:test
 TUNNEX_WEB_IMAGE=ghcr.io/tunnexio/tunnex-web@sha256:test
@@ -356,6 +382,86 @@ grep -Fq "TUNNEX_DATABASE_URL='postgres://fixture:byodb-file-secret@db.internal/
 check_line=$(grep -n -- '--entrypoint preflight api --database-only' "$BYODB_LOG" | cut -d: -f1)
 start_line=$(grep -n -- 'up -d --wait' "$BYODB_LOG" | cut -d: -f1)
 [ -n "$check_line" ] && [ "$check_line" -lt "$start_line" ] || fail 'database preflight did not precede CP startup'
+# BYODB-UX-1 D12: this release does not require the bundled variables.
+! grep -Eq '^(POSTGRES_USER|POSTGRES_PASSWORD|POSTGRES_DB|DATABASE_URL)=' "$TMP/byodb-control-plane/.env" ||
+	fail 'external installation kept unused bundled database variables'
+# D3: the new installation checked the server before any compose call, with
+# the URL in a private file and the older check of a release without the full one.
+early_line=$(grep -n -- '--entrypoint preflight ghcr.io/tunnexio/tunnex-api@sha256:test --database-only$' "$BYODB_LOG" | cut -d: -f1)
+[ -n "$early_line" ] && [ "$early_line" -lt "$(grep -n -- '^compose ' "$BYODB_LOG" | head -1 | cut -d: -f1)" ] ||
+	fail "the database check did not run before the first compose call: $(cat "$BYODB_LOG")"
+grep -Fxq 'env file holds the URL' "$BYODB_LOG" && ! grep -Fq 'env file is not private' "$BYODB_LOG" || fail 'the check URL was not in a private file'
+! grep -Fq byodb-file-secret "$BYODB_LOG" || fail 'the database password reached a docker command line'
+
+# An older release still requires the bundled variables; they stay.
+PATH="$TEST_PATH" TUNNEX_TEST_DOCKER_LOG="$TMP/byodb-legacy.log" TUNNEX_TEST_LEGACY_DB=1 \
+  TUNNEX_VERSION=v9.9.9 TUNNEX_SOURCE_REF="$SOURCE_SHA" \
+  TUNNEX_PUBLIC_BASE_URL=https://preview.tunnex.test TUNNEX_TLS_MODE=terminated \
+  TUNNEX_ADMIN_EMAIL=owner@preview.tunnex.test TUNNEX_SMTP=skip \
+  TUNNEX_DATABASE_MODE=external TUNNEX_DATABASE_URL_FILE="$TMP/db-url" \
+  TUNNEX_DIR="$TMP/byodb-legacy" sh "$INSTALLER" --yes >"$TMP/byodb-legacy-output.txt"
+grep -q '^POSTGRES_PASSWORD=.' "$TMP/byodb-legacy/.env" && grep -q '^DATABASE_URL=' "$TMP/byodb-legacy/.env" ||
+	fail 'an older release lost the bundled variables its tunnex.yml requires'
+
+# D2 + D3: the CA is copied for the API user only, the URL names it, and a
+# release with the full check runs it.
+printf '%s\n' '-----BEGIN CERTIFICATE-----' 'MIIBfixture' '-----END CERTIFICATE-----' >"$TMP/db-ca.pem"
+BYODB_CA_LOG="$TMP/byodb-ca.log"
+PATH="$TEST_PATH" TUNNEX_TEST_DOCKER_LOG="$BYODB_CA_LOG" TUNNEX_TEST_CHOWN_LOG="$TMP/byodb-ca-chown.log" TUNNEX_TEST_DBCHECK_MARKER=1 \
+  TUNNEX_VERSION=v9.9.9 TUNNEX_SOURCE_REF="$SOURCE_SHA" \
+  TUNNEX_PUBLIC_BASE_URL=https://preview.tunnex.test TUNNEX_TLS_MODE=terminated \
+  TUNNEX_ADMIN_EMAIL=owner@preview.tunnex.test TUNNEX_SMTP=skip \
+  TUNNEX_DATABASE_URL_FILE="$TMP/db-url" TUNNEX_DATABASE_CA_FILE="$TMP/db-ca.pem" \
+  TUNNEX_DIR="$TMP/byodb-ca" sh "$INSTALLER" --yes >"$TMP/byodb-ca-output.txt"
+grep -Fxq "TUNNEX_DATABASE_URL='postgres://fixture:byodb-file-secret@db.internal/cp?sslmode=verify-full&sslrootcert=/etc/tunnex/database-tls/ca.crt'" "$TMP/byodb-ca/.env" ||
+	fail 'sslrootcert was not added for the copied CA'
+grep -Fxq 'TUNNEX_DATABASE_TLS_SOURCE=./database-tls' "$TMP/byodb-ca/.env" || fail 'the copied CA is not mounted'
+cmp -s "$TMP/db-ca.pem" "$TMP/byodb-ca/database-tls/ca.crt" || fail 'the CA was not copied'
+case "$(ls -ln "$TMP/byodb-ca/database-tls/ca.crt")" in -r--------*) ;; *) fail 'the CA copy is not 0400' ;; esac
+grep -Fxq -- '-R 10001:10001 database-tls' "$TMP/byodb-ca-chown.log" || fail 'the CA was not given to the API user'
+grep -Fq -- "--entrypoint preflight ghcr.io/tunnexio/tunnex-api@sha256:test --database-check" "$BYODB_CA_LOG" ||
+	fail "a release with the full check did not run it: $(cat "$BYODB_CA_LOG")"
+grep -Fq -- ':/etc/tunnex/database-tls:ro --entrypoint preflight' "$BYODB_CA_LOG" || fail 'the check did not see the CA'
+grep -Eq 'Database CA +copied to database-tls/ca.crt' "$TMP/byodb-ca-output.txt" || fail "the plan does not show the CA: $(cat "$TMP/byodb-ca-output.txt")"
+grep -Eq 'Database server +host db.internal, database cp' "$TMP/byodb-ca-output.txt" || fail 'the plan does not name the server'
+! grep -Fq byodb-file-secret "$TMP/byodb-ca-output.txt" "$BYODB_CA_LOG" || fail 'the database password leaked'
+chmod -R u+w "$TMP/byodb-ca/database-tls"
+
+# A server that fails the check: nothing is installed.
+if PATH="$TEST_PATH" TUNNEX_TEST_DOCKER_LOG="$TMP/byodb-refused.log" TUNNEX_TEST_DBCHECK_STATUS=1 \
+  TUNNEX_VERSION=v9.9.9 TUNNEX_SOURCE_REF="$SOURCE_SHA" \
+  TUNNEX_PUBLIC_BASE_URL=https://preview.tunnex.test TUNNEX_TLS_MODE=terminated \
+  TUNNEX_ADMIN_EMAIL=owner@preview.tunnex.test TUNNEX_SMTP=skip \
+  TUNNEX_DATABASE_URL_FILE="$TMP/db-url" TUNNEX_DIR="$TMP/byodb-refused" \
+  sh "$INSTALLER" --yes >"$TMP/byodb-refused-output.txt" 2>&1; then
+	fail 'a server that failed the database check was installed'
+fi
+grep -Fq 'did not pass the database check' "$TMP/byodb-refused-output.txt" || fail 'the refused check was not explained'
+[ -z "$(ls -A "$TMP/byodb-refused")" ] || fail "a refused check left files: $(ls -A "$TMP/byodb-refused")"
+! grep -q '^compose ' "$TMP/byodb-refused.log" || fail 'a refused check still reached compose'
+
+# --check-database: the same inputs, the full check, and nothing written.
+mkdir "$TMP/check-cwd"
+( cd "$TMP/check-cwd" && PATH="$TEST_PATH" TUNNEX_TEST_DOCKER_LOG="$TMP/check-only.log" TUNNEX_TEST_DBCHECK_MARKER=1 \
+  TUNNEX_VERSION=v9.9.9 TUNNEX_SOURCE_REF="$SOURCE_SHA" \
+  TUNNEX_DATABASE_URL_FILE="$TMP/db-url" TUNNEX_DATABASE_CA_FILE="$TMP/db-ca.pem" TUNNEX_DIR="$TMP/check-only" \
+  sh "$INSTALLER" --check-database >"$TMP/check-only-output.txt" 2>&1 ) || fail "--check-database failed: $(cat "$TMP/check-only-output.txt")"
+grep -Fq 'passed the database check. Nothing was installed or changed.' "$TMP/check-only-output.txt" || fail '--check-database did not say it passed'
+grep -Fq -- '--entrypoint preflight ghcr.io/tunnexio/tunnex-api@sha256:test --database-check' "$TMP/check-only.log" || fail '--check-database did not run the check'
+! grep -q '^compose ' "$TMP/check-only.log" || fail '--check-database reached compose'
+[ ! -e "$TMP/check-only" ] && [ -z "$(ls -A "$TMP/check-cwd")" ] || fail '--check-database wrote files'
+! grep -Fq byodb-file-secret "$TMP/check-only-output.txt" "$TMP/check-only.log" || fail '--check-database leaked the password'
+if ( cd "$TMP/check-cwd" && PATH="$TEST_PATH" TUNNEX_TEST_DOCKER_LOG="$TMP/check-only.log" TUNNEX_TEST_DBCHECK_STATUS=1 \
+  TUNNEX_VERSION=v9.9.9 TUNNEX_SOURCE_REF="$SOURCE_SHA" TUNNEX_DATABASE_URL_FILE="$TMP/db-url" TUNNEX_DIR="$TMP/check-only" \
+  sh "$INSTALLER" --check-database >"$TMP/check-only-output.txt" 2>&1 ); then
+	fail '--check-database passed a refused server'
+fi
+grep -Fq 'did not pass the database check' "$TMP/check-only-output.txt" && [ -z "$(ls -A "$TMP/check-cwd")" ] || fail '--check-database failure'
+if ( cd "$TMP/check-cwd" && PATH="$TEST_PATH" TUNNEX_VERSION=v9.9.9 TUNNEX_SOURCE_REF="$SOURCE_SHA" \
+  TUNNEX_DIR="$TMP/byodb-ca" TUNNEX_DATABASE_URL_FILE="$TMP/db-url" sh "$INSTALLER" --check-database >"$TMP/check-only-output.txt" 2>&1 ); then
+	fail '--check-database ran against an existing installation'
+fi
+grep -Fq 'upgrade.sh --database-url-file' "$TMP/check-only-output.txt" || fail '--check-database on an installation does not point to upgrade.sh'
 
 # Drive the actual customer path through a pseudo-terminal. Unlike the
 # environment-only fixture above, this exercises each visible question, masked

@@ -129,3 +129,69 @@ func TestBackupAlertsOnTheRealSchema(t *testing.T) {
 		t.Fatalf("ended = %d, %v", ended, err)
 	}
 }
+
+// BYODB-UX-1 D4, D6 against the real schema: the pause alert opens once and resolves; an outage is
+// claimed by one replica and recorded open and resolved in the backup alerts' organization.
+func TestDatabaseAlertsOnTheRealSchema(t *testing.T) {
+	ctx, pool := testpostgres.New(t)
+	home, operator := uuid.New(), uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO organizations(id,name,slug) VALUES($1,'home',$2)`, []any{home, "home-" + home.String()}},
+		{`INSERT INTO users(id,email,name,cp_admin) VALUES($1,$2,'u',true)`, []any{operator, operator.String() + "@example.test"}},
+		{`INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,'owner')`, []any{home, operator}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewPostgresBackupAlertStore(pool)
+	alerts := NewDatabaseAlerts(store, NewOutboxPublisher(NewPostgresOutbox(pool)))
+	config := NewConfigService(pool, nil, nil)
+	for range 2 {
+		if err := alerts.TransactionPooling(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err := config.ListOccurrences(ctx, home, EventStateFiring)
+	if err != nil || len(active) != 1 || active[0].EventKey != EventDatabaseTransactionPooling {
+		t.Fatalf("active = %+v %v", active, err)
+	}
+	if err := alerts.TransactionPooling(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := config.ListOccurrences(ctx, home, EventStateFiring); err != nil || len(active) != 0 {
+		t.Fatalf("still active = %+v %v", active, err)
+	}
+	from := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	to := from.Add(3 * time.Minute)
+	if err := alerts.Outage(ctx, from, to); err != nil {
+		t.Fatal(err)
+	}
+	// A second replica that noticed the same outage a ping later records nothing.
+	if err := alerts.Outage(ctx, from.Add(10*time.Second), to.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := config.ListOccurrences(ctx, home, EventStateResolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outages := 0
+	for _, o := range resolved {
+		if o.EventKey == EventDatabaseUnreachable {
+			outages++
+			if !strings.Contains(o.Subject, "3m 0s") {
+				t.Fatalf("subject %q", o.Subject)
+			}
+		}
+	}
+	if outages != 1 {
+		t.Fatalf("outages recorded = %d, want 1: %+v", outages, resolved)
+	}
+	// A later, separate outage is recorded.
+	if ok, err := store.ClaimDatabaseOutage(ctx, to.Add(time.Hour), to.Add(time.Hour+time.Minute)); err != nil || !ok {
+		t.Fatalf("separate outage claim = %v %v", ok, err)
+	}
+}

@@ -5921,6 +5921,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/database-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the control plane's database status (verified server administrator)
+         * @description Requires `users.cp_admin`, like the other deployment-wide settings, so an organization owner on a shared control plane never sees the database host. BYODB-UX-1 D5: bundled or external, host, port and database name (never a user name or password), PostgreSQL version, whether TLS is verified (`sslmode=verify-full` and an encrypted session), connection pooling, scheduler leadership, and this API server's pool. Read live on each request; `reachable` is false, with the fields that need the server left out, when the database cannot be reached. `/health` stays process liveness.
+         */
+        get: operations["getDatabaseStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/gateway-endpoint": {
         parameters: {
             query?: never;
@@ -11626,7 +11646,7 @@ export interface components {
         /** @enum {string} */
         AlertSeverity: "info" | "warning" | "critical";
         /** @enum {string} */
-        AlertEventKey: "agent.offline" | "agent.denial_spike" | "agent.access_expiring" | "agent.rotation_failed" | "agent.configuration_drift" | "gateway.offline" | "gateway.policy_degraded" | "site.link_down" | "ipsec.tunnel_down" | "ipsec.connection_down" | "ipsec.status_unavailable" | "device.offline" | "device.posture_blocked" | "kubernetes.connector_degraded" | "kubernetes.inventory_stale" | "kubernetes.service_unavailable" | "agent.mcp_approval_pending" | "ai_workload.static_key_expiring" | "ai.budget_threshold" | "ai.price_unknown" | "backup.failed" | "backup.overdue" | "backup.schedule_not_running" | "backup.restore_test_failed" | "backup.restored";
+        AlertEventKey: "agent.offline" | "agent.denial_spike" | "agent.access_expiring" | "agent.rotation_failed" | "agent.configuration_drift" | "gateway.offline" | "gateway.policy_degraded" | "site.link_down" | "ipsec.tunnel_down" | "ipsec.connection_down" | "ipsec.status_unavailable" | "device.offline" | "device.posture_blocked" | "kubernetes.connector_degraded" | "kubernetes.inventory_stale" | "kubernetes.service_unavailable" | "agent.mcp_approval_pending" | "ai_workload.static_key_expiring" | "ai.budget_threshold" | "ai.price_unknown" | "backup.failed" | "backup.overdue" | "backup.schedule_not_running" | "backup.restore_test_failed" | "backup.restored" | "database.transaction_pooling" | "database.unreachable";
         /** @enum {string} */
         AlertOccurrenceState: "firing" | "resolved";
         /** @enum {string} */
@@ -15712,6 +15732,46 @@ export interface components {
                 /** Format: date-time */
                 uploaded_at: string;
             };
+        };
+        /** @description BYODB-UX-1 D5. Never contains a credential or a database user name. */
+        DatabaseStatus: {
+            /**
+             * @description bundled is the PostgreSQL container installed with Tunnex; external is your own server.
+             * @enum {string}
+             */
+            mode: "bundled" | "external";
+            /** @description Host name or address from the database URL. */
+            host: string;
+            /** @description Port from the database URL; absent when the URL uses the default. */
+            port?: string;
+            /** @description Database name. */
+            database: string;
+            /** @description This API server reached the database for this answer. */
+            reachable: boolean;
+            /** @description PostgreSQL server version; absent when unreachable. */
+            server_version?: string;
+            /** @description The session is encrypted and the server certificate and host name were verified (sslmode=verify-full). */
+            tls_verified: boolean;
+            /**
+             * @description direct_or_session is a persistent session (a direct connection or session-mode pooling; the two cannot be told apart from inside a session, and both are correct). transaction is transaction-mode pooling, in which scheduled work is paused (Alert database.transaction_pooling).
+             * @enum {string}
+             */
+            pooling: "direct_or_session" | "transaction" | "unknown";
+            /**
+             * @description This API server's scheduler state. Only one API server leads; the others follow.
+             * @enum {string}
+             */
+            scheduler_state: "starting" | "leading" | "following" | "paused_transaction_pooling" | "database_unavailable";
+            /** @description Some API server currently holds scheduler leadership. */
+            scheduler_elected: boolean;
+            /** @description This API server's maximum pool size (pool_max_conns or the default). */
+            pool_max: number;
+            /** @description Pool connections in use by this API server now. */
+            connections_in_use: number;
+            /** @description Pool connections open (in use or idle) on this API server now. */
+            connections_open: number;
+            /** Format: date-time */
+            checked_at: string;
         };
         HostBackups: {
             /** @description Whether a backup can be requested from the console. False when this installation has no host runner bridge (only `schedule` and `keep` are then meaningful), and when the server says its request unit is not installed or not enabled; the server's backups are still listed in that case. */
@@ -25730,6 +25790,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostBackups"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDatabaseStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The database as this API server sees it. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseStatus"];
                 };
             };
             default: components["responses"]["Error"];
