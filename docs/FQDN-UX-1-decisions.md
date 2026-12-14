@@ -144,3 +144,26 @@ on the resources page that says only owners and admins can manage FQDN resources
   - Archive and recreate the hostname.
   - Resolver failure during a live session.
 - Then the demo for video 30.
+
+## Additions (founder, 2026-12-14: "teenoo isi pr me fix krdo")
+
+**D17 — Resolver failover (completes D11).** If the selected resolving gateway is offline (not reported within
+the existing liveness window) or revoked, another online gateway of the same site that serves the same resolver
+configuration resolves the resource, using the same DNS profile. The resource and its rules do not change. When the
+selected gateway is back, it resolves again. IPsec-resolved and application-path resources stay on their own
+gateway (unchanged). Test: two gateways in one site, the selected one goes stale, the other resolves and the grant
+stays; grace (D12) still bounds any gap.
+
+**D18 — Fewer policy pushes from the expiry (refines D2).** The expiry sent to a v17 gateway is the D12 bound rounded
+UP to the next 5-minute boundary (Unix time). The policy hash then changes at most once per 5 minutes per resource
+instead of at every refresh. A gateway that stays connected still loses the entry at the exact bound, because the
+control plane removes it then. Only a gateway cut off from the control plane can keep an entry, for at most 5 minutes
+past the bound. Test: two refreshes inside one window give the same expiry and the same hash, and the next window
+changes it.
+
+**D19 — The list agrees with enforcement on approved ranges (completes D7).** When the resources list and detail
+decide "healthy", they apply the same D1/F4 answer check as the compiler, against the site's current approved ranges.
+A resource whose active answers are all outside the ranges shows **Outside approved ranges** at once. One whose answers
+are partly outside stays healthy and lists the refused addresses. The check uses the resolver's own answer-policy
+function, not a copy. Test: approve a range, resolve, withdraw the range approval, and the list changes immediately
+without waiting for a TTL.
