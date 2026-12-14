@@ -35,7 +35,8 @@ const databaseUsage = `usage:
   preflight --database-dump                write a custom-format dump to stdout
   preflight --database-verify-archive      list the archive on stdin (offline)
   preflight --database-restore [FILE|-]    replace the role's objects with the archive (stdin by default)
-  preflight --database-empty-check [--json] exit 0 empty, 1 not empty, 2 could not check`
+  preflight --database-empty-check [--json] exit 0 empty, 1 not empty, 2 could not check
+  preflight --database-identity [--json]   schema version and installation id; exit 0, 2 could not check`
 
 type databaseEnv struct {
 	url        string
@@ -54,7 +55,7 @@ func runDatabase(ctx context.Context, args []string, env databaseEnv) int {
 	mode, rest := args[0], args[1:]
 	jsonOut := false
 	switch mode {
-	case "--database-check", "--database-empty-check":
+	case "--database-check", "--database-empty-check", "--database-identity":
 		switch {
 		case len(rest) == 0:
 		case len(rest) == 1 && rest[0] == "--json":
@@ -85,6 +86,8 @@ func runDatabase(ctx context.Context, args []string, env databaseEnv) int {
 		return databaseCheck(ctx, env, jsonOut)
 	case "--database-empty-check":
 		return databaseEmptyCheck(ctx, env, jsonOut)
+	case "--database-identity":
+		return databaseIdentity(ctx, env, jsonOut)
 	case "--database-restore":
 		path := "-"
 		if len(rest) == 1 {
@@ -144,18 +147,31 @@ func databaseCheck(ctx context.Context, env databaseEnv, jsonOut bool) int {
 func databaseEmptyCheck(ctx context.Context, env databaseEnv, jsonOut bool) int {
 	owned, err := dbcheck.OwnedRelations(ctx, env.url, env.requireTLS)
 	type result struct {
-		Empty          bool   `json:"empty"`
-		OwnedRelations int    `json:"owned_relations"`
-		Error          string `json:"error,omitempty"`
+		Empty             bool                       `json:"empty"`
+		OwnedRelations    int                        `json:"owned_relations"`
+		ForeignDependents []dbcheck.ForeignDependent `json:"foreign_dependents"`
+		Error             string                     `json:"error,omitempty"`
 	}
-	r := result{Empty: err == nil && owned == 0, OwnedRelations: owned}
+	r := result{Empty: err == nil && owned == 0, OwnedRelations: owned, ForeignDependents: []dbcheck.ForeignDependent{}}
 	message := "The database is empty: the database role owns no tables, views or sequences."
+	if err == nil && owned > 0 {
+		// A restore over this database refuses while other roles' objects depend on Tunnex objects.
+		var dependents []dbcheck.ForeignDependent
+		if dependents, err = dbcheck.ForeignDependents(ctx, env.url, env.requireTLS); err == nil && dependents != nil {
+			r.ForeignDependents = dependents
+		}
+	}
 	switch {
 	case err != nil:
+		r.Empty = false
 		r.Error = err.Error()
 		message = err.Error()
 	case owned > 0:
 		message = fmt.Sprintf("database_not_empty: the database role already owns %d tables, views or sequences; move into an empty database", owned)
+		if n := len(r.ForeignDependents); n > 0 {
+			message += fmt.Sprintf(". %d object(s) owned by other database roles depend on them (for example %s, owned by %s); a restore refuses until they are removed",
+				n, r.ForeignDependents[0].Object, r.ForeignDependents[0].Owner)
+		}
 		r.Error = message
 	}
 	if jsonOut {
@@ -172,6 +188,35 @@ func databaseEmptyCheck(ctx context.Context, env databaseEnv, jsonOut bool) int 
 		return exitUnknown
 	}
 	return exitRefused
+}
+
+func databaseIdentity(ctx context.Context, env databaseEnv, jsonOut bool) int {
+	id, err := dbcheck.ReadIdentity(ctx, env.url, env.requireTLS)
+	if err != nil {
+		if jsonOut {
+			_ = json.NewEncoder(env.stdout).Encode(map[string]string{"error": err.Error()})
+		} else {
+			fmt.Fprintln(env.stderr, err)
+		}
+		return exitUnknown
+	}
+	if jsonOut {
+		if json.NewEncoder(env.stdout).Encode(id) != nil {
+			return exitUnknown
+		}
+		return exitOK
+	}
+	switch {
+	case id.Empty:
+		fmt.Fprintln(env.stdout, "Database identity: empty (the database role owns no tables).")
+	default:
+		installation := id.InstallationID
+		if installation == "" {
+			installation = "none recorded"
+		}
+		fmt.Fprintf(env.stdout, "Database identity: schema version %d, installation id %s\n", id.SchemaVersion, installation)
+	}
+	return exitOK
 }
 
 func databaseRestore(ctx context.Context, env databaseEnv, path string) int {

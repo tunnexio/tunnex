@@ -154,6 +154,33 @@ func TestRestoreAndEmptyCheckAsAManagedRole(t *testing.T) {
 		t.Fatalf("stale=%v citext kept=%v grant kept=%v trigger kept=%v", stale, citextKept, grantKept, triggerKept)
 	}
 
+	// Another role's view on a Tunnex table: clearing would CASCADE into it, so the restore refuses, the
+	// list names it, and the clearing SQL itself refuses too (the check inside the transaction).
+	exec1(dbAdmin, "CREATE VIEW public.report AS SELECT id FROM public.t1")
+	deps, err := ForeignDependents(ctx, roleURL.String(), false)
+	if err != nil || len(deps) == 0 || !strings.Contains(deps[0].Object, "report") {
+		t.Fatalf("foreign dependents = %+v %v", deps, err)
+	}
+	if err := Restore(ctx, roleURL.String(), false, dump); err == nil || !strings.HasPrefix(err.Error(), "database_restore_refused:") {
+		t.Fatalf("restore over another role's view: %v", err)
+	}
+	tx, err := asRole.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, clearOwnedSQL); err == nil || !strings.Contains(err.Error(), "tunnex_foreign_dependents") {
+		t.Fatalf("clearing cascaded into another role's object: %v", err)
+	}
+	_ = tx.Rollback(ctx)
+	var reportKept bool
+	if err := asRole.QueryRow(ctx, "SELECT to_regclass('public.report') IS NOT NULL").Scan(&reportKept); err != nil || !reportKept {
+		t.Fatalf("another role's view was dropped: %v %v", reportKept, err)
+	}
+	exec1(dbAdmin, "DROP VIEW public.report")
+	if deps, err := ForeignDependents(ctx, roleURL.String(), false); err != nil || len(deps) != 0 {
+		t.Fatalf("own objects reported as foreign dependents: %+v %v", deps, err)
+	}
+
 	// A restore that fails part-way changes nothing: another role's table blocks one CREATE.
 	exec1(asRole, "CREATE TABLE stale (id int)")
 	exec1(asRole, "ALTER TABLE t1 RENAME TO t1_renamed")
@@ -173,6 +200,8 @@ func TestRestoreAndEmptyCheckAsAManagedRole(t *testing.T) {
 	if err := db.Up(roleURL.String()); err != nil {
 		t.Fatalf("migrate as the managed role: %v", err)
 	}
+	// Bulk data, so most of the archive is table data a truncation cuts through.
+	exec1(asRole, "CREATE TABLE bulk AS SELECT g AS id, md5(g::text) || md5((g * 7)::text) AS filler FROM generate_series(1, 200000) g")
 	full := filepath.Join(t.TempDir(), "full.dump")
 	out, err = os.Create(full)
 	if err != nil {
@@ -193,6 +222,42 @@ func TestRestoreAndEmptyCheckAsAManagedRole(t *testing.T) {
 	var schemaVersion int64
 	if err := asRole.QueryRow(ctx, "SELECT (SELECT count(*) FROM organizations)::int, (SELECT version FROM schema_migrations)").Scan(&orgs, &schemaVersion); err != nil || orgs != 0 || schemaVersion < 264 {
 		t.Fatalf("full restore: organizations=%d version=%d %v", orgs, schemaVersion, err)
+	}
+
+	id, err := ReadIdentity(ctx, roleURL.String(), false)
+	if err != nil || id.Empty || id.SchemaVersion < 265 || len(id.InstallationID) != 36 {
+		t.Fatalf("identity after restore: %+v %v", id, err)
+	}
+
+	// A backup cut short: pg_restore fails part-way through its data, and nothing reaches the database.
+	whole, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := filepath.Join(t.TempDir(), "short.dump")
+	if err := os.WriteFile(short, whole[:len(whole)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exec1(asRole, "INSERT INTO organizations(id,name,slug) VALUES (gen_random_uuid(),'kept','kept-before-short-restore')")
+	if err := Restore(ctx, roleURL.String(), false, short); err == nil {
+		t.Fatal("a truncated backup was restored")
+	}
+	if err := asRole.QueryRow(ctx, "SELECT count(*)::int FROM organizations WHERE slug = 'kept-before-short-restore'").Scan(&orgs); err != nil || orgs != 1 {
+		t.Fatalf("a failed restore changed the database: %d %v", orgs, err)
+	}
+	if after, err := ReadIdentity(ctx, roleURL.String(), false); err != nil || after != id {
+		t.Fatalf("identity changed: %+v %v", after, err)
+	}
+
+	// An empty database: the identity says so.
+	exec1(adminConn, "CREATE DATABASE "+dbName+"_empty")
+	t.Cleanup(func() {
+		_, _ = adminConn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+dbName+"_empty WITH (FORCE)")
+	})
+	emptyURL := *adminURL
+	emptyURL.Path = "/" + dbName + "_empty"
+	if id, err := ReadIdentity(ctx, emptyURL.String(), false); err != nil || !id.Empty || id.SchemaVersion != 0 || id.InstallationID != "" {
+		t.Fatalf("empty identity: %+v %v", id, err)
 	}
 
 	// Not an archive.

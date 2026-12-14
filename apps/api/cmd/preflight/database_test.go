@@ -24,7 +24,7 @@ func TestDatabaseModeUsage(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--database-check", "--yaml"}, {"--database-check", "--json", "--json"}, {"--database-only", "--json"},
-		{"--database-restore", "a", "b"}, {"--database-dump", "x"}, {"--database-unknown"},
+		{"--database-restore", "a", "b"}, {"--database-identity", "--yaml"}, {"--database-dump", "x"}, {"--database-unknown"},
 	} {
 		if code, _, stderr := runDB(t, "postgres://u:secret@127.0.0.1:1/db", args...); code != exitUsage || !strings.Contains(stderr, "usage:") {
 			t.Fatalf("%v: exit %d", args, code)
@@ -34,10 +34,10 @@ func TestDatabaseModeUsage(t *testing.T) {
 
 func TestDatabaseCheckNeverPrintsCredentials(t *testing.T) {
 	raw := "postgres://secret_user:secret_password@127.0.0.1:1/secret_db?sslmode=disable&connect_timeout=1"
-	for _, args := range [][]string{{"--database-check"}, {"--database-check", "--json"}, {"--database-empty-check"}, {"--database-empty-check", "--json"}, {"--database-only"}} {
+	for _, args := range [][]string{{"--database-check"}, {"--database-check", "--json"}, {"--database-empty-check"}, {"--database-empty-check", "--json"}, {"--database-identity"}, {"--database-identity", "--json"}, {"--database-only"}} {
 		code, stdout, stderr := runDB(t, raw, args...)
 		want := exitRefused
-		if args[0] == "--database-empty-check" {
+		if args[0] == "--database-empty-check" || args[0] == "--database-identity" {
 			want = exitUnknown // could not check, never "not empty"
 		}
 		if code != want {
@@ -83,5 +83,24 @@ func TestDatabaseCheckAgainstPostgreSQL(t *testing.T) {
 	code, _, stderr := runDB(t, raw, "--database-empty-check")
 	if code != exitRefused || !strings.HasPrefix(stderr, "database_not_empty:") {
 		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
+func TestDatabaseIdentityAgainstPostgreSQL(t *testing.T) {
+	raw := os.Getenv("TUNNEX_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("TUNNEX_TEST_DATABASE_URL not set")
+	}
+	code, stdout, _ := runDB(t, raw, "--database-identity", "--json")
+	var id struct {
+		Empty          bool    `json:"empty"`
+		SchemaVersion  int64   `json:"schema_version"`
+		InstallationID *string `json:"installation_id"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &id); err != nil || code != exitOK || id.Empty || id.SchemaVersion == 0 || id.InstallationID == nil {
+		t.Fatalf("exit %d %v: %s", code, err, stdout)
+	}
+	if code, stdout, _ := runDB(t, raw, "--database-identity"); code != exitOK || !strings.HasPrefix(stdout, "Database identity: schema version ") {
+		t.Fatalf("exit %d: %s", code, stdout)
 	}
 }

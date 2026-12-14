@@ -51,15 +51,23 @@ func TestDirectConnectionIsAPersistentSession(t *testing.T) {
 	if raw == "" {
 		t.Skip("TUNNEX_TEST_DATABASE_URL not set")
 	}
-	for _, second := range []bool{false, true} {
-		mode, err := probe(t, raw, second)
-		if err != nil || mode != Session {
-			t.Fatalf("second=%v: mode=%q err=%v, want %q", second, mode, err, Session)
-		}
+	mode, err := probe(t, raw, true)
+	if err != nil || mode != Session {
+		t.Fatalf("mode=%q err=%v, want %q", mode, err, Session)
 	}
-	// The probe leaves nothing behind on the session it used.
-	conn := connect(t, raw)
-	if _, err := Probe(context.Background(), conn, nil); err != nil {
+	// Without a second connection the answer is unknown, never a pass.
+	if mode, err := probe(t, raw, false); mode != Unknown || !errors.Is(err, ErrNoSecondConnection) {
+		t.Fatalf("one connection: mode=%q err=%v", mode, err)
+	}
+	// The probe leaves nothing behind on the session it used, and runs on the extended-protocol default
+	// connection too (its statements use the simple protocol themselves).
+	cfg, _ := pgx.ParseConfig(raw)
+	conn, err := pgx.ConnectConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := Probe(context.Background(), conn, connect(t, raw)); err != nil {
 		t.Fatal(err)
 	}
 	var left string
@@ -101,7 +109,7 @@ type failingQuerier struct{}
 func (failingQuerier) QueryRow(context.Context, string, ...any) pgx.Row { return failingRow{} }
 
 func TestProbeFailureIsUnknownNotSession(t *testing.T) {
-	mode, err := Probe(context.Background(), failingQuerier{}, nil)
+	mode, err := Probe(context.Background(), failingQuerier{}, failingQuerier{})
 	if mode != Unknown || err == nil || errors.Is(err, ErrTransactionPooling) {
 		t.Fatalf("mode=%q err=%v: a failed probe must be unknown, never a pass and never a pooling verdict", mode, err)
 	}

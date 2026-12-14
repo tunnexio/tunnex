@@ -46,6 +46,14 @@ const (
 // or replays it.
 const probeSetting = "tunnex.session_probe"
 
+// ErrNoSecondConnection: without a second client connection the check cannot catch a pooler that hands
+// this session's backend to another client, so the answer is Unknown, never a pass.
+var ErrNoSecondConnection = errors.New("pooling probe needs a second connection")
+
+// simple runs every probe statement with the simple protocol: no prepared statement, so an older
+// transaction pooler without prepared statement support still reaches a verdict.
+var simple = pgx.QueryExecModeSimpleProtocol
+
 // ErrTransactionPooling is returned with Transaction.
 var ErrTransactionPooling = errors.New("the database connection uses transaction pooling: a session setting did not stay with this connection")
 
@@ -60,13 +68,16 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// Probe reports whether primary is a persistent session. other is an optional second client connection
-// through the same path (a separate pool connection, or a second dial); with it the check also catches a
-// pooler that hands this session's backend to another client. A probe that cannot run returns Unknown with
-// the driver error, which callers must redact before logging.
+// Probe reports whether primary is a persistent session. other is a second client connection through the
+// same path (a separate pool connection, or a second dial); it is required, because the read-back on one
+// connection alone can land on the same pooled backend. Without it, or when a statement fails, the answer
+// is Unknown with an error, which callers must redact before logging.
 func Probe(ctx context.Context, primary, other Querier) (Mode, error) {
 	if primary == nil {
 		return Unknown, errors.New("pooling probe needs a connection")
+	}
+	if other == nil {
+		return Unknown, ErrNoSecondConnection
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -75,26 +86,25 @@ func Probe(ctx context.Context, primary, other Querier) (Mode, error) {
 	marker := hex.EncodeToString(raw[:])
 	var firstPID int32
 	var ignored string
-	if err := primary.QueryRow(ctx, "SELECT set_config('"+probeSetting+"', $1, false), pg_backend_pid()", marker).Scan(&ignored, &firstPID); err != nil {
+	if err := primary.QueryRow(ctx, "SELECT set_config('"+probeSetting+"', $1, false), pg_backend_pid()", simple, marker).Scan(&ignored, &firstPID); err != nil {
 		return Unknown, fmt.Errorf("pooling probe: %w", err)
 	}
 	// Clear the marker on every path, so the probe never leaves a setting on a pooled session.
 	defer func() {
-		_ = primary.QueryRow(context.WithoutCancel(ctx), "SELECT set_config('"+probeSetting+"', '', false)").Scan(&ignored)
+		_ = primary.QueryRow(context.WithoutCancel(ctx), "SELECT set_config('"+probeSetting+"', '', false)", simple).Scan(&ignored)
 	}()
-	if other != nil {
-		var seen string
-		var pid int32
-		if err := other.QueryRow(ctx, "SELECT coalesce(current_setting('"+probeSetting+"', true), ''), pg_backend_pid()").Scan(&seen, &pid); err != nil {
-			return Unknown, fmt.Errorf("pooling probe: %w", err)
-		}
-		if seen == marker {
-			return Transaction, ErrTransactionPooling
-		}
+	var seen string
+	var otherPID int32
+	if err := other.QueryRow(ctx, "SELECT coalesce(current_setting('"+probeSetting+"', true), ''), pg_backend_pid()", simple).Scan(&seen, &otherPID); err != nil {
+		return Unknown, fmt.Errorf("pooling probe: %w", err)
+	}
+	// Another client on this session's own backend, or seeing its setting, is pooling.
+	if seen == marker || otherPID == firstPID {
+		return Transaction, ErrTransactionPooling
 	}
 	var back string
 	var pid int32
-	if err := primary.QueryRow(ctx, "SELECT coalesce(current_setting('"+probeSetting+"', true), ''), pg_backend_pid()").Scan(&back, &pid); err != nil {
+	if err := primary.QueryRow(ctx, "SELECT coalesce(current_setting('"+probeSetting+"', true), ''), pg_backend_pid()", simple).Scan(&back, &pid); err != nil {
 		return Unknown, fmt.Errorf("pooling probe: %w", err)
 	}
 	if back != marker || pid != firstPID {

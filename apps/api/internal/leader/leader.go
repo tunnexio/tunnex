@@ -423,13 +423,14 @@ func campaignError(err error) string {
 
 // confirmSessionPooling checks that the lock-holding connection is a real, persistent PostgreSQL session rather
 // than a transaction-scoped borrow from a pooling proxy, with the detector the database preflight also uses
-// (internal/dbpooling). A second pool connection, when one is free within a second, lets the detector also
-// catch a pooler that hands this session's backend to another client.
+// (internal/dbpooling). A second pool connection is required: it lets the detector catch a pooler that
+// hands this session's backend to another client.
 //
 // This runs while the advisory lock is HELD, so it is a check on the very session that holds it.
 func (e *Elector) confirmSessionPooling(ctx context.Context, pool *pgxpool.Pool, conn *pgxpool.Conn) (dbpooling.Mode, error) {
 	var other dbpooling.Querier
-	acqCtx, cancel := context.WithTimeout(ctx, time.Second)
+	// Without a second connection the probe answers unknown and leadership waits for the next campaign.
+	acqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	second, err := pool.Acquire(acqCtx)
 	cancel()
 	if err == nil {

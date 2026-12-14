@@ -105,3 +105,32 @@ func TestDatabaseAlertsMigrationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// BYODB-UX-1: 0265 gives the installation a stable identity once; migrating again keeps it.
+func TestInstallationIDMigrationPostgres(t *testing.T) {
+	ctx, pool := testpostgres.NewAtVersion(t, 264)
+	dsn := pool.Config().ConnString()
+	if err := db.MigrateTo(dsn, 265); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	if err := pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key='installation_id'`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uuid.Parse(first); err != nil {
+		t.Fatalf("installation id %q: %v", first, err)
+	}
+	if err := db.MigrateTo(dsn, 264); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO system_settings(key,value) VALUES('installation_id','kept')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateTo(dsn, 265); err != nil {
+		t.Fatal(err)
+	}
+	var kept string
+	if err := pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key='installation_id'`).Scan(&kept); err != nil || kept != "kept" {
+		t.Fatalf("an existing id was replaced: %q %v", kept, err)
+	}
+}
