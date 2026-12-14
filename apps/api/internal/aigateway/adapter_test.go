@@ -766,4 +766,3 @@ func TestAnthropicBetaQueryMarker(t *testing.T) {
 		}
 	}
 }
-

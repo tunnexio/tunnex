@@ -157,6 +157,7 @@ func (s *Policies) ListAssignments(ctx context.Context, org uuid.UUID) ([]Assign
 	}
 	return out, nil
 }
+
 // auditWorkloadAdmin records an administrator's workload action against the
 // workload, enrollment key or instance itself, so the Audit Log can name it
 // (WL-UX-1 D6). auditPolicy's 'ai_policy' type named none of them.
