@@ -5,6 +5,7 @@ import { BeamDomainReadinessSettings } from "../components/BeamDomainReadinessSe
 import { AppAccessDomainsSettings } from "../components/AppAccessDomainsSettings";
 import { ServerAccessInstallationSettings } from "../components/ServerAccessInstallationSettings";
 import { BackupsSettings } from "../components/BackupsSettings";
+import { DatabaseSettings } from "../components/DatabaseSettings";
 import { AppAccessFeatureSettings } from "../components/AppAccessFeatureSettings";
 import { EmailDeliverySettings } from "../components/EmailDeliverySettings";
 import { SsoSelfLink } from "../components/SsoSelfLink";
@@ -410,6 +411,11 @@ function SettingsWorkspace() {
         {serverAdmin && active === "backups" && state.status === "authed" && (
           <SettingGroup id="backups" title="Backups" tabpanel>
             <BackupsSettings key={state.user.id} />
+          </SettingGroup>
+        )}
+        {serverAdmin && active === "database" && state.status === "authed" && (
+          <SettingGroup id="database" title="Database" tabpanel>
+            <DatabaseSettings key={state.user.id} />
           </SettingGroup>
         )}
         {org && active === "beam" && (
@@ -2139,6 +2145,7 @@ const RAIL: ReadonlyArray<{
   { id: "server-access-installation", label: "Server Access", hint: "Turn browser SSH and RDP on or off for every organization on this server. Only server administrators can change it.", serverAdminOnly: true },
   { id: "beam-serving", label: "Local Sharing domain", hint: "Measure installation DNS and TLS readiness. Only server administrators can run checks.", serverAdminOnly: true },
   { id: "backups", label: "Backups", hint: "Verified backups of this server's database: when the last one was taken, where they are kept and how to restore. Only server administrators can see them.", serverAdminOnly: true },
+  { id: "database", label: "Database", hint: "The PostgreSQL database this server uses: where it is, whether the connection is verified, and whether scheduled work can run. Only server administrators can see it.", serverAdminOnly: true },
   {
     id: "danger",
     needsOrg: true,
@@ -2162,7 +2169,7 @@ const SETTINGS_GROUP_OF: Record<string, number> = {
   network: 2,
   beam: 3,
   "ai-agents": 4,
-  "email-delivery": 5, "app-access-domains": 5, "server-access-installation": 5, "beam-serving": 5, "ai-transport": 5, backups: 5,
+  "email-delivery": 5, "app-access-domains": 5, "server-access-installation": 5, "beam-serving": 5, "ai-transport": 5, backups: 5, database: 5,
 };
 
 function SettingsRail({

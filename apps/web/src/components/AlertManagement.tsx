@@ -16,6 +16,8 @@ const labels: Record<AlertEventKey, string> = {
   // BKP-UX-3 D10: the deployment's backups, for the deployment administrators' organizations.
   "backup.failed": "Backup failed", "backup.overdue": "Backups overdue", "backup.schedule_not_running": "Backup schedule not running on the server",
   "backup.restore_test_failed": "Restore test failed", "backup.restored": "Database restored from a backup",
+  // BYODB-UX-1 D4, D6: the deployment's database, for the same organizations as the backup alerts.
+  "database.transaction_pooling": "Scheduled work paused: transaction pooling", "database.unreachable": "Database was unreachable",
 };
 const groups: Array<{ label: string; keys: AlertEventKey[] }> = [
   { label: "Gateways", keys: ["gateway.offline", "gateway.policy_degraded"] },
@@ -28,6 +30,7 @@ const groups: Array<{ label: string; keys: AlertEventKey[] }> = [
   { label: "AI workloads", keys: ["ai_workload.static_key_expiring"] },
   { label: "AI Gateway", keys: ["ai.budget_threshold", "ai.price_unknown"] },
   { label: "Backups", keys: ["backup.failed", "backup.overdue", "backup.schedule_not_running", "backup.restore_test_failed", "backup.restored"] },
+  { label: "Database", keys: ["database.transaction_pooling", "database.unreachable"] },
 ];
 const kinds: Record<AlertDestinationKind, string> = { webhook: "Webhook", slack: "Slack", teams: "Microsoft Teams", pagerduty: "PagerDuty", opsgenie: "Opsgenie", discord: "Discord", google_chat: "Google Chat", email: "Email" };
 const severities = ["info", "warning", "critical"];
