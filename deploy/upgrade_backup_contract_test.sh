@@ -166,8 +166,10 @@ try:
 except OSError:
     sys.exit(1)
 PY
+  # Only the stand-in: a symlink to the host's flock is left as it is.
+  chmod 0755 "$TMP/bin-flock/flock"
 fi
-chmod 0755 "$TMP/bin-root/id" "$TMP/bin-root/chown" "$TMP/bin-root/install" "$TMP/bin-flock/flock"
+chmod 0755 "$TMP/bin-root/id" "$TMP/bin-root/chown" "$TMP/bin-root/install"
 # The lock directory is used unless a section asks for flock.
 TUNNEX_BACKUP_LOCK=dir
 export TUNNEX_BACKUP_LOCK
