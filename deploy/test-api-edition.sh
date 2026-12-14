@@ -28,4 +28,4 @@ set -f
 # The http shard runs close to Go's 10-minute default on shared runners; the job has its own
 # timeout-minutes, so give the package room instead of failing a release on wall-clock time.
 # shellcheck disable=SC2086
-exec go test -count=1 -p 1 -timeout 30m "$@" $selected
+exec go test -count=1 -p 1 "$@" -timeout 30m $selected
