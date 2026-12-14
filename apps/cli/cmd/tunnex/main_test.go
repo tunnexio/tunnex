@@ -38,3 +38,46 @@ func TestBuildVersionLineIsOnlyBuildVersion(t *testing.T) {
 		t.Fatalf("empty build version = %q, want truthful unknown", got)
 	}
 }
+
+// CLI-UX-1 D6, D7, D11: help lists the new commands, usage errors exit 2, and
+// --help on up/down/status prints usage without touching the tunnel.
+func TestHelpListsDeviceLifecycle(t *testing.T) {
+	var out bytes.Buffer
+	writeUsage(&out)
+	for _, command := range []string{"tunnex status", "tunnex device revoke", "--gateway", "--org", "--replace"} {
+		if !strings.Contains(out.String(), command) {
+			t.Errorf("help lost %q", command)
+		}
+	}
+}
+
+func TestUsageErrorsExitTwo(t *testing.T) {
+	t.Setenv("TUNNEX_STATE_DIR", t.TempDir())
+	for _, args := range [][]string{
+		{},
+		{"nope"},
+		{"device"},
+		{"device", "rename"},
+		{"device", "create"},
+		{"device", "create", "--name"},
+		{"login", "--server", "http://cp.example.com"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr); code != 2 {
+			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, stderr.String())
+		}
+	}
+}
+
+func TestHelpFlagsDoNothing(t *testing.T) {
+	t.Setenv("TUNNEX_STATE_DIR", t.TempDir())
+	for _, args := range [][]string{{"up", "--help"}, {"down", "-h"}, {"status", "--help"}, {"device", "revoke", "--help"}, {"device", "create", "--help"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+			t.Errorf("%v: exit %d (stderr %q)", args, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String()+stderr.String(), "Usage") {
+			t.Errorf("%v: no usage printed", args)
+		}
+	}
+}

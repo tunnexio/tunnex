@@ -8,8 +8,24 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"time"
+)
+
+// Host hooks, replaced in tests.
+var (
+	geteuid        = os.Geteuid
+	lookupUserHome = func(name string) (string, error) {
+		u, err := user.Lookup(name)
+		if err != nil {
+			return "", err
+		}
+		return u.HomeDir, nil
+	}
+	chown  = os.Lchown
+	fchown = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 )
 
 // Credential is the locally-stored CLI credential (0600). The token is the
@@ -26,6 +42,11 @@ type Credential struct {
 // written 0600; the applied revision is only a restart optimization.
 
 // StateDir resolves the CLI state directory (~/.config/tunnex, XDG-aware).
+//
+// CLI-UX-1 D3: under sudo, HOME is root's, so `sudo tunnex up` used to look in
+// /root and tell the user to create a device again (spending a one-time config).
+// When running as root for a sudo user, and no directory was set explicitly,
+// the state directory is that user's.
 func StateDir() (string, error) {
 	if v := os.Getenv("TUNNEX_STATE_DIR"); v != "" {
 		return v, nil
@@ -36,9 +57,53 @@ func StateDir() (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if h, ok := sudoUserHome(); ok {
+			home = h
+		}
 		base = filepath.Join(home, ".config")
 	}
 	return filepath.Join(base, "tunnex"), nil
+}
+
+// sudoUserHome is the invoking user's home when this process is root through
+// sudo and no state location was given explicitly.
+func sudoUserHome() (string, bool) {
+	if geteuid() != 0 || os.Getenv("TUNNEX_STATE_DIR") != "" || os.Getenv("XDG_CONFIG_HOME") != "" {
+		return "", false
+	}
+	name := os.Getenv("SUDO_USER")
+	if name == "" || name == "root" {
+		return "", false
+	}
+	home, err := lookupUserHome(name)
+	if err != nil || home == "" {
+		return "", false
+	}
+	return home, true
+}
+
+// sudoOwner is the uid/gid files must be given back to when they are written
+// into a sudo user's state directory.
+func sudoOwner() (int, int, bool) {
+	if _, ok := sudoUserHome(); !ok {
+		return 0, 0, false
+	}
+	uid, err1 := strconv.Atoi(os.Getenv("SUDO_UID"))
+	gid, err2 := strconv.Atoi(os.Getenv("SUDO_GID"))
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return uid, gid, true
+}
+
+// giveBackDir hands a directory created under sudo back to the invoking user,
+// so the next run without sudo can use it. Lchown: never follows a symlink.
+func giveBackDir(path string) error {
+	uid, gid, ok := sudoOwner()
+	if !ok {
+		return nil
+	}
+	return chown(path, uid, gid)
 }
 
 func credentialPath() (string, error) {
@@ -49,13 +114,28 @@ func credentialPath() (string, error) {
 	return filepath.Join(dir, "credential.json"), nil
 }
 
-// ConfigPath is where the WireGuard device config lives (0600).
+// ConfigPath is where the WireGuard device config lives (0600). CLI-UX-1 D4:
+// wg-quick names the interface after the file, so the file is tunnex.conf.
 func ConfigPath() (string, error) {
+	return statePath("tunnex.conf")
+}
+
+// legacyConfigPath is the file older CLIs wrote (interface "device").
+func legacyConfigPath() (string, error) {
+	return statePath("device.conf")
+}
+
+// deviceMetaPath holds the created device's identity (no key material).
+func deviceMetaPath() (string, error) {
+	return statePath("device.json")
+}
+
+func statePath(name string) (string, error) {
 	dir, err := StateDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "device.conf"), nil
+	return filepath.Join(dir, name), nil
 }
 
 // WriteFileAtomic0600 writes data to path with 0600 permissions via a same-dir
@@ -63,8 +143,20 @@ func ConfigPath() (string, error) {
 // looser permissions (the browser's ~/Downloads drop is the anti-pattern).
 func WriteFileAtomic0600(path string, data []byte) error {
 	dir := filepath.Dir(path)
+	var created []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); err == nil || filepath.Dir(d) == d || len(created) == 2 {
+			break
+		}
+		created = append(created, d)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	for _, d := range created {
+		if err := giveBackDir(d); err != nil {
+			return err
+		}
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
@@ -75,6 +167,14 @@ func WriteFileAtomic0600(path string, data []byte) error {
 	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return err
+	}
+	// Ownership is set on the open file before the rename, never by path
+	// afterwards: a path-based chown as root would follow a symlink swapped in.
+	if uid, gid, ok := sudoOwner(); ok {
+		if err := fchown(tmp, uid, gid); err != nil {
+			tmp.Close()
+			return err
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
