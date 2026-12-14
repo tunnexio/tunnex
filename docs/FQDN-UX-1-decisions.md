@@ -26,25 +26,33 @@ that test kept.
 ### Security
 
 **D1 — Answers can never point at Tunnex's own addresses (C1).** Before an answer is accepted, refuse any address in
-the device pool, gateway tunnel addresses, pool VIPs and the control plane's own addresses, in addition to today's
-refused ranges (metadata, loopback, link-local, CGNAT, multicast). Then apply F4: an answer outside the site's
-approved routed ranges is dropped. If every answer is dropped the resource state is **Outside approved ranges**, with
+the device pool (the organization's assigned device addresses), gateway WireGuard tunnel addresses and pool VIPs, in
+addition to today's refused ranges (metadata, loopback, link-local, CGNAT, multicast). Then apply F4: an answer
+outside the site's approved routed ranges is dropped. For a resource on the AWS IPsec application path the approved
+ranges are that connection's remote prefixes (`ipsec_aws_remote_prefixes`), as today; that path is not changed. If every answer is dropped the resource state is **Outside approved ranges**, with
 the dropped addresses listed. Where: `fqdnresolver/lifecycle.go` answer filter, `policy/compiler.go` allow emission
-(defence in depth: the compiler re-checks). Test: a record pointing at a device tunnel IP and at an address outside
-the routed ranges compiles no allow and shows the state.
+(defence in depth: the compiler re-checks). Tests: a record pointing at a device tunnel IP, and one at an address
+outside the routed ranges, compile no allow and show the state; an IPsec-path answer inside the remote prefixes is
+still accepted.
 
 **D2 — A gateway cut off from the control plane does not keep FQDN allows forever (C2).** FQDN-managed allow entries
-carry an expiry (the generation's resolved_at + effective TTL + the F2 grace). The gateway agent drops an expired
-FQDN-managed entry and keeps every other entry. An agent too old to know the field keeps today's behaviour; the
-console's existing agent-version notice covers it. Where: `policyspec.AllowEntry`, `apps/node` policy apply. Test:
-agent unit test, expired entry removed, non-FQDN entry kept; policy hash includes the field.
+carry an expiry: the D12 bound (the generation's last successful resolve + effective TTL, never more than 5 minutes
+past a failure), so the gateway and the control plane withdraw at the same time. The gateway agent drops an expired
+FQDN-managed entry and keeps every other entry.
+
+Upgrade safety comes first, because the demo and walk gateways run agent 0.1.61. The control plane serves one policy
+version to all agents and the hash covers the version (`policyspec/hash.go`, A-4). So the expiry field is emitted
+only when the gateway reports a `max_policy_version` that knows it (the same gate records profiles use,
+`fqdnresources/resolver_static.go:199-207`), and it is omitted from the wire and the hash otherwise. Test: an
+old-version agent receives a byte-identical policy and hash; a new agent drops an expired entry and keeps the
+others. The same rule (gated, byte-identical for old agents) applies to any new compiler output from D9, D10 and D11.
 
 ### Flows that cannot be undone
 
 **D3 — Archive instead of delete (A1, F1).** Delete on a resource with history archives it: it disappears from
 lists and pickers, compiles nothing, stops resolving, and frees the hostname (`UNIQUE(org_id,fqdn)` becomes unique
 among non-archived rows). History stays readable from the audit log. A resource still used by a rule is refused with
-the rules named, as today. Migration: next free number at merge time (0263 if #168 is merged first).
+the rules named, as today. Migration: written after this branch is rebased onto main with #168 merged, so it takes the number after #168's 0262.
 
 **D4 — Editing after the first resolve (A2).** Changing hostname, ports or resolving gateway withdraws the active
 generation and starts a new one, after the existing impact preview (which lists the rules that change). No rule
@@ -76,7 +84,9 @@ separate DNS rule is needed, the same as for a forwarding profile.
 
 **D10 — Split-tunnel route to the answers (C3).** A split-tunnel device receives /32 (/128) routes for the accepted
 answers of hostnames it is granted, as the IPsec path already does. With F4 these are always inside approved
-ranges. Verify first that today's split-tunnel route set really lacks them.
+ranges. Verify first that today's split-tunnel route set really lacks them, and that the desktop client applies
+host routes from its config with no client change (`tunnex-desktop` `apps/helper/routereconcile.go`). If the
+client must change, it is a separate repository and release: stop and tell the founder.
 
 **D11 — Every gateway of the site enforces (C4, F3, verify first).** The compiler today enforces on the device's edge
 gateway, the selected resolving gateway and the active hub. A test with an HA pair (active and standby in one site)
@@ -84,8 +94,10 @@ proves whether traffic through the standby is allowed after failover. If not, ad
 enforcement set. Resolution stays on one gateway; if it is offline, another online gateway of the site resolves.
 
 **D12 — Bounded grace on resolver failure (C5, F2).** On timeout or SERVFAIL the last good generation stays active
-for at most 5 minutes (or its TTL, whichever is later). Live sessions are not flushed during the grace. Conntrack is
-flushed only when a grant is really withdrawn.
+until the **earlier** of (its TTL expiry + 5 minutes) and (the first failure + 5 minutes). It never outlives
+5 minutes after the failure, whatever the TTL (TTL is up to 1 hour and refresh runs at 80 % of it). Live sessions are
+not flushed during the grace. Conntrack is flushed only when a grant is really withdrawn. Test with a 1-hour TTL and a
+failure at refresh: withdrawn 5 minutes after the failure, not at TTL expiry.
 
 ### Console and roles
 
