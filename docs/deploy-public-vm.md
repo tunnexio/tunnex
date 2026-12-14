@@ -97,7 +97,7 @@ use `http://YOUR_PUBLIC_IP`; direct `https://IP` is intentionally refused.
 4. Create a device — via the dashboard (download the `.conf`) or the CLI:
    ```sh
    tunnex login --server https://YOUR_HOST     # browser or --device
-   tunnex device create --name my-laptop        # writes ~/.config/tunnex/device.conf (0600)
+   tunnex device create --name my-laptop        # writes ~/.config/tunnex/tunnex.conf (0600)
    tunnex up                                     # wg-quick up
    ```
 5. Verify: `wg show` has a recent handshake; you can reach the gateway

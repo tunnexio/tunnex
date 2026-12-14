@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -31,11 +32,13 @@ func writeUsage(out io.Writer) {
 Usage:
   tunnex editor --server HTTPS_URL --org UUID --target UUID --account USER [--ca PEM]
                                             approve and open VS Code Remote SSH
-  tunnex login  [--server URL] [--device]   sign in (browser; --device for browserless hosts)
+  tunnex login  [--server URL] [--device]   sign in (browser; device code on hosts without a display)
   tunnex logout                             revoke the credential and forget it locally
-  tunnex device create --name NAME [--full-tunnel]
+  tunnex device create --name NAME [--gateway NAME|ID] [--org NAME|ID] [--full-tunnel] [--replace]
                                             create a device and capture its one-time config
-  tunnex up | down                          bring the WireGuard tunnel up/down (wg-quick)
+  tunnex device revoke                      revoke this machine's device and remove its config
+  tunnex up | down                          bring the WireGuard tunnel up/down (wg-quick asks for sudo)
+  tunnex status                             sign-in, device and tunnel state (exit 0 when connected)
   tunnex k8s <verb> [flags]                 Kubernetes gateway install and lifecycle
   tunnex ai models --org UUID              list models granted to your user groups
   tunnex ai chat --org UUID --model ID --prompt TEXT
@@ -65,14 +68,32 @@ func writeVersion(out io.Writer) error {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
 
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+// errUsage marks a usage error: the command line itself was wrong (exit 2).
+var errUsage = errors.New("usage")
+
+func isHelp(args []string) bool {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "help" {
+			return true
+		}
+	}
+	return false
+}
+
+// run executes one command and returns the process exit code: 0 success,
+// 1 failure, 2 a usage error (CLI-UX-1 D11).
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 {
+		writeUsage(stderr)
+		return 2
 	}
 	var err error
-	switch os.Args[1] {
+	switch args[0] {
 	case "editor":
 		fs := flag.NewFlagSet("editor", flag.ExitOnError)
 		server := fs.String("server", os.Getenv("TUNNEX_SERVER"), "HTTPS control plane")
@@ -80,75 +101,145 @@ func main() {
 		target := fs.String("target", "", "registered server UUID")
 		account := fs.String("account", "", "granted Linux account")
 		ca := fs.String("ca", "", "additional trusted control-plane CA PEM")
-		_ = fs.Parse(os.Args[2:])
+		_ = fs.Parse(args[1:])
 		err = cli.Editor(ctx, cli.EditorOptions{Server: *server, Org: *org, Target: *target, Account: *account, CA: *ca})
 	case "editor-proxy":
 		fs := flag.NewFlagSet("editor-proxy", flag.ExitOnError)
 		connection := fs.String("connection", "", "private editor connection file")
-		_ = fs.Parse(os.Args[2:])
+		_ = fs.Parse(args[1:])
 		err = cli.EditorProxy(ctx, *connection)
 	case "login":
-		fs := flag.NewFlagSet("login", flag.ExitOnError)
+		fs := flag.NewFlagSet("login", flag.ContinueOnError)
+		fs.SetOutput(stderr)
 		server := fs.String("server", os.Getenv("TUNNEX_SERVER"), "Tunnex server base URL (or TUNNEX_SERVER)")
 		device := fs.Bool("device", false, "use the device-code flow (no local browser)")
-		_ = fs.Parse(os.Args[2:])
+		if perr := fs.Parse(args[1:]); perr != nil {
+			return parseExit(perr)
+		}
 		if *server == "" {
-			err = fmt.Errorf("no server: pass --server https://your-tunnex or set TUNNEX_SERVER")
+			err = fmt.Errorf("%w: no server: pass --server https://your-tunnex or set TUNNEX_SERVER", errUsage)
 			break
 		}
-		s := strings.TrimRight(*server, "/")
-		if *device {
+		s, verr := cli.ValidateServerURL(*server)
+		if verr != nil {
+			err = fmt.Errorf("%w: %v", errUsage, verr)
+			break
+		}
+		if cli.UseDeviceFlow(runtime.GOOS, os.Getenv("DISPLAY"), os.Getenv("WAYLAND_DISPLAY"), *device) {
+			if !*device {
+				fmt.Fprintln(stdout, "No display found, so signing in with a device code.")
+			}
 			err = cli.LoginDevice(ctx, s)
 		} else {
 			err = cli.Login(ctx, s)
 		}
 	case "beam":
-		err = cli.Beam(ctx, os.Args[2:], os.Stdout, buildVersionLine())
+		err = cli.Beam(ctx, args[1:], stdout, buildVersionLine())
 	case "sandbox":
 		// TODO(sandbox-reentry): restore help and lifecycle together; see
 		// docs/S-sandbox-shelved-main-reentry.md.
-		err = cli.SandboxLifecycle(ctx, os.Args[2:], os.Stdout)
+		err = cli.SandboxLifecycle(ctx, args[1:], stdout)
 	case "ai":
-		err = cli.AI(ctx, os.Args[2:], os.Stdout)
+		err = cli.AI(ctx, args[1:], stdout)
 	case "workload":
-		err = cli.Workload(ctx, os.Args[2:], os.Stdout)
+		err = cli.Workload(ctx, args[1:], stdout)
 	case "logout":
 		err = cli.Logout(ctx)
 	case "device":
-		if len(os.Args) < 3 || os.Args[2] != "create" {
-			usage()
-			os.Exit(2)
+		err = runDevice(ctx, args[1:], stdout, stderr)
+	case "up", "down":
+		if isHelp(args[1:]) {
+			writeUsage(stdout)
+			return 0
 		}
-		fs := flag.NewFlagSet("device create", flag.ExitOnError)
-		name := fs.String("name", "", "device name (required)")
-		full := fs.Bool("full-tunnel", false, "route all traffic through the tunnel")
-		_ = fs.Parse(os.Args[3:])
-		if *name == "" {
-			err = fmt.Errorf("--name is required")
+		if len(args) > 1 {
+			err = fmt.Errorf("%w: '%s' takes no arguments", errUsage, args[0])
 			break
 		}
-		err = cli.CreateDevice(ctx, *name, *full)
-	case "up", "down":
-		err = cli.WgQuick(os.Args[1])
+		err = cli.WgQuick(args[0], stdout)
+	case "status":
+		if isHelp(args[1:]) {
+			writeUsage(stdout)
+			return 0
+		}
+		if len(args) > 1 {
+			err = fmt.Errorf("%w: 'status' takes no arguments", errUsage)
+			break
+		}
+		return cli.Status(ctx, stdout)
 	case "k8s":
-		err = cli.RunK8s(ctx, os.Args[2:], version)
+		err = cli.RunK8s(ctx, args[1:], version)
 	case "version":
-		err = writeVersion(os.Stdout)
+		err = writeVersion(stdout)
 	case "-h", "--help", "help":
-		usage()
-		return
+		writeUsage(stdout)
+		return 0
 	default:
-		usage()
-		os.Exit(2)
+		writeUsage(stderr)
+		return 2
 	}
 	if err != nil {
 		// An expired credential prints ONLY the actionable line (S5.1 acceptance),
 		// never a raw "error: …" dump.
 		if errors.Is(err, cli.ErrCredentialExpired) {
-			fmt.Fprintln(os.Stderr, cli.ExpiredCredentialLine)
-			os.Exit(1)
+			fmt.Fprintln(stderr, cli.ExpiredCredentialLine)
+			return 1
 		}
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		if errors.Is(err, errUsage) {
+			fmt.Fprintln(stderr, "error:", strings.TrimPrefix(err.Error(), errUsage.Error()+": "))
+			return 2
+		}
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
 	}
+	return 0
+}
+
+func parseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
+
+func runDevice(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) < 1 {
+		writeUsage(stderr)
+		return fmt.Errorf("%w: choose 'device create' or 'device revoke'", errUsage)
+	}
+	switch args[0] {
+	case "create":
+		fs := flag.NewFlagSet("device create", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		name := fs.String("name", "", "device name (required)")
+		gateway := fs.String("gateway", "", "gateway name or ID (required when several are active)")
+		org := fs.String("org", "", "organization name or ID (required when you belong to several)")
+		full := fs.Bool("full-tunnel", false, "route all traffic through the tunnel")
+		replace := fs.Bool("replace", false, "replace this machine's device; the old one is revoked")
+		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				writeUsage(stdout)
+				return nil
+			}
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
+		if *name == "" {
+			return fmt.Errorf("%w: --name is required", errUsage)
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("%w: unexpected argument %q", errUsage, fs.Arg(0))
+		}
+		return cli.CreateDevice(ctx, cli.DeviceCreateOptions{Name: *name, FullTunnel: *full, Gateway: *gateway, Org: *org, Replace: *replace}, stdout)
+	case "revoke":
+		if isHelp(args[1:]) {
+			writeUsage(stdout)
+			return nil
+		}
+		if len(args) > 1 {
+			return fmt.Errorf("%w: 'device revoke' takes no arguments", errUsage)
+		}
+		return cli.RevokeThisDevice(ctx, stdout)
+	}
+	writeUsage(stderr)
+	return fmt.Errorf("%w: unknown device command %q", errUsage, args[0])
 }

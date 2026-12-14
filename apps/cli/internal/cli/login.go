@@ -173,7 +173,12 @@ func Logout(ctx context.Context) error {
 		if list, lerr := client.ListCliCredentialsWithResponse(ctx); lerr == nil && list.JSON200 != nil {
 			for _, c := range *list.JSON200 {
 				if c.Fingerprint == cred.Fingerprint {
-					if resp, derr := client.RevokeCliCredentialWithResponse(ctx, c.Id); derr != nil || resp.StatusCode() != 204 {
+					// Raw call: a 204 is success whatever headers it carries.
+					resp, derr := client.ClientInterface.RevokeCliCredential(ctx, c.Id)
+					if resp != nil {
+						resp.Body.Close()
+					}
+					if derr != nil || resp.StatusCode != 204 {
 						fmt.Fprintln(os.Stderr, "warning: could not revoke the credential server-side; it remains valid until expiry or a sweep")
 					}
 					break
@@ -187,6 +192,9 @@ func Logout(ctx context.Context) error {
 		return err
 	}
 	fmt.Println("Logged out.")
+	if _, holds, herr := existingDevice(); herr == nil && holds {
+		fmt.Println("The device on this machine stays active. To remove it, sign in and run 'tunnex device revoke', or revoke it in the console (Devices).")
+	}
 	return nil
 }
 
