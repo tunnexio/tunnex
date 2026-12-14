@@ -33,7 +33,7 @@ for (const edition of ['open', 'enterprise']) {
       const tags = edition === 'enterprise' ? ' -tags enterprise' : '';
       assert.equal(r.calls[0], `build${tags} ./...`);
       assert.equal(r.calls[1], `list${tags} ./...`);
-      assert.ok(r.calls[2].startsWith(`test -count=1 -p 1${tags} `));
+      assert.ok(r.calls[2].startsWith(`test -count=1 -p 1${tags} -timeout 30m `));
       const selected = r.calls[2].split(' ').filter(s => s.startsWith(root));
       if (shard === 'beam' || shard === 'http') {
         assert.deepEqual(selected, packages.filter(p => p === `${root}/internal/${shard}` || p.startsWith(`${root}/internal/${shard}/`)));

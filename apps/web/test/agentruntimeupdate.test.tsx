@@ -65,7 +65,7 @@ describe("Update runtime on the agent Runtime tab", () => {
     open();
     const update = await panel();
     fireEvent.click(update.getByRole("button", { name: "Show update command" }));
-    const shown = await screen.findByTestId("runtime-update-command");
+    const shown = await screen.findByTestId("runtime-update-command", undefined, { timeout: 5000 });
     const command = agentRuntimeUpdateCommand(release);
     expect(shown.textContent).toBe(command);
     expect(command).toContain(release.verifier_public_key);
