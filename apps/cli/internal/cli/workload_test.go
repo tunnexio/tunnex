@@ -960,7 +960,7 @@ func TestWorkloadProxyRoutesAndBounds(t *testing.T) {
 	}
 }
 
-// WL-UX-1 D3: exactly the Anthropic SDK's beta query is accepted and forwarded.
+// WL-UX-1 D3: exactly the Anthropic SDK's beta marker is accepted, and not forwarded.
 func TestWorkloadProxyAcceptsAnthropicBetaQueryOnly(t *testing.T) {
 	f := newWorkloadAuthority(t)
 	s, _ := workloadTestSession(t, f)
@@ -998,7 +998,7 @@ func TestWorkloadProxyAcceptsAnthropicBetaQueryOnly(t *testing.T) {
 			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, res.StatusCode, tc.want)
 		}
 	}
-	if got := <-seen; got != "/ai/anthropic/v1/messages?beta=true" {
+	if got := <-seen; got != "/ai/anthropic/v1/messages?" {
 		t.Fatalf("forwarded %q", got)
 	}
 }

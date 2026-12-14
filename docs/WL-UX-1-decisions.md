@@ -30,9 +30,12 @@ execution, no scheduled key rotation (manual `rotate` exists), multi-replica API
 "Autoscaling deployment" selects ephemeral. The checkbox stays. Its help says ephemeral instances are
 retired after 24 hours without contact (a running wrapper renews, which counts as contact).
 
-**D3 — The local endpoint accepts the Anthropic beta query (W4).** Exactly `beta=true` on
-`POST /v1/messages` is accepted and forwarded. Every other query string is still refused, so the local
-endpoint does not become a general proxy.
+**D3 — The Anthropic beta marker is accepted (W4).** The Anthropic SDK adds `?beta=true` to beta
+requests; the beta features themselves travel in the `anthropic-beta` header. The local endpoint accepts
+exactly `beta=true` on `POST /v1/messages` and does not forward it, so it also works with control planes
+before 0.1.64. The control plane's AI gateway accepts the same marker on `/ai/anthropic/v1/messages` and
+drops it (for static API keys and other direct clients). Every other query string stays refused.
+Found on the walk: the first version forwarded the marker, and the gateway refused it.
 
 **D4 — A refused request ends the app promptly (W7).** When the gateway answers a proxied request with
 401, the wrapper renews its token at once instead of at the next scheduled renewal. If the instance was
@@ -66,13 +69,24 @@ and `token`; ephemeral versus durable; the downloaded file name `enrollment-key`
 ## Tests (before code)
 
 - Web: Single instance selects durable, Autoscaling ephemeral; help text names 24 hours; card text.
-- CLI: `?beta=true` on messages forwarded with the query; other queries and other routes refused; a
+- CLI: `?beta=true` on messages accepted and not forwarded; other queries and other routes refused; a
   gateway 401 forces renewal and a refused renewal stops the child; the forced renewal is rate limited;
   child stderr reaches stderr; child exit code returned.
-- API: token endpoint 429 mapping; audit target types and name resolution for workload and enrollment key.
+- API: the gateway accepts and drops the beta marker on messages only; token endpoint 429 mapping; audit target types and name resolution for workload and enrollment key.
 
 ## Walk
 
 `fqdn-cli` (Ubuntu 24.04) runs the branch CLI against the `fqdn-test` control plane. The founder adds a
 provider key and model. A Python app using the OpenAI and Anthropic SDKs calls a model; revoking the
 instance in the console stops the app within seconds.
+
+## Walk result (2026-12-15)
+
+Against `cp.tunnex.app` (v0.1.62 control plane) with the branch CLI on a stock Ubuntu 24.04 VM, workload
+`production/support-bot`, a Single instance key with durable instances:
+- Enrollment, then an OpenAI-style chat call through the local endpoint: 200.
+- Anthropic messages with `?beta=true`: 200 (after the D3 change above); another query: 400.
+- The application exited 7: `tunnex workload run` exited 7, the application's stderr stayed on stderr.
+- Revoking the instance in the console at 20:00:15: the next call got 401 at 20:00:23 and the wrapper
+  stopped the application at once with "workload access refused".
+

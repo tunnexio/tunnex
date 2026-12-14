@@ -703,14 +703,16 @@ type workloadProxyIdentity struct {
 	token  string
 }
 
-// workloadProxyQuery admits exactly the query the Anthropic SDK sends for beta
-// features (WL-UX-1 D3); every other query string stays refused.
+// workloadProxyQuery admits exactly the marker the Anthropic SDK adds to beta
+// requests (WL-UX-1 D3) and drops it: the beta features travel in the
+// anthropic-beta header, and control planes before 0.1.64 refuse any query.
+// Every other query string stays refused.
 func workloadProxyQuery(method, path, raw string) (string, bool) {
 	if raw == "" {
 		return "", true
 	}
 	if method == http.MethodPost && path == "/v1/messages" && raw == "beta=true" {
-		return raw, true
+		return "", true
 	}
 	return "", false
 }
