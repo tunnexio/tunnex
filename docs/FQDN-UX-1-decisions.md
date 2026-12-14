@@ -194,3 +194,10 @@ addresses are still active shows Ready with "Updating…", not Resolving, becaus
 gateway's public address and asks for it (or says how to add it later). A gateway that reports no endpoint shows
 "No public address · devices cannot connect" in the Gateways list and on its detail, with the command to set
 `TUNNEX_NODE_ENDPOINT`, instead of only "Not reported".
+
+**D25 addendum (found while fixing).** A DNS-profile save retired the old resolver config, and the snapshot only
+accepts generations of the active config, so every hostname on that gateway lost access until its next lookup.
+An active generation from a replaced config now stays eligible until its replacement publishes, at most until the
+earlier of its TTL and the replacement time + 60 s, and only while the new config still has a profile on that
+gateway whose suffix matches the hostname. `updating` is set only for administrator-caused changes (config
+version or hostname/ports/gateway), not for routine refreshes.
