@@ -167,3 +167,30 @@ A resource whose active answers are all outside the ranges shows **Outside appro
 are partly outside stays healthy and lists the refused addresses. The check uses the resolver's own answer-policy
 function, not a copy. Test: approve a range, resolve, withdraw the range approval, and the list changes immediately
 without waiting for a TTL.
+
+## Walk findings (real walk 2026-12-14; founder: "krdo isi pr me fix")
+
+**D20 — Records-profile wording (W1).** The resource form names a DNS-records profile as what it is
+("DNS records profile <name> · matches <suffix> · N records"), never "On-premises resolver … 0 endpoints".
+
+**D21 — One word for a ready resource (W3).** Every picker and badge shows the console's state labels (Ready,
+Resolving, …), never the raw API value ("healthy").
+
+**D22 — No internal words left (W4, W7).** The rule builder's access-scope text says what happens in plain words
+(the hostname is looked up after you save; the rule allows traffic once the resource is Ready), without
+"projects generation status". "The first lookup is running" says "first" only when the resource has never
+resolved; otherwise "A new lookup is running".
+
+**D23 — A profile change takes effect at once (W5).** Saving a DNS profile makes every resource bound to that
+gateway and profile due immediately, instead of waiting for the 30-second retry.
+
+**D24 — Edit names the rules it affects (W6).** When an edit to hostname, ports or gateway will replace the
+resolved addresses, the form lists the rules that use the resource (names, not ids) before Save.
+
+**D25 — Ready stays Ready while a new lookup replaces it (W8).** After a profile edit, a resource whose previous
+addresses are still active shows Ready with "Updating…", not Resolving, because its access did not stop.
+
+**D26 — A gateway without a public address says so (W2).** The enroll dialog explains that devices connect to the
+gateway's public address and asks for it (or says how to add it later). A gateway that reports no endpoint shows
+"No public address · devices cannot connect" in the Gateways list and on its detail, with the command to set
+`TUNNEX_NODE_ENDPOINT`, instead of only "Not reported".
