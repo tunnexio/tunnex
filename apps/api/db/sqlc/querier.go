@@ -2088,6 +2088,7 @@ type Querier interface {
 	// Vault credentials and Local Sharing shares are left out on purpose.
 	// lint:allow-deleted — the audit log is history: a removed device, person or organization stays named
 	// in the events that acted on it.
+	// WL-UX-1 D6: workload and enrollment-key events name their target.
 	// A membership event's target is the person's id, like a person event's.
 	ResolveAuditTargetNames(ctx context.Context, arg ResolveAuditTargetNamesParams) ([]ResolveAuditTargetNamesRow, error)
 	// lint:cross-org — the deployment feed's targets (OBS-UX-1 D6): people and organizations only. The

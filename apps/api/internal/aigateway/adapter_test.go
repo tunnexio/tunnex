@@ -729,3 +729,40 @@ func TestAdapterQualifiedTextMessages(t *testing.T) {
 		}
 	}
 }
+
+// WL-UX-1 D3: the Anthropic SDK's beta marker is accepted on messages and not
+// forwarded; other queries, and the marker on other routes, stay refused.
+func TestAnthropicBetaQueryMarker(t *testing.T) {
+	var seen atomic.Value
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Store(r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"type":"message"}`)
+	}))
+	defer up.Close()
+	a, err := NewAdapter(up.URL, fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/anthropic/v1/messages?beta=true", 200},
+		{"/anthropic/v1/messages?beta=false", 400},
+		{"/anthropic/v1/messages?beta=true&x=1", 400},
+		{"/v1/chat/completions?beta=true", 400},
+	} {
+		seen.Store("unset")
+		r := httptest.NewRequest("POST", tc.path, strings.NewReader(`{"model":"openrouter/allowed","messages":[{"role":"user","content":"OK"}]}`))
+		r.Header.Set("Authorization", "Bearer fixture-agent-a")
+		w := newDeadlineRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s: status %d, want %d", tc.path, w.Code, tc.status)
+		}
+		if tc.status == 200 && seen.Load() != "" {
+			t.Fatalf("%s: forwarded query %q", tc.path, seen.Load())
+		}
+	}
+}

@@ -178,12 +178,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		writeUsage(stderr)
 		return 2
 	}
+	return exitFor(err, stderr)
+}
+
+// exitFor turns a command's error into its exit code and message.
+func exitFor(err error, stderr io.Writer) int {
 	if err != nil {
 		// An expired credential prints ONLY the actionable line (S5.1 acceptance),
 		// never a raw "error: …" dump.
 		if errors.Is(err, cli.ErrCredentialExpired) {
 			fmt.Fprintln(stderr, cli.ExpiredCredentialLine)
 			return 1
+		}
+		// WL-UX-1 D5: the application already reported its own failure; exit
+		// the way it did, without adding a line of ours.
+		var appExit cli.WorkloadExitError
+		if errors.As(err, &appExit) {
+			return appExit.Code
 		}
 		if errors.Is(err, errUsage) {
 			fmt.Fprintln(stderr, "error:", strings.TrimPrefix(err.Error(), errUsage.Error()+": "))

@@ -203,6 +203,12 @@ func (a *Adapter) serve(w http.ResponseWriter, r *http.Request, authorize Author
 		writeAdapterError(w, r, http.StatusNotFound)
 		return
 	}
+	// WL-UX-1 D3: the Anthropic SDK marks beta requests with ?beta=true; the
+	// beta features themselves travel in the anthropic-beta header. Accept
+	// exactly that marker on messages and drop it; every other query is refused.
+	if r.URL.Path == "/anthropic/v1/messages" && r.URL.RawQuery == "beta=true" && r.URL.RawPath == "" {
+		r.URL.RawQuery = ""
+	}
 	if r.URL.RawQuery != "" || r.URL.RawPath != "" {
 		writeAdapterError(w, r, 400)
 		return

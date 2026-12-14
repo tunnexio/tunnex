@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/tunnexio/tunnex/apps/cli/internal/cli"
 )
 
 func TestOrdinaryHelpOmitsShelvedSandbox(t *testing.T) {
@@ -79,5 +81,13 @@ func TestHelpFlagsDoNothing(t *testing.T) {
 		if !strings.Contains(stdout.String()+stderr.String(), "Usage") {
 			t.Errorf("%v: no usage printed", args)
 		}
+	}
+}
+
+// WL-UX-1 D5: run returns the application's exit code and prints nothing extra.
+func TestWorkloadExitCodePassesThrough(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := exitFor(cli.WorkloadExitError{Code: 7}, &stderr); code != 7 || stderr.Len() != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
 	}
 }

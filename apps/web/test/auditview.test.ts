@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   UNATTRIBUTED_NOTE,
+  auditTargetLabel,
   resolveActor,
   systemActors,
   unattributedCount,
@@ -197,3 +198,11 @@ describe("resolveActor — rosterKnown", () => {
     ).toMatch(/former member/i);
   });
 });
+
+describe("WL-UX-1 D6 workload targets", () => {
+  it("names workload and enrollment-key targets", () => {
+    expect(auditTargetLabel({ target_type: "ai_workload", target_id: "w", target_name: "production/support-bot" })).toBe("Workload · production/support-bot");
+    expect(auditTargetLabel({ target_type: "ai_workload_enrollment_key", target_id: "k", target_name: "Single instance" })).toBe("Workload enrollment key · Single instance");
+  });
+});
+
