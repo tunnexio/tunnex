@@ -19,6 +19,7 @@ import {
   gatewayOperationalLabel,
   toGatewayRow,
   type GatewayRow,
+  missingAddress,
 } from "../lib/gatewaysview";
 import { useGatewayInventory } from "../lib/useGatewayInventory";
 
@@ -65,6 +66,8 @@ export default function GatewaysPage() {
     setParams(next);
   };
 
+  const allNodes = state.kind === "ready" ? state.nodes : [];
+  const crossGateway = typeof org?.cross_gateway_clients_enabled === "boolean" ? org.cross_gateway_clients_enabled : undefined;
   const rows = useMemo(() => {
     if (state.kind !== "ready") return [];
     const needle = q.trim().toLowerCase();
@@ -139,7 +142,8 @@ export default function GatewaysPage() {
       header: "IP / hostname",
       cell: (row: GatewayRow) => (
         <div>
-          <span className="gw-address">{row.address ?? "Not reported"}</span>
+          <span className="gw-address">{row.address ?? (row.status === "revoked" ? "Not reported" : missingAddress(row, allNodes, crossGateway).label)}</span>
+          {!row.address && row.status !== "revoked" && missingAddress(row, allNodes, crossGateway).fix && <span className="gw-secondary">{missingAddress(row, allNodes, crossGateway).fix}</span>}
           {row.address && row.status === "revoked" && <span className="gw-secondary">Last reported address</span>}
         </div>
       ),

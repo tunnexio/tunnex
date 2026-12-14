@@ -65,7 +65,7 @@ func TestPostgresSetResolverConfigReplacement(t *testing.T) {
 	if adminURL == "" {
 		t.Skip("set TUNNEX_TEST_DATABASE_URL to run disposable resolver config proof")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute) // full migration chain on a shared test server
 	defer cancel()
 	admin, err := pgxpool.New(ctx, adminURL)
 	if err != nil {
@@ -83,7 +83,7 @@ func TestPostgresSetResolverConfigReplacement(t *testing.T) {
 	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") })
 	testURL := *base
 	testURL.Path = "/" + name
-	if err := db.MigrateTo(testURL.String(), 232); err != nil {
+	if err := db.Up(testURL.String()); err != nil { // service reads the newest schema (FQDN-UX-1 archive columns)
 		t.Fatal(err)
 	}
 	pool, err := pgxpool.New(ctx, testURL.String())
@@ -99,7 +99,7 @@ func TestPostgresSetResolverConfigReplacement(t *testing.T) {
 	}
 
 	org, site, gateway, oldID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	exec(`INSERT INTO organizations(id,name,slug,pool_cidr) VALUES($1,'resolver config',$2,'10.254.0.0/24')`, org, "resolver-config-"+org.String()[:8])
+	exec(`INSERT INTO organizations(id,name,slug,pool_cidr,fqdn_resources_enabled) VALUES($1,'resolver config',$2,'10.254.0.0/24',true)`, org, "resolver-config-"+org.String()[:8])
 	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'selected')`, site, org)
 	exec(`INSERT INTO nodes(id,org_id,name,cert_serial,site_id) VALUES($1,$2,'gateway',$3,$4)`, gateway, org, "resolver-config-"+gateway.String(), site)
 	exec(`INSERT INTO fqdn_resolver_context_configs(id,org_id,site_id,gateway_id,version,state) VALUES($1,$2,$3,$4,1,'active')`, oldID, org, site, gateway)

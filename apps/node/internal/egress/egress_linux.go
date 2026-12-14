@@ -618,11 +618,15 @@ func (m *Manager) Reconcile(ctx context.Context) (v4Ready, v6Ready bool, err err
 	// agent left or a manual flush, and a FAILED apply is rejected wholesale by the
 	// kernel → the PREVIOUS ruleset stays in force (decision 4a/4b). On failure we DO NOT
 	// update applied* (staleness stays visible); on success we record what is in force.
-	pol := m.policy.Load() // load ONCE: the ruleset rendered and the status recorded are the same policy
+	received := m.policy.Load() // load ONCE: the ruleset rendered and the status recorded are the same policy
+	// FQDN-UX-1 D2: enforce the received policy minus FQDN-managed entries whose expiry has passed, so a
+	// gateway cut off from the control plane withdraws a hostname grant on its own. Every other entry is
+	// kept. The removed entries leave appliedAllow, so the normal removed-grant flush cuts their flows.
+	pol := nodepolicy.WithoutExpiredFQDN(received, m.clock())
 	if err := m.recoverFQDNBaseline(ctx, subnet, pol); err != nil {
 		return false, false, err
 	}
-	if err := m.applyAndTrack(ctx, m.rulesetWith(subnet, pol), pol); err != nil {
+	if err := m.applyEffective(ctx, m.rulesetWith(subnet, pol), received, pol); err != nil {
 		return false, false, err // no nftables / IPv4 NAT support, or a bad ruleset → not egress-capable
 	}
 	if m.kubernetesMode.Load() {
@@ -837,7 +841,35 @@ func hostPostureStoppedRuleset(tun []string) (string, error) {
 // already source- and interface-scoped masquerade rule; every non-matching native CNI
 // flow continues to the CNI's ordinary `srcnat` hook unchanged.
 func (m *Manager) ruleset(subnet string) string {
-	return m.rulesetWith(subnet, m.policy.Load())
+	return m.rulesetWith(subnet, nodepolicy.WithoutExpiredFQDN(m.policy.Load(), m.clock()))
+}
+
+func (m *Manager) clock() time.Time {
+	if m.now == nil {
+		return time.Now()
+	}
+	return m.now()
+}
+
+// applyEffective applies the effective policy (received minus expired FQDN entries) and then records the
+// RECEIVED policy's hash as applied: the control plane compares it with what it pushed, and dropping an
+// expired entry is this agent honoring that very policy, not drift.
+func (m *Manager) applyEffective(ctx context.Context, ruleset string, received, effective *nodepolicy.Compiled) error {
+	if err := m.applyAndTrack(ctx, ruleset, effective); err != nil {
+		return err
+	}
+	if received != effective {
+		m.mu.Lock()
+		m.appliedHash = nodepolicy.CanonicalHash(received)
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// NextFQDNExpiry is the earliest future FQDN expiry of the received policy (FQDN-UX-1 D2), so the agent
+// loop can reconcile at that moment instead of waiting out its repair interval.
+func (m *Manager) NextFQDNExpiry() (time.Time, bool) {
+	return nodepolicy.NextFQDNExpiry(m.policy.Load(), m.clock())
 }
 
 // rulesetWith renders the ruleset for an EXPLICIT policy — Reconcile loads the policy

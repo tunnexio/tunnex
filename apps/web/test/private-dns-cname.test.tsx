@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import type { FQDNResolverContextConfig, FQDNResolverProfile } from "../src/lib/api";
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
@@ -16,7 +17,8 @@ const profile = (overrides: Partial<FQDNResolverProfile> = {}): FQDNResolverProf
 function setSaved(value: FQDNResolverProfile) {
   saved = { id: "dns-a", org_id: "org-a", site_id: "site-a", gateway_id: "gw-a", version: 1, state: "active", created_at: "2026-10-15T00:00:00Z", profiles: [value] } as FQDNResolverContextConfig;
 }
-function view(scope = { siteId: "site-a", gatewayId: "gw-a" }) { return <PrivateDNSResolvers orgId="org-a" role="admin" scope={scope} />; }
+// FQDN-UX-1: the panel now links to gateway enrollment and Features, so it renders inside a router as in the app.
+function view(scope = { siteId: "site-a", gatewayId: "gw-a" }) { return <MemoryRouter><PrivateDNSResolvers orgId="org-a" role="admin" scope={scope} /></MemoryRouter>; }
 async function editor() {
   fireEvent.click(await screen.findByRole("button", { name: saved ? "Edit profiles" : "Configure profiles" }));
   return within(screen.getByRole("dialog"));
@@ -135,7 +137,7 @@ it("changing contextual network discards its draft and never selects another net
   expect((screen.getByLabelText("Gateway") as HTMLSelectElement).value).toBe("gw-b");
   expect((screen.getByLabelText("Gateway") as HTMLSelectElement).disabled).toBe(true);
   mounted.rerender(view({ siteId: "site-b", gatewayId: "missing" }));
-  await screen.findByText(/DNS requires a current gateway assigned to this network/);
+  await screen.findByText(/Select a site and one of its gateways/);
   expect(screen.queryByRole("button", { name: "Configure profiles" })).toBeNull();
   expect(mocks.put).not.toHaveBeenCalled();
 });

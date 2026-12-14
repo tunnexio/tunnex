@@ -1103,6 +1103,19 @@ func egressLoop(ctx context.Context, lane *dataplaneCommandLane, mgr *egress.Man
 	// and on policy kicks (push-path enforcement).
 	t := time.NewTicker(every)
 	defer t.Stop()
+	// FQDN-UX-1 D2: also wake at the earliest FQDN expiry of the received policy, so an expired hostname
+	// grant is withdrawn on time rather than up to one repair interval late.
+	expiry := time.NewTimer(fqdnExpiryWait(mgr, every))
+	defer expiry.Stop()
+	rearm := func() {
+		if !expiry.Stop() {
+			select {
+			case <-expiry.C:
+			default:
+			}
+		}
+		expiry.Reset(fqdnExpiryWait(mgr, every))
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -1111,12 +1124,36 @@ func egressLoop(ctx context.Context, lane *dataplaneCommandLane, mgr *egress.Man
 			if !apply() {
 				return
 			}
+			rearm()
 		case <-t.C:
 			if !apply() {
 				return
 			}
+			rearm()
+		case <-expiry.C:
+			if !apply() {
+				return
+			}
+			expiry.Reset(fqdnExpiryWait(mgr, every))
 		}
 	}
+}
+
+// fqdnExpiryWait is how long until the next FQDN expiry (at least one second), or the repair interval
+// when nothing expires sooner.
+func fqdnExpiryWait(mgr *egress.Manager, every time.Duration) time.Duration {
+	next, ok := mgr.NextFQDNExpiry()
+	if !ok {
+		return every
+	}
+	wait := time.Until(next)
+	if wait < time.Second {
+		wait = time.Second
+	}
+	if wait > every {
+		return every
+	}
+	return wait
 }
 
 // k8sNetPrepLoop observes the small common host/CNI surface independently of

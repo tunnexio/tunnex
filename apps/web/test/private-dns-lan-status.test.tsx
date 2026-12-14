@@ -9,9 +9,9 @@ const gateway = (ready: boolean, profileId = profile.id, age = 0): Node => ({ id
 describe("LAN DNS status", () => {
   it("requires current immutable profile identity and a fresh report before showing listening", () => {
     const { rerender } = render(<PrivateDNSLANStatus profiles={[profile]} gateway={gateway(true, "profile-old")} onRefresh={() => {}} />);
-    expect(screen.getByText("Waiting for this profile version to apply")).toBeTruthy();
+    expect(screen.getByText("Waiting for the gateway to apply this profile. Refresh in a minute.")).toBeTruthy();
     rerender(<PrivateDNSLANStatus profiles={[profile]} gateway={gateway(true, profile.id, 91000)} onRefresh={() => {}} />);
-    expect(screen.getByText("Awaiting a current gateway report")).toBeTruthy();
+    expect(screen.getByText("Waiting for the gateway to report. Check that it is online, then refresh.")).toBeTruthy();
     rerender(<PrivateDNSLANStatus profiles={[profile]} gateway={gateway(true)} onRefresh={() => {}} />);
     expect(screen.getByText("Listening on UDP and TCP 53")).toBeTruthy();
     expect(screen.getByText(/Listener status confirms local sockets only/)).toBeTruthy();
@@ -19,7 +19,7 @@ describe("LAN DNS status", () => {
   it("shows a bind conflict and allows a refresh", () => {
     const refresh = vi.fn();
     render(<PrivateDNSLANStatus profiles={[profile]} gateway={gateway(false)} onRefresh={refresh} />);
-    expect(screen.getByText("Unavailable: TCP port 53 unavailable")).toBeTruthy();
+    expect(screen.getByText("Not listening: TCP port 53 unavailable. Check that 192.168.1.39 belongs to eth0 on this gateway.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Refresh listener status" }));
     expect(refresh).toHaveBeenCalledOnce();
   });

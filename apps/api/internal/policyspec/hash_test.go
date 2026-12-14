@@ -90,7 +90,24 @@ func TestCanonicalHashGolden(t *testing.T) {
 	if got := policyspec.CanonicalHash(fqdn); got != "d02a9bd7f2ff" {
 		t.Fatalf("v9 FQDN provenance golden = %q, want d02a9bd7f2ff (nodepolicy twin must match)", got)
 	}
+	// FQDN-UX-1 v17 twin: the FQDN expiry is enforcement and hashed; keep byte-identical to the nodepolicy
+	// fixture. Without the expiry the same entry must still hash to the v9 bytes above (omitempty, last).
+	expiring := fqdn
+	expiring.Version = 17
+	expiring.Allow = append([]policyspec.AllowEntry(nil), fqdn.Allow...)
+	expiring.Allow[0].FQDNExpiresAt = 1797242400
+	if got := policyspec.CanonicalHash(expiring); got != v17Golden {
+		t.Fatalf("v17 FQDN expiry golden = %q, want %s (nodepolicy twin must match)", got, v17Golden)
+	}
+	if got := policyspec.RequiredVersion(expiring); got != 17 {
+		t.Fatalf("an FQDN expiry must require v17, got %d", got)
+	}
+	if got := policyspec.RequiredVersion(fqdn); got != 9 {
+		t.Fatalf("no expiry must keep v9, got %d", got)
+	}
 }
+
+const v17Golden = "781b7bc9bc5a"
 
 // TestRequiredVersionRoutesTriggerV5 — S8.2 Slice-1 LAW guard (the first customer is Slice 2's Routes[]).
 // A Compiled carrying a Routes[] section MUST derive RequiredVersion >= 5: an old agent has no kernel-

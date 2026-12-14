@@ -271,8 +271,14 @@ func TestPostgresStorePublishesAndWithdrawsAtomically(t *testing.T) {
 	exec(`INSERT INTO fqdn_resolver_context_profiles(id,config_id,org_id,ordinal,name,provider_hint) VALUES($1,$2,$3,0,'Private internal v2','azure')`, replacementProfile, replacementConfig, org)
 	exec(`INSERT INTO fqdn_resolver_context_profile_suffixes(profile_id,config_id,org_id,suffix) VALUES($1,$2,$3,'internal')`, replacementProfile, replacementConfig, org)
 	exec(`INSERT INTO fqdn_resolver_context_profile_endpoints(profile_id,org_id,ordinal,address,port,transport) VALUES($1,$2,0,'10.53.0.54'::inet,53,'tcp')`, replacementProfile, org)
+	// FQDN-UX-1 D25: the predecessor keeps access for at most 60 s after the replacement (the replacement
+	// still serves this hostname), so a profile save is not an access gap; past that it is excluded.
+	if projection, err := store.ActiveGenerations(ctx, org); err != nil || len(projection) != 1 {
+		t.Fatalf("replaced resolver config keeps access within the D25 bound: rows=%#v err=%v", projection, err)
+	}
+	exec(`UPDATE fqdn_resolver_context_configs SET retired_at=now()-interval '61 seconds' WHERE id=$1`, config)
 	if projection, err := store.ActiveGenerations(ctx, org); err != nil || len(projection) != 0 {
-		t.Fatalf("replaced resolver config must withdraw compiler projection: rows=%#v err=%v", projection, err)
+		t.Fatalf("replaced resolver config must withdraw compiler projection after the D25 bound: rows=%#v err=%v", projection, err)
 	}
 
 	w.ExpectedGeneration = 1

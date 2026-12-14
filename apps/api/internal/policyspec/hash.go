@@ -21,6 +21,8 @@ type hashAllow struct {
 	FQDNManaged          bool     `json:"fqdn_managed,omitempty"`
 	DNSResolverProfileID string   `json:"dns_resolver_profile_id,omitempty"`
 	FQDNDeviceID         string   `json:"fqdn_device_id,omitempty"`
+	// FQDNExpiresAt (v17) is LAST and omitempty: an entry without it hashes the bytes it always did.
+	FQDNExpiresAt int64 `json:"fqdn_expires_at,omitempty"`
 }
 
 // hashDeny is the ENFORCEMENT-ONLY view of a DenyEntry (v16). Same rule as hashAllow: the match fields
@@ -59,7 +61,7 @@ func projectForHash(c Compiled) hashView {
 	if c.Allow != nil {
 		v.Allow = make([]hashAllow, len(c.Allow))
 		for i, e := range c.Allow {
-			v.Allow[i] = hashAllow{SrcIP: e.SrcIP, DstCIDR: e.DstCIDR, Protocol: e.Protocol, PortLow: e.PortLow, PortHigh: e.PortHigh, FQDNManaged: e.FQDNManaged, DNSResolverProfileID: e.DNSResolverProfileID, FQDNDeviceID: e.FQDNDeviceID}
+			v.Allow[i] = hashAllow{SrcIP: e.SrcIP, DstCIDR: e.DstCIDR, Protocol: e.Protocol, PortLow: e.PortLow, PortHigh: e.PortHigh, FQDNManaged: e.FQDNManaged, DNSResolverProfileID: e.DNSResolverProfileID, FQDNDeviceID: e.FQDNDeviceID, FQDNExpiresAt: e.FQDNExpiresAt}
 		}
 	}
 	if c.FQDNGenerations != nil {

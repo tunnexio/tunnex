@@ -57,6 +57,7 @@ func deviceFQDNForwardsFromSnapshot(snapshot Snapshot, deviceID uuid.UUID, route
 	if snapshot.Mode == ModeOff || !snapshot.FQDNResourcesLicensed || !snapshot.FQDNResourcesEnabled || deviceID == uuid.Nil {
 		return []policyspec.DNSForward{}
 	}
+	snapshot = withApprovedFQDNAnswers(snapshot) // D1: a refused generation delivers no zone either
 
 	var device Device
 	foundDevice := false
@@ -138,7 +139,15 @@ func deviceFQDNForwardsFromSnapshot(snapshot Snapshot, deviceID uuid.UUID, route
 			continue // a legacy/default resolver has no honest scoped suffix to install
 		}
 		selected, reachable := selectFirstReachableResolverAddress(resolvers, routedPrefixes)
-		if resource.Active.ApplicationIPsecPath != nil {
+		if resource.Active.GatewayDNSResolver && resource.Active.ApplicationIPsecPath == nil {
+			// FQDN-UX-1 D9: a DNS-records profile is served by the selected gateway's own DNS address, so
+			// only a person's device on that gateway can ask it, and only when that gateway also receives
+			// the matching DNS permission (the same per-target gate as the compiler emits it under).
+			selected, reachable = "", false
+			if device.Kind == "human" && device.NodeID == resource.Active.SelectedGatewayID && (rule.SrcKind == "user" || rule.SrcKind == "group" || rule.SrcKind == "") && fqdnUX1Target(snapshot, resource.Active.SelectedGatewayID) && len(resolvers) == 1 {
+				selected, reachable = resolvers[0], true
+			}
+		} else if resource.Active.ApplicationIPsecPath != nil {
 			if device.Kind != "human" || device.NodeID != resource.Active.SelectedGatewayID || (rule.SrcKind != "user" && rule.SrcKind != "group" && rule.SrcKind != "") {
 				continue
 			}

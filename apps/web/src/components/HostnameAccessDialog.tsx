@@ -5,6 +5,9 @@ import { api, apiErrorCode, apiErrorMessage, loadOne, type FQDNResolverContextCo
 import { hostnameDNSPlan, matchesHostnameResource, normalizedHostname, validHostname, type HostnameRecord, type HostnameResource } from "../lib/hostnameAccess";
 import { ruleBody, sourceOptions } from "../lib/policyview";
 import { matchResolverProfile } from "../lib/privateDNSProfiles";
+import { FQDN_NAME_MAX, FQDN_PLAN_SENTENCE, ZERO_TRUST_OWNER_SENTENCE, liveResources, nextStep, stateLabel, withinLimit } from "../lib/fqdnResourceView";
+import { can } from "../lib/rbac";
+import { useFQDNEntitlement, ZeroTrustRequirement } from "./FQDNAccessGuidance";
 import { EntityPicker, type PickerOption } from "./EntityPicker";
 import { FQDNEnforcementSetting } from "./FQDNEnforcementSetting";
 import { ModeSection } from "../pages/Access";
@@ -51,6 +54,9 @@ export function HostnameAccessDialog({ orgId, role, site, gateway, connectionId:
   const supported = staticPath ? staticSupported : bgpSupported;
   const [busy, setBusy] = useState(false), [started, setStarted] = useState(false), [uncertain, setUncertain] = useState(false), [error, setError] = useState("");
   const [progress, setProgress] = useState(""), [resource, setResource] = useState<HostnameResource | null>(null), [complete, setComplete] = useState(false);
+  // FQDN-UX-1 D13: the Zero Trust control follows the caller's own permission; D15: the licence is read first.
+  const canManageZeroTrust = can(role, "policy:manage");
+  const entitled = useFQDNEntitlement();
   const alive = useRef(true), saving = useRef(false), committedStage = useRef(false), inventoryEpoch = useRef(0), pathEpoch = useRef(0), resourceId = useRef<string | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; inventoryEpoch.current++; pathEpoch.current++; }; }, []);
   const reload = useCallback(async () => {
@@ -108,14 +114,14 @@ export function HostnameAccessDialog({ orgId, role, site, gateway, connectionId:
   }
   const existingProfile = existingDNS ? matchResolverProfile(hostname, existingDNS)?.profile : undefined;
   const recordDNSReady = existingProfile ? !existingProfile.legacy_default && !!existingProfile.static_records?.length && existingProfile.endpoints.length > 0 && validCNAMEUpstreams(existingProfile.endpoints) : upstreams.length > 0 && validCNAMEUpstreams(upstreams);
-  const valid = name.trim() && validHostname(hostname) && validHostname(target) && (!record || record.type === "CNAME") && subjects.length > 0 && subjects.every(subject => subject.kind === "user" ? members.some(member => member.user_id === subject.id) : groups.some(group => group.id === subject.id))
+  const valid = name.trim() && withinLimit(name, FQDN_NAME_MAX) && validHostname(hostname) && validHostname(target) && (!record || record.type === "CNAME") && subjects.length > 0 && subjects.every(subject => subject.kind === "user" ? members.some(member => member.user_id === subject.id) : groups.some(group => group.id === subject.id))
     && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 && supportedConfiguration(configuration)
     && recordDNSReady;
   async function refreshResource(id: string) {
     const result = await loadOne(() => api.GET("/api/v1/organizations/{orgId}/fqdn-resources", { params: { path: { orgId } } }));
     if (!alive.current) return;
-    if (result.ok && Array.isArray(result.data)) setResource((result.data as HostnameResource[]).find(item => item.id === id) ?? null);
-    else setError("Saved, but the latest resolver status is unavailable. Refresh status before testing.");
+    if (result.ok && Array.isArray(result.data)) setResource(liveResources(result.data as HostnameResource[]).find(item => item.id === id) ?? null);
+    else setError("Saved, but the latest status could not be loaded. Refresh status before testing.");
   }
   async function save() {
     if (!alive.current || saving.current || loading || pathLoading || loadError || pathError || !supported || !valid || uncertain || complete || !configuration) return;
@@ -153,7 +159,8 @@ export function HostnameAccessDialog({ orgId, role, site, gateway, connectionId:
       const inventory = await api.GET("/api/v1/organizations/{orgId}/fqdn-resources", { params: { path: { orgId } } });
       if (!alive.current) return;
       if (inventory.error || !Array.isArray(inventory.data)) throw new Error("Could not verify existing hostname resources. DNS is saved; retry to continue.");
-      const matching = (inventory.data as HostnameResource[]).filter(item => matchesHostnameResource(item, hostname, site.id, gateway.id, path, protocol, Number(port)));
+      // Archived resources keep their hostname history only; a new grant never binds to one.
+      const matching = liveResources(inventory.data as HostnameResource[]).filter(item => matchesHostnameResource(item, hostname, site.id, gateway.id, path, protocol, Number(port)));
       if (matching.length > 1) throw new Error("Multiple resources match this hostname and service. Review them in Access resources before adding a grant.");
       let selected = matching[0];
       if (resourceId.current && selected?.id !== resourceId.current) throw new Error("The saved resource changed. Review it in Access resources before continuing.");
@@ -188,7 +195,9 @@ export function HostnameAccessDialog({ orgId, role, site, gateway, connectionId:
   }
   return <Modal placement="right" size="enrollment" showClose title={record ? "Grant hostname access" : "Add hostname access"} onDismiss={() => { if (!busy) onClose(); }} actions={<><Button variant="ghost" disabled={busy} onClick={onClose}>{complete ? "Done" : "Close"}</Button>{!complete && <Button disabled={busy || loading || pathLoading || !valid || !supported || !!loadError || !!pathError || uncertain} onClick={() => void save()}>{busy ? "Saving…" : started ? "Continue saving" : "Save hostname access"}</Button>}</>}>
     <div className="space-y-5">
-      <p className="text-sm text-ink-tertiary">Give selected people access to a private hostname through this connection. DNS and access rules are saved together in this flow.</p>
+      <p className="text-sm text-ink-tertiary">Give selected people access to a private hostname through an AWS site-to-site IPsec connection on this gateway. The DNS record, the resource and the access rules are saved together.</p>
+      {entitled === false && <p role="alert" className="rounded-inset border border-warn/40 bg-warn/10 p-3 text-sm text-warn">{FQDN_PLAN_SENTENCE}</p>}
+      <ZeroTrustRequirement orgId={orgId} role={role} mode={loading ? null : enforcing ? "enforcing" : "off"} showLink={false} />
       <div className="rounded-inset border border-line p-3 text-sm"><strong>{site.name}</strong><span className="text-ink-tertiary"> → {gateway.name}</span></div>
       {loading ? <Loading label="Checking access prerequisites…" /> : loadError ? <ErrorText>{loadError}</ErrorText> : !supported ? <ErrorText>{staticPath ? staticSupportMessage : "This gateway has not reported current hostname-access support. Update the gateway and wait for its next report, then refresh prerequisites."}</ErrorText> : <p className="text-xs text-ink-tertiary">Gateway supports desktop hostname access. Traffic is limited to the connection's approved remote IPv4 ranges.</p>}
       {!busy && <Button size="sm" variant="ghost" onClick={() => void reload()}>Refresh prerequisites</Button>}
@@ -196,8 +205,9 @@ export function HostnameAccessDialog({ orgId, role, site, gateway, connectionId:
         <Field label="Connection"><Select value={connectionId} disabled={!!scopedConnection} onChange={event => setConnectionId(event.target.value)}><option value="">Select an enabled connection</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
         {pathLoading ? <Loading label="Checking connection…" /> : pathError ? <ErrorText>{pathError}</ErrorText> : configuration && !supportedConfiguration(configuration) ? <ErrorText>Desktop hostname access requires an AWS BGP or AWS static connection.</ErrorText> : configuration && <p className="text-xs text-ink-tertiary">Approved application ranges: {configuration.configuration?.remote_prefixes.join(", ")}. The target must resolve to addresses within these ranges.</p>}
         {staticPath && <IPsecStaticDesktopRoutes />}
-        <Field label="Display name"><Input value={name} maxLength={128} placeholder="Production web app" onChange={event => setName(event.target.value)} /></Field>
-        <Field label="Private hostname"><Input value={hostname} disabled={!!record} placeholder="app.internal.example.com" onChange={event => { setHostname(event.target.value); if (!name || name === hostname) setName(event.target.value); }} /></Field>
+        <Field label="Display name" help={<span className="text-xs text-ink-tertiary">{`Up to ${FQDN_NAME_MAX} characters.`}</span>}><Input value={name} maxLength={FQDN_NAME_MAX} placeholder="Production web app" onChange={event => setName(event.target.value)} /></Field>
+        {!withinLimit(name, FQDN_NAME_MAX) && <ErrorText>{`The display name can be up to ${FQDN_NAME_MAX} characters.`}</ErrorText>}
+        <Field label="Private hostname"><Input value={hostname} disabled={!!record} placeholder="app.internal.example.com" onChange={event => { setHostname(event.target.value); if (!name || name === hostname.slice(0, FQDN_NAME_MAX)) setName(event.target.value.slice(0, FQDN_NAME_MAX)); }} /></Field>
         <Field label="Target hostname"><Input value={target} placeholder="internal-load-balancer.example.net" onChange={event => setTarget(event.target.value)} /></Field>
         <p className="text-xs text-ink-tertiary">Creates a CNAME alias to the application's DNS name. A and AAAA records remain available in the DNS profile editor.</p>
         {existingProfile ? <div className="space-y-2 rounded-inset border border-line p-3 text-xs text-ink-tertiary"><p>Uses DNS profile <strong>{existingProfile.name}</strong>. Target DNS servers: {existingProfile.endpoints.map(endpoint => endpoint.address).join(", ") || "not configured"}. Existing DNS settings are preserved.</p>{!recordDNSReady && <><ErrorText>This flow needs managed CNAME records with target lookup enabled. Update this DNS profile first.</ErrorText>{onEditDNS && <Button size="sm" variant="ghost" onClick={onEditDNS}>Edit DNS profile</Button>}</>}</div> : <PrivateDNSCNAMEUpstreams profileIndex={0} endpoints={upstreams} onChange={setUpstreams} />}
@@ -206,11 +216,11 @@ export function HostnameAccessDialog({ orgId, role, site, gateway, connectionId:
         <ul className="flex flex-wrap gap-2">{subjects.map(subject => <li key={`${subject.kind}:${subject.id}`} className="flex items-center gap-2 rounded-md border border-line px-2 py-1 text-sm"><span>{subject.label} <span className="text-xs text-ink-tertiary">· {subject.kind}</span></span><button type="button" aria-label={`Remove ${subject.label}`} onClick={() => setSubjects(current => current.filter(item => item !== subject))} className="px-1 text-ink-tertiary hover:text-ink-heading">×</button></li>)}</ul>
         <p className="text-xs text-ink-tertiary">Access applies to the selected users' connected devices.</p>
       </fieldset>
-      <details className="rounded-inset border border-line p-3"><summary className="cursor-pointer text-sm font-medium">Organization prerequisites · {loading ? "checking" : fqdnEnabled && enforcing ? "enabled" : "review required"}</summary><div className="mt-3 space-y-4"><p className="text-xs text-ink-tertiary">These settings affect the entire organization. Review their existing impact checks here; saving a hostname does not turn them on.</p><FQDNEnforcementSetting orgId={orgId} role={role} central canEdit /><ModeSection orgId={orgId} canManage central onPolicyChange={() => void reload()} /><Button size="sm" variant="ghost" onClick={() => void reload()}>Recheck prerequisites</Button></div></details>
+      <details className="rounded-inset border border-line p-3"><summary className="cursor-pointer text-sm font-medium">FQDN access and Zero Trust enforcement · {loading ? "checking" : fqdnEnabled && enforcing ? "both on" : "action needed"}</summary><div className="mt-3 space-y-4"><p className="text-xs text-ink-tertiary">Both are required for hostname access and affect the whole organization. Saving a hostname does not turn them on.</p><FQDNEnforcementSetting orgId={orgId} role={role} central canEdit /><ModeSection orgId={orgId} canManage={canManageZeroTrust} central onPolicyChange={() => void reload()} />{!canManageZeroTrust && !enforcing && <p className="text-xs text-ink-tertiary">{ZERO_TRUST_OWNER_SENTENCE}</p>}<Button size="sm" variant="ghost" onClick={() => void reload()}>Recheck prerequisites</Button></div></details>
       <p className="rounded-inset border border-line p-3 text-xs text-ink-tertiary">Access is enforced by resolved IP address and port. Other hostnames sharing the same load balancer IP and service port share this network access; HTTP hostname or TLS SNI isolation is not provided.</p>
       {progress && <p role="status" className="text-sm text-ink-heading">{progress}</p>}
       <ErrorText>{error}</ErrorText>
-      {resource && <div className="space-y-2 rounded-inset border border-line p-3 text-sm"><p>Resolver state: <strong>{resource.state}</strong> · {resource.answer_count} active {resource.answer_count === 1 ? "address" : "addresses"}</p><p className="text-xs text-ink-tertiary">{!fqdnEnabled || !enforcing ? "Access is pending: enable both FQDN and Zero Trust enforcement after reviewing their impact above." : "Saved rules still require fresh DNS answers, gateway policy application and the cloud return path. Test the hostname from an authorized device to verify access."}</p><div className="flex flex-wrap items-center gap-3"><Button size="sm" variant="ghost" disabled={busy} onClick={() => void refreshResource(resource.id)}>Refresh resolver status</Button><Link className="text-accent-400 hover:underline" to={`/access/resources/fqdn/${resource.id}`}>View resource and access rules</Link></div></div>}
+      {resource && <div className="space-y-2 rounded-inset border border-line p-3 text-sm"><p>State: <strong>{stateLabel(resource.state)}</strong> · {resource.answer_count} resolved {resource.answer_count === 1 ? "address" : "addresses"}</p><p className="text-xs text-ink-tertiary">{nextStep(resource)}</p><p className="text-xs text-ink-tertiary">{!fqdnEnabled || !enforcing ? "Access starts once FQDN access and Zero Trust enforcement are both on. Review them above." : "Test the hostname from an authorized device. Access also needs the cloud return path to this gateway."}</p><div className="flex flex-wrap items-center gap-3"><Button size="sm" variant="ghost" disabled={busy} onClick={() => void refreshResource(resource.id)}>Refresh status</Button><Link className="text-accent-400 hover:underline" to={`/access/resources/fqdn/${resource.id}`}>View resource and access rules</Link></div></div>}
       {uncertain && <Link className="text-sm text-accent-400 hover:underline" to="/access/resources?type=fqdn">Review saved resources before retrying</Link>}
     </div>
   </Modal>;

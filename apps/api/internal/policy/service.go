@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 
@@ -1048,6 +1049,9 @@ func (s *Service) BuildSnapshot(ctx context.Context, orgID uuid.UUID) (Snapshot,
 	if s.fqdnEntitled != nil {
 		snap.FQDNResourcesLicensed = s.fqdnEntitled()
 	}
+	if err := loadNodePolicyVersions(ctx, s.pool, &snap, orgID); err != nil {
+		return Snapshot{}, err
+	}
 	// A missing dependency, disabled opt-in, or absent entitlement is not an
 	// error and must not revive a stored FQDN rule. The compiler sees an empty
 	// FQDN input and default-denies that destination.
@@ -1082,10 +1086,98 @@ func appendActiveFQDNGenerations(ctx context.Context, snap *Snapshot, reader fqd
 			if a, e := netip.ParseAddr(snap.GatewayDNSAddress); e == nil && a.Is4() {
 				resource.Active.ResolverAddresses = []string{netip.PrefixFrom(a, 32).String()}
 			}
+		} else if len(generation.ResolverConfig.StaticRecords) > 0 && generation.ResolverConfig.IPsecPath == nil {
+			// FQDN-UX-1 D9: a DNS-records profile is answered by the selected gateway's DNS address.
+			if a, e := netip.ParseAddr(snap.GatewayDNSAddress); e == nil && a.Is4() {
+				resource.Active.ResolverAddresses = []string{netip.PrefixFrom(a, 32).String()}
+				resource.Active.GatewayDNSResolver = true
+			}
 		}
 		snap.FQDNResources = append(snap.FQDNResources, resource)
 	}
 	return nil
+}
+
+// appendFQDNUX1Inputs loads the address ranges FQDN-UX-1 D1 needs: Tunnex's own ranges, which no answer
+// may name, and the IPsec remote prefixes that bound an IPsec-resolved answer. Every reader of the
+// snapshot gets them, so the D1 refusal holds on every compile path.
+func appendFQDNUX1Inputs(ctx context.Context, q *sqlc.Queries, snap *Snapshot, orgID uuid.UUID) error {
+	v6, err := q.ListCrossGatewayIPv6Pool(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	vips, err := q.ListVIPRangesForOrg(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	for _, raw := range append(v6, vips...) {
+		if p, e := netip.ParsePrefix(raw); e == nil {
+			snap.TunnexRanges = append(snap.TunnexRanges, p.Masked().String())
+		}
+	}
+	reservations, err := q.ListIPsecProviderReservations(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	for _, r := range reservations {
+		p, e := netip.ParsePrefix(r.Cidr)
+		if e != nil {
+			continue
+		}
+		switch r.Class {
+		case "ipsec_remote":
+			snap.IPsecRemoteRanges = append(snap.IPsecRemoteRanges, p.Masked().String())
+		case "ipsec_inside": // IPsec tunnel inside addresses are Tunnex's own, like the WireGuard ones
+			snap.TunnexRanges = append(snap.TunnexRanges, p.Masked().String())
+		}
+	}
+	sort.Strings(snap.TunnexRanges)
+	sort.Strings(snap.IPsecRemoteRanges)
+	return nil
+}
+
+// loadNodePolicyVersions fills Snapshot.NodePolicyVersions, the per-target gate of FQDN-UX-1 D2/D9/D11.
+// Only the served-artifact paths (BuildSnapshot: CompiledForNode, CompiledArtifactsForNodes and the
+// device forward projection) load it, so the pushed hash, the served artifact and the client's zone list
+// agree. Snapshot readers that do not load it (transaction-scoped projections) see exactly the old output.
+// Two stable columns only, so a pinned older schema still reads.
+func loadNodePolicyVersions(ctx context.Context, pool *pgxpool.Pool, snap *Snapshot, orgID uuid.UUID) error {
+	if pool == nil {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `SELECT id,capabilities FROM nodes WHERE org_id=$1 AND revoked_at IS NULL`, orgID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var caps []byte
+		if err := rows.Scan(&id, &caps); err != nil {
+			return err
+		}
+		if v := reportedPolicyVersion(caps); v > 0 {
+			if snap.NodePolicyVersions == nil {
+				snap.NodePolicyVersions = map[uuid.UUID]int{}
+			}
+			snap.NodePolicyVersions[id] = v
+		}
+	}
+	return rows.Err()
+}
+
+// reportedPolicyVersion reads max_policy_version from a stored capabilities document. Only a typed JSON
+// number counts (as gatewayRendersMCPDeny); anything else reads as never reported (0).
+func reportedPolicyVersion(capabilities []byte) int {
+	var caps map[string]json.RawMessage
+	if json.Unmarshal(capabilities, &caps) != nil {
+		return 0
+	}
+	var v int
+	if raw, ok := caps["max_policy_version"]; !ok || json.Unmarshal(raw, &v) != nil {
+		return 0
+	}
+	return v
 }
 
 // BuildSnapshotWithQueries exposes the canonical snapshot loader to an
@@ -1138,10 +1230,18 @@ func buildSnapshotWithQueries(ctx context.Context, q *sqlc.Queries, orgID uuid.U
 	snap := Snapshot{Mode: settings.ZeroTrustMode, FQDNResourcesEnabled: settings.FqdnResourcesEnabled}
 	if org, e := q.GetOrganizationByID(ctx, orgID); e != nil {
 		return Snapshot{}, e
-	} else if cidr, e := ipalloc.GatewayCIDR(org.PoolCidr); e == nil {
-		if p, e := netip.ParsePrefix(cidr); e == nil {
-			snap.GatewayDNSAddress = p.Addr().String()
+	} else {
+		if cidr, e := ipalloc.GatewayCIDR(org.PoolCidr); e == nil {
+			if p, e := netip.ParsePrefix(cidr); e == nil {
+				snap.GatewayDNSAddress = p.Addr().String()
+			}
 		}
+		if p, e := netip.ParsePrefix(org.PoolCidr); e == nil {
+			snap.TunnexRanges = append(snap.TunnexRanges, p.Masked().String())
+		}
+	}
+	if err := appendFQDNUX1Inputs(ctx, q, &snap, orgID); err != nil {
+		return Snapshot{}, err
 	}
 	snap.CrossGatewayGraph, err = gatewaymesh.Load(ctx, q, orgID, settings.CrossGatewayClientsEnabled, settings.SandboxesEnabled)
 	if err != nil {

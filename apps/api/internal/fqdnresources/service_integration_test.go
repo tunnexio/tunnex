@@ -22,7 +22,7 @@ func TestPostgresResourceContractFailClosedAndBounded(t *testing.T) {
 	if adminURL == "" {
 		t.Skip("set TUNNEX_TEST_DATABASE_URL to run disposable Postgres resource-contract proof")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute) // full migration chain on a shared test server
 	defer cancel()
 	base, err := url.Parse(adminURL)
 	if err != nil {
@@ -46,7 +46,7 @@ func TestPostgresResourceContractFailClosedAndBounded(t *testing.T) {
 	}()
 	testURL := *base
 	testURL.Path = "/" + name
-	if err := db.MigrateTo(testURL.String(), 232); err != nil {
+	if err := db.Up(testURL.String()); err != nil { // service reads the newest schema (FQDN-UX-1 archive columns)
 		t.Fatal(err)
 	}
 	pool, err := pgxpool.New(ctx, testURL.String())
@@ -64,13 +64,18 @@ func TestPostgresResourceContractFailClosedAndBounded(t *testing.T) {
 	}
 
 	org, site, gateway, resource := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	exec(`INSERT INTO organizations(id,name,slug,pool_cidr) VALUES($1,'resource contract',$2,'10.248.0.0/24')`, org, "resource-"+org.String()[:8])
+	exec(`INSERT INTO organizations(id,name,slug,pool_cidr,fqdn_resources_enabled) VALUES($1,'resource contract',$2,'10.248.0.0/24',true)`, org, "resource-"+org.String()[:8])
 	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'selected')`, site, org)
+	exec(`INSERT INTO site_subnets(id,site_id,cidr,status) VALUES($1,$2,'10.0.0.0/8','approved')`, uuid.New(), site) // F4: fixture answers are approved
 	exec(`INSERT INTO nodes(id,org_id,name,cert_serial,site_id) VALUES($1,$2,'gateway',$3,$4)`, gateway, org, "resource-"+gateway.String(), site)
 	exec(`INSERT INTO fqdn_resources(id,org_id,name,fqdn,resolver_site_id,resolver_node_id) VALUES($1,$2,'orders','orders.internal',$3,$4)`, resource, org, site, gateway)
 	config := uuid.New()
 	exec(`INSERT INTO fqdn_resolver_context_configs(id,org_id,site_id,gateway_id,version,state) VALUES($1,$2,$3,$4,1,'active')`, config, org, site, gateway)
 	exec(`INSERT INTO fqdn_resolver_context_endpoints(config_id,org_id,ordinal,address,port,transport) VALUES($1,$2,0,'10.53.0.53'::inet,53,'udp')`, config, org)
+	// The legacy profile row every production writer creates (0118 backfill or
+	// SetResolverProfiles); the policy snapshot, and so "healthy", needs it.
+	exec(`INSERT INTO fqdn_resolver_context_profiles(id,config_id,org_id,ordinal,name,provider_hint,legacy_default) VALUES($1,$1,$2,0,'Legacy resolver','on_premises',true)`, config, org)
+	exec(`INSERT INTO fqdn_resolver_context_profile_endpoints(profile_id,org_id,ordinal,address,port,transport) VALUES($1,$2,0,'10.53.0.53'::inet,53,'udp')`, config, org)
 	svc := New(pool)
 	draft := uuid.New()
 	exec(`INSERT INTO fqdn_resources(id,org_id,name,fqdn) VALUES($1,$2,'draft','draft.internal')`, draft, org)

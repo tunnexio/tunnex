@@ -1583,20 +1583,21 @@ type FqdnResolverContextProfileSuffix struct {
 }
 
 type FqdnResource struct {
-	ID                                    uuid.UUID   `json:"id"`
-	OrgID                                 uuid.UUID   `json:"org_id"`
-	Name                                  string      `json:"name"`
-	Fqdn                                  string      `json:"fqdn"`
-	Protocol                              string      `json:"protocol"`
-	PortLow                               *int32      `json:"port_low"`
-	PortHigh                              *int32      `json:"port_high"`
-	ResolverNodeID                        pgtype.UUID `json:"resolver_node_id"`
-	CreatedAt                             time.Time   `json:"created_at"`
-	UpdatedAt                             time.Time   `json:"updated_at"`
-	Label                                 *string     `json:"label"`
-	ResolverSiteID                        pgtype.UUID `json:"resolver_site_id"`
-	ApplicationIpsecConnectionID          pgtype.UUID `json:"application_ipsec_connection_id"`
-	ApplicationIpsecConfigurationRevision *int64      `json:"application_ipsec_configuration_revision"`
+	ID                                    uuid.UUID          `json:"id"`
+	OrgID                                 uuid.UUID          `json:"org_id"`
+	Name                                  string             `json:"name"`
+	Fqdn                                  string             `json:"fqdn"`
+	Protocol                              string             `json:"protocol"`
+	PortLow                               *int32             `json:"port_low"`
+	PortHigh                              *int32             `json:"port_high"`
+	ResolverNodeID                        pgtype.UUID        `json:"resolver_node_id"`
+	CreatedAt                             time.Time          `json:"created_at"`
+	UpdatedAt                             time.Time          `json:"updated_at"`
+	Label                                 *string            `json:"label"`
+	ResolverSiteID                        pgtype.UUID        `json:"resolver_site_id"`
+	ApplicationIpsecConnectionID          pgtype.UUID        `json:"application_ipsec_connection_id"`
+	ApplicationIpsecConfigurationRevision *int64             `json:"application_ipsec_configuration_revision"`
+	ArchivedAt                            pgtype.Timestamptz `json:"archived_at"`
 }
 
 type FqdnResourceAnswerGeneration struct {
@@ -1619,6 +1620,7 @@ type FqdnResourceAnswerGeneration struct {
 	ResolverMatchSuffix        *string            `json:"resolver_match_suffix"`
 	ResolverKind               string             `json:"resolver_kind"`
 	ApplicationDesiredRevision *int64             `json:"application_desired_revision"`
+	DroppedAddresses           []netip.Addr       `json:"dropped_addresses"`
 }
 
 type FqdnResourceGenerationAnswer struct {

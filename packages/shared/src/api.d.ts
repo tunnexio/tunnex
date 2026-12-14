@@ -5159,8 +5159,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete an unreferenced FQDN resource
-         * @description Server refuses deletion while a rule reference or active generation exists; read impact first.
+         * Archive or delete an unreferenced FQDN resource
+         * @description Refused (409 fqdn_resource_in_use, rules described) while a rule names the resource. A resource that never resolved is deleted. One with resolver history is archived (FQDN-UX-1 D3): its active generation is withdrawn, its resolver binding is cleared, it leaves lists and pickers, compiles nothing, stops resolving and frees its hostname and name; GET still returns it with state archived.
          */
         delete: operations["deleteFQDNResource"];
         options?: never;
@@ -12013,6 +12013,7 @@ export interface components {
             id: string;
             /** Format: uuid */
             org_id: string;
+            /** @description Requests are limited to 100 characters; a row stored before that limit may be longer (up to 128) and must be shortened to save an edit. */
             name: string;
             /**
              * @description Exactly one destination kind. This contract is only for normalized FQDN destinations; static CIDR resources retain the existing Resource contract.
@@ -12028,7 +12029,7 @@ export interface components {
             label?: string | null;
             /** @description Exact AWS BGP application connection; independent from DNS resolver transport. */
             application_ipsec_path?: components["schemas"]["FQDNApplicationIPsecPath"] | null;
-            /** @description Null means saved draft: it must not compile or authorize traffic. */
+            /** @description Null means saved draft (or archived): it must not compile or authorize traffic. */
             resolver_context?: components["schemas"]["FQDNResolverContext"] | null;
             /** @description Server-recorded profile provenance for the latest answer lifecycle generation. Null means no profile has been selected or queried. */
             resolver_profile_selection?: components["schemas"]["FQDNResolverProfileSelection"] | null;
@@ -12038,10 +12039,27 @@ export interface components {
              */
             generation?: number | null;
             /**
-             * @description unconfigured means a Site/Gateway pair is selected but has no active server-managed direct DNS endpoint configuration; it cannot compile or authorize traffic.
+             * @description Precedence: archived > draft > unconfigured > waiting_for_feature > lifecycle outcome. unconfigured means a Site/Gateway pair is selected but has no active server-managed DNS configuration. waiting_for_feature means the organization has not turned FQDN access on, so nothing resolves or compiles. healthy means the policy compiler would compile the active answers now (same eligibility as the policy snapshot: fresh TTL, active unrevoked gateway, current resolver configuration, feature on). outside_approved_ranges means every answer was refused (outside the site's approved routed ranges, or a Tunnex-owned address); see dropped_addresses. archived resources appear only on direct reads.
              * @enum {string}
              */
-            state: "draft" | "unconfigured" | "resolving" | "healthy" | "stale" | "failed" | "nxdomain";
+            state: "draft" | "unconfigured" | "waiting_for_feature" | "resolving" | "healthy" | "stale" | "failed" | "nxdomain" | "outside_approved_ranges" | "archived";
+            /** @description Answers refused on the latest resolve. With state outside_approved_ranges every answer was refused; with state healthy some were refused and the others are in use. */
+            dropped_addresses: string[];
+            /**
+             * Format: date-time
+             * @description Set once archived; an archived resource cannot be edited or named by a rule.
+             */
+            archived_at?: string | null;
+            /** @description The gateway that produced the active generation: the selected gateway, or (FQDN-UX-1 D17) a failover gateway of the same site. Null when no generation is active. name is empty if that gateway was since deleted. */
+            resolved_by_gateway?: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            } | null;
+            /** @description FQDN-UX-1 D25: true while a lookup the administrator caused is running: a DNS profile edit (the pending lookup uses a different resolver configuration than the active answers) or a hostname, ports or gateway edit. Routine refreshes do not set it. With state healthy, access keeps working meanwhile (show Ready with Updating); with state resolving, the active answers no longer authorize traffic (for example their DNS profile was replaced) until the new lookup publishes. */
+            updating: boolean;
+            /** @description True once the resource has resolver history (answer generations or gateway DNS requests). DELETE then archives instead of deleting. */
+            has_history: boolean;
             /** @description Active-generation answer count; never an inferred DNS result. */
             answer_count: number;
             effective_ttl_seconds?: number | null;
@@ -12230,9 +12248,11 @@ export interface components {
             referencing_rule_count: number;
             /** @description Bounded policy rule identities blocking deletion, projected by the server for truthful recovery UI. */
             referencing_rule_ids: string[];
+            /** @description FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name). */
+            referencing_rules: components["schemas"]["FQDNResourceRuleReference"][];
             /** @description True when more referenced rules exist than the bounded identity list returns. */
             rule_ids_truncated: boolean;
-            /** @description True only when a live FQDN generation exists and must be withdrawn before deletion. */
+            /** @description True when a live FQDN generation exists; an enforcement edit or archive withdraws it. */
             generation_withdrawal_required: boolean;
         };
         FQDNResourceRuleReference: {
@@ -12240,6 +12260,8 @@ export interface components {
             id: string;
             /** @enum {string} */
             source_kind: "group" | "user" | "site" | "cidr" | "agent" | "agent_group";
+            /** @description Readable rule source (group, user, site, CIDR, device or agent group name); rules have no name of their own. Empty only if the source is gone. */
+            source_name: string;
             /** @description Current rule state, projected from the authoritative policy row. */
             enabled: boolean;
         };
@@ -12270,7 +12292,7 @@ export interface components {
             /** @description Stored server failure reason when available; never browser-derived. */
             server_reason?: string | null;
             /** @enum {string} */
-            next_action: "edit_resource" | "configure_resolver" | "wait_for_resolution" | "refresh" | "review_resolver" | "none";
+            next_action: "edit_resource" | "configure_resolver" | "wait_for_resolution" | "refresh" | "review_resolver" | "enable_fqdn_access" | "review_dns_records" | "none";
             /** @description True only when the selected context has an active server-managed resolver configuration. */
             resolver_ready: boolean;
             referencing_rule_count: number;
@@ -12287,10 +12309,13 @@ export interface components {
             expected_impact_token?: string | null;
             referencing_rule_count: number;
             referencing_rule_ids: string[];
+            /** @description FQDN-UX-1 D24: the same rules, named by source (source_kind, source_name), for the edit confirmation. */
+            referencing_rules: components["schemas"]["FQDNResourceRuleReference"][];
             rule_ids_truncated: boolean;
             generation_withdrawal_required: boolean;
+            /** @description FQDN-UX-1 D4: true for an enforcement edit even with rules or a live generation; the save withdraws the active generation and a new resolve starts. False for an archived resource, or an AWS IPsec application-path resource still named by rules. */
             mutation_allowed: boolean;
-            /** @description Explicit refusal rather than a guessed enforcement result. */
+            /** @description Plain sentence when mutation_allowed is false. */
             refusal_reason: string | null;
         };
         FQDNResourceSettingImpact: {
@@ -24365,12 +24390,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Deleted */
-            204: {
+            /** @description Deleted or archived */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        /** @description True when the resource had history and was archived; false when it was deleted. */
+                        archived: boolean;
+                    };
+                };
             };
             default: components["responses"]["Error"];
         };

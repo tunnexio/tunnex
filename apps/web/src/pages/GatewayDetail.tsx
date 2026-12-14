@@ -23,6 +23,7 @@ import {
   gatewayOperationalLabel,
   groupNotes,
   toGatewayRow,
+  missingAddress,
 } from "../lib/gatewaysview";
 import { useGatewayInventory } from "../lib/useGatewayInventory";
 
@@ -197,7 +198,7 @@ export default function GatewayDetail() {
           </>}>
           {tab === "overview" && <>
             <dl className="gw-facts tnx-resource-facts tnx-resource-facts-three">
-              <Fact label="Endpoint">{node.endpoint ?? "Not reported"}</Fact>
+              <Fact label="Endpoint">{node.endpoint ?? (node.status === "revoked" ? "Not reported" : (() => { const missing = missingAddress(node, state.kind === "ready" ? state.nodes : [], typeof org?.cross_gateway_clients_enabled === "boolean" ? org.cross_gateway_clients_enabled : undefined); return <><span>{missing.label}</span>{missing.fix && <small>{missing.fix}</small>}</>; })())}</Fact>
               <Fact label="Site">{row.siteName ?? "No site assigned"}</Fact>
               <Fact label="Credential"><Badge tone={node.status === "revoked" ? "neutral" : "ok"}>{node.status}</Badge></Fact>
               <Fact label="Agent version">{node.agent_version || "Not reported"}</Fact>

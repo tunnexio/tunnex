@@ -33,7 +33,7 @@ vi.mock("../src/lib/api", async () => {
 import { api } from "../src/lib/api";
 import AccessResources from "../src/pages/AccessResources";
 
-const row = (id: string, name = id) => ({ id, name, fqdn: `${id}.example.com`, protocol: "tcp", port_low: 443, port_high: null, state: "healthy", answer_count: 1, resolver_context: null, generation: 1 });
+const row = (id: string, name = id) => ({ dropped_addresses: [], archived_at: null, has_history: true, id, name, fqdn: `${id}.example.com`, protocol: "tcp", port_low: 443, port_high: null, state: "healthy", answer_count: 1, resolver_context: null, generation: 1 });
 const clearImpact = (id: string) => ({ data: { referencing_rule_count: 0, referencing_rule_ids: [], generation_withdrawal_required: false, resource_id: id } });
 function page() { return render(<MemoryRouter initialEntries={["/access/resources?type=fqdn"]}><AccessResources /></MemoryRouter>); }
 
@@ -51,7 +51,7 @@ describe("FQDN resource regressions", () => {
     let resolveImpact!: (value: unknown) => void;
     impacts.a = new Promise(resolve => { resolveImpact = resolve; });
     const rendered = page();
-    await resourceAction("Alpha", "Delete");
+    await resourceAction("Alpha", "Archive");
     expect(screen.getByRole("dialog")).toBeTruthy();
     emailVerified = false;
     rendered.rerender(<MemoryRouter initialEntries={["/access/resources?type=fqdn"]}><AccessResources /></MemoryRouter>);
@@ -59,7 +59,7 @@ describe("FQDN resource regressions", () => {
     await act(async () => { resolveImpact(clearImpact("a")); });
     await screen.findByRole("button", { name: "Alpha" });
     fireEvent.click(screen.getByRole("button", { name: "Actions for Alpha" }));
-    expect(screen.queryByRole("menuitem", { name: "Delete Alpha" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Archive Alpha" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Edit Alpha" })).toBeNull();
     expect(api.DELETE).not.toHaveBeenCalled();
     expect(api.PATCH).not.toHaveBeenCalled();
@@ -67,19 +67,20 @@ describe("FQDN resource regressions", () => {
 
   it.each([
     { referencing_rule_count: -1, referencing_rule_ids: [], generation_withdrawal_required: false },
-    { referencing_rule_count: 0, referencing_rule_ids: [], generation_withdrawal_required: undefined },
+    // FQDN-UX-1 D3: a live resolved set no longer blocks archive, so generation_withdrawal_required is not checked.
+    { referencing_rule_count: 0.5, referencing_rule_ids: [], generation_withdrawal_required: false },
     { referencing_rule_count: 0, referencing_rule_ids: null, generation_withdrawal_required: false },
   ])("refuses deletion when the server impact is incomplete or malformed: %j", async impact => {
     rows = [row("a", "Alpha")];
     impacts.a = { data: impact };
     page();
-    await resourceAction("Alpha", "Delete");
-    await screen.findByText(/Server deletion impact could not be loaded/);
-    const remove = screen.getByRole("button", { name: "Delete FQDN resource" }) as HTMLButtonElement;
+    await resourceAction("Alpha", "Archive");
+    await screen.findByText(/Could not check which rules use this resource/);
+    const remove = screen.getByRole("button", { name: "Archive resource" }) as HTMLButtonElement;
     expect(remove.disabled).toBe(true);
     fireEvent.click(remove);
     expect(api.DELETE).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Server impact: 0 referencing rules/)).toBeNull();
+    expect(screen.queryByText(/No rules use this resource/)).toBeNull();
   });
 
   it("keeps membership lookup failure retryable and distinct from permission denial", async () => {
@@ -110,14 +111,14 @@ describe("FQDN resource regressions", () => {
     impacts.a = new Promise((resolve) => { resolveA = resolve; });
     impacts.b = clearImpact("b");
     page();
-    await resourceAction("Alpha", "Delete");
+    await resourceAction("Alpha", "Archive");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await resourceAction("Beta", "Delete");
-    await screen.findByText(/Server impact: 0 referencing rules/);
+    await resourceAction("Beta", "Archive");
+    await screen.findByText(/No rules use this resource/);
     resolveA(clearImpact("a"));
     await Promise.resolve();
-    expect(screen.getByText(/Server impact: 0 referencing rules/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Delete FQDN resource" }));
+    expect(screen.getByText(/No rules use this resource/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Archive resource" }));
     await waitFor(() => expect(vi.mocked(api.DELETE)).toHaveBeenCalled());
     expect(vi.mocked(api.DELETE).mock.calls[0][1]).toMatchObject({ params: { path: { resourceId: "b" } } });
   });
@@ -125,14 +126,14 @@ describe("FQDN resource regressions", () => {
   it("keeps deletion impact errors retryable and recovers POST/DELETE failures", async () => {
     rows = [row("a", "Alpha")]; impacts.a = { error: { error: { message: "impact down" } } };
     page();
-    await resourceAction("Alpha", "Delete");
-    expect(await screen.findByText(/Server deletion impact could not be loaded: impact down/)).toBeTruthy();
+    await resourceAction("Alpha", "Archive");
+    expect(await screen.findByText(/Could not check which rules use this resource: impact down/)).toBeTruthy();
     impacts.a = clearImpact("a"); fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText(/Server impact: 0 referencing rules/);
+    await screen.findByText(/No rules use this resource/);
     vi.mocked(api.DELETE).mockResolvedValueOnce({ error: { error: { message: "delete down" } } } as never);
-    fireEvent.click(screen.getByRole("button", { name: "Delete FQDN resource" }));
+    fireEvent.click(screen.getByRole("button", { name: "Archive resource" }));
     expect((await screen.findAllByText("delete down")).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Delete FQDN resource" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Archive resource" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: "Create resource" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Create FQDN resource/ }));
@@ -153,8 +154,8 @@ describe("FQDN resource regressions", () => {
     ];
     const rendered = page();
     const staleRow = (await screen.findByRole("button", { name: "Stale" })).closest("tr")!;
-    expect(within(staleRow).getByText("stale")).toBeTruthy();
-    expect(within(staleRow).queryByText(/active answers/)).toBeNull();
+    expect(within(staleRow).getByText("Out of date")).toBeTruthy();
+    expect(within(staleRow).queryByText(/resolved address/)).toBeNull();
     expect(screen.queryByText("0")).toBeNull();
     expect(screen.getByRole("button", { name: "All" }).closest("tr")?.textContent).toContain("TCP, all ports");
     expect(staleRow.textContent).toContain("TCP port 443");

@@ -128,7 +128,7 @@ WHERE q.org_id=$1 AND q.gateway_id=$2 AND q.state='pending'
        AND c.state='active' AND c.version=q.resolver_config_version
        AND c.site_id=q.site_id AND c.gateway_id=q.gateway_id
       WHERE r.id=q.resource_id AND r.org_id=q.org_id
-        AND r.resolver_site_id=q.site_id AND r.resolver_node_id=q.gateway_id
+        AND r.resolver_site_id=q.site_id AND `+resolverGatewayAuthorizedSQL("r", "q.gateway_id")+`
         AND EXISTS (
           SELECT 1 FROM fqdn_resolver_context_profiles p
           WHERE p.id=q.resolver_profile_id AND p.config_id=c.id AND p.org_id=q.org_id
@@ -328,8 +328,8 @@ SELECT r.org_id,r.resolver_site_id,r.resolver_node_id,s.org_id,n.org_id,n.site_i
        CASE WHEN n.capabilities->'dns_ipsec_resolve_version'='1'::jsonb THEN 1 ELSE 0 END, fqdn_application_ipsec_path_valid(r.org_id,r.resolver_site_id,r.resolver_node_id,r.application_ipsec_connection_id,r.application_ipsec_configuration_revision),r.fqdn,COALESCE((SELECT desired_revision FROM ipsec_connections WHERE id=r.application_ipsec_connection_id),0)
 FROM fqdn_resources r
 JOIN sites s ON s.id=r.resolver_site_id
-JOIN nodes n ON n.id=r.resolver_node_id
-WHERE r.id=$1 FOR UPDATE`, request.ResourceID).
+JOIN nodes n ON n.id=$2
+WHERE r.id=$1 FOR UPDATE OF r,s,n`, request.ResourceID, request.GatewayID).
 		Scan(&resourceOrg, &selectedSite, &selectedGateway, &siteOrg, &gatewayOrg, &gatewaySite, &rpcVersion, &ipsecRPCVersion, &staticReady, &currentHostname, &currentDesired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSuperseded
@@ -337,8 +337,22 @@ WHERE r.id=$1 FOR UPDATE`, request.ResourceID).
 	if err != nil {
 		return err
 	}
-	if resourceOrg != request.OrgID || siteOrg != request.OrgID || gatewayOrg != request.OrgID || selectedSite != request.SiteID || selectedGateway != request.GatewayID || gatewaySite != request.SiteID {
+	if resourceOrg != request.OrgID || siteOrg != request.OrgID || gatewayOrg != request.OrgID || selectedSite != request.SiteID || gatewaySite != request.SiteID {
 		return ErrSuperseded
+	}
+	if selectedGateway != request.GatewayID {
+		// D17: another gateway may carry the request only as a live failover for an offline selected
+		// gateway; IPsec-resolved and application-path requests never fail over.
+		if request.ResolverIPsecPath != nil || request.ResolverKind != "" {
+			return ErrSuperseded
+		}
+		var authorized bool
+		if err := tx.QueryRow(ctx, `SELECT `+resolverGatewayAuthorizedSQL("r", "$2::uuid")+` FROM fqdn_resources r WHERE r.id=$1`, request.ResourceID, request.GatewayID).Scan(&authorized); err != nil {
+			return err
+		}
+		if !authorized {
+			return ErrSuperseded
+		}
 	}
 	if request.Hostname != currentHostname || (request.ResolverKind == "static_cname" && (!staticReady || request.ApplicationDesiredRevision <= 0 || request.ApplicationDesiredRevision != currentDesired)) {
 		return ErrSuperseded

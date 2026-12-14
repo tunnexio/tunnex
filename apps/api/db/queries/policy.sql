@@ -91,8 +91,9 @@ WHERE id = $1 AND org_id = $2;
 -- ── policy_rules (allow grants) ─────────────────────────────────────────────────
 -- name: GetFQDNResourceForPolicy :one
 -- A policy destination may only name a resource owned by this organization.
+-- FQDN-UX-1 D3: an archived resource is not a destination (it left the picker).
 SELECT id FROM fqdn_resources
-WHERE id = $1 AND org_id = $2;
+WHERE id = $1 AND org_id = $2 AND archived_at IS NULL;
 
 -- name: CreatePolicyRule :one
 -- S7.5.4: src_kind ∈ {group,user}; S8.2: +site; S8.7: +cidr (exactly one of src_group_id/src_user_id/

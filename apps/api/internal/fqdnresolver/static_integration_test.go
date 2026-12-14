@@ -21,6 +21,8 @@ func TestStaticProfileMaterializesOnlyCurrentTenantGeneration(t *testing.T) {
 	exec(`INSERT INTO organizations(id,name,slug,pool_cidr,fqdn_resources_enabled) VALUES($1,'static test',$2,'10.249.0.0/24',true)`, org, "static-"+org.String())
 	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'selected')`, site, org)
 	exec(`INSERT INTO nodes(id,org_id,name,cert_serial,site_id) VALUES($1,$2,'static gateway',$3,$4)`, gateway, org, "static-"+gateway.String(), site)
+	// FQDN-UX-1 F4: a fixed record opens access only inside the site's approved routed ranges.
+	exec(`INSERT INTO site_subnets(site_id,cidr,status) VALUES($1,'10.180.10.0/24','approved')`, site)
 	exec(`INSERT INTO fqdn_resources(id,org_id,name,fqdn,resolver_site_id,resolver_node_id) VALUES($1,$2,'web','web.test.internal',$3,$4)`, resource, org, site, gateway)
 	records := []StaticRecord{{"web.test.internal", "A", "10.180.10.229", 60}}
 	data, _ := json.Marshal(records)

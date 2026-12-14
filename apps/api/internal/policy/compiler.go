@@ -146,8 +146,14 @@ type FQDNResource struct {
 }
 
 type FQDNGeneration struct {
-	ApplicationIPsecPath       *policyspec.FQDNApplicationIPsecPath
-	StaticCNAME                bool
+	ApplicationIPsecPath *policyspec.FQDNApplicationIPsecPath
+	StaticCNAME          bool
+	// GatewayDNSResolver (FQDN-UX-1 D9) marks a DNS-records profile generation: its only resolver is the
+	// selected gateway's own DNS address (ResolverAddresses), which serves the records. A device on that
+	// gateway reaches it like a forwarding profile's resolver, so no separate DNS rule is needed.
+	GatewayDNSResolver bool
+	// FreshUntil is the D12 bound of this generation (its resolve + effective TTL; for a grace generation
+	// the end of the grace). FQDN-UX-1 D2 hands it to gateways that know the expiry field.
 	FreshUntil                 time.Time
 	ResolvedAt                 time.Time
 	IPsecConnectionID          uuid.UUID
@@ -292,6 +298,100 @@ type Snapshot struct {
 	// (gateway capability, runtime capability, grace date), so the clockless compiler only resolves and
 	// emits. Empty for an organization with no MCP assignment: its artifacts are unchanged.
 	MCPDirectPathDenies []MCPDirectPathDeny
+	// NodePolicyVersions (FQDN-UX-1) is each gateway's REPORTED max_policy_version (absent = never
+	// reported). Output added by FQDN-UX-1 (D2 expiry, D9 records DNS, D11 every-site-gateway placement)
+	// goes only to a gateway at FQDNExpiryPolicyVersion or newer, so an older agent receives a byte-
+	// identical artifact and hash (the CP still serves one compiler; the gate is per target node).
+	NodePolicyVersions map[uuid.UUID]int
+	// TunnexRanges (FQDN-UX-1 D1) are Tunnex's own address ranges: the device pool (which holds the gateway
+	// WireGuard addresses and the gateway DNS address), the organization's IPv6 identity pool and every
+	// Kubernetes VIP range (pool VIPs and DNS VIPs). No FQDN answer inside them ever compiles.
+	TunnexRanges []string
+	// IPsecRemoteRanges (FQDN-UX-1 D1) are the organization's approved IPsec remote prefixes. They are the
+	// approved routed ranges of a generation resolved over an IPsec resolver profile (IPsecConnectionID
+	// set), whose answers live behind the connection rather than in a site subnet.
+	IPsecRemoteRanges []string
+}
+
+// FQDNExpiryPolicyVersion is the first policy version whose agents understand FQDN-UX-1 output (the
+// fqdn_expires_at field and the drop of expired FQDN entries). See policyspec v17.
+const FQDNExpiryPolicyVersion = 17
+
+// fqdnUX1Target reports whether node may receive FQDN-UX-1 output. A typed report at or above v17 is
+// required; report age is deliberately not a condition (as for the MCP deny), so a gateway that stops
+// reporting keeps a stable artifact instead of flipping shape and hash.
+func fqdnUX1Target(s Snapshot, node uuid.UUID) bool {
+	return node != uuid.Nil && s.NodePolicyVersions[node] >= FQDNExpiryPolicyVersion
+}
+
+// withApprovedFQDNAnswers is the compiler half of FQDN-UX-1 D1 (defence in depth behind the resolver
+// filter). A generation compiles only when EVERY answer is outside Tunnex's own ranges and, unless it is
+// on the AWS IPsec application path (whose answers the snapshot reader already confines to that
+// connection's remote prefixes), inside an approved subnet of the selected site (F4). Anything else
+// withdraws the whole generation: a partial set would make the generation identity lie.
+func withApprovedFQDNAnswers(s Snapshot) Snapshot {
+	if len(s.FQDNResources) == 0 {
+		return s
+	}
+	var tunnex []netip.Prefix
+	for _, raw := range s.TunnexRanges {
+		if p, err := netip.ParsePrefix(raw); err == nil {
+			tunnex = append(tunnex, p.Masked())
+		}
+	}
+	approved := map[uuid.UUID][]netip.Prefix{}
+	for _, subnet := range s.SiteSubnets {
+		if p, err := netip.ParsePrefix(subnet.CIDR); err == nil {
+			approved[subnet.SiteID] = append(approved[subnet.SiteID], p.Masked())
+		}
+	}
+	var ipsecRemote []netip.Prefix
+	for _, raw := range s.IPsecRemoteRanges {
+		if p, err := netip.ParsePrefix(raw); err == nil {
+			ipsecRemote = append(ipsecRemote, p.Masked())
+		}
+	}
+	resources := make([]FQDNResource, len(s.FQDNResources))
+	copy(resources, s.FQDNResources)
+	for i, r := range resources {
+		if r.Active == nil {
+			continue
+		}
+		ranges := approved[r.Active.SelectedSiteID]
+		if r.Active.IPsecConnectionID != uuid.Nil {
+			ranges = append(append([]netip.Prefix(nil), ranges...), ipsecRemote...)
+		}
+		if !fqdnAnswersApproved(r.Active, tunnex, ranges) {
+			resources[i].Active = nil
+		}
+	}
+	s.FQDNResources = resources
+	return s
+}
+
+func fqdnAnswersApproved(g *FQDNGeneration, tunnex, approved []netip.Prefix) bool {
+	contains := func(prefixes []netip.Prefix, a netip.Addr) bool {
+		for _, p := range prefixes {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, raw := range g.Answers {
+		a, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimSuffix(raw, "/32"), "/128"))
+		if err != nil {
+			return false
+		}
+		a = a.Unmap()
+		if contains(tunnex, a) {
+			return false
+		}
+		if g.ApplicationIPsecPath == nil && !contains(approved, a) {
+			return false
+		}
+	}
+	return true
 }
 
 // MCPDirectPathDeny names one agent device and one MCP endpoint it may reach only through the gateway's MCP
@@ -417,6 +517,7 @@ type AgentGroupMembership struct {
 // reproducing the wg0<->wg0 blanket accept it replaces.
 func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 	s = expandSandboxProjection(s)
+	s = withApprovedFQDNAnswers(s)
 	mesh := s.Mode == ModeOff
 	subjects := subjectAttribution(s.Devices)
 	for _, subject := range append([]policyspec.SubjectAttribution(nil), subjects...) {
@@ -635,10 +736,15 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 		list                 []policyspec.AllowEntry
 		fqdnResolverCarriage map[allowKey]bool
 		generations          map[string]policyspec.FQDNGeneration
+		// FQDN-UX-1 D2: the latest generation expiry among the FQDN contributors of a tuple, and whether any
+		// contributor is permanent (a manual grant, resolver carriage, or a generation with no bound). A
+		// permanent contributor wins: dropping the tuple at expiry would also drop that grant.
+		fqdnExpiry map[allowKey]int64
+		permanent  map[allowKey]bool
 	}
 	acc := map[uuid.UUID]*nodeAcc{}
 	for nodeID := range nodeSet {
-		acc[nodeID] = &nodeAcc{set: map[allowKey]int{}, fqdnResolverCarriage: map[allowKey]bool{}, generations: map[string]policyspec.FQDNGeneration{}}
+		acc[nodeID] = &nodeAcc{set: map[allowKey]int{}, fqdnResolverCarriage: map[allowKey]bool{}, generations: map[string]policyspec.FQDNGeneration{}, fqdnExpiry: map[allowKey]int64{}, permanent: map[allowKey]bool{}}
 	}
 	addWithProvenance := func(nodeID uuid.UUID, e policyspec.AllowEntry, resolverCarriage bool) {
 		// Every caller's target is in nodeSet by construction (devices + SiteNodes + the seeded hub) —
@@ -646,6 +752,14 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 		// error the acc lookup surfaces immediately, never a silent artifact for an unvetted node.
 		a := acc[nodeID]
 		k := allowKey{e.DNSResolverProfileID, e.FQDNDeviceID, e.SrcIP, e.DstCIDR, e.Protocol, e.PortLow, e.PortHigh}
+		if e.FQDNManaged && e.FQDNExpiresAt > 0 {
+			if e.FQDNExpiresAt > a.fqdnExpiry[k] {
+				a.fqdnExpiry[k] = e.FQDNExpiresAt
+			}
+		} else {
+			a.permanent[k] = true
+		}
+		e.FQDNExpiresAt = 0 // stamped per target in the final pass, only where the gateway knows it
 		if index, exists := a.set[k]; exists {
 			// An active-generation-derived tuple wins observability provenance over
 			// a redundant manual CIDR tuple regardless of rule order. Concrete
@@ -837,6 +951,14 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 				if hubNode != uuid.Nil {
 					enforceNodes[hubNode] = true
 				}
+				// FQDN-UX-1 D11 (F3): every gateway of the selected site can carry the traffic after a
+				// failover, so each enforces (gated per target, like the site grants of SSI-7b).
+				// An IPsec-resolved generation stays on its connection's gateway (the IPsec runtime owns it).
+				for _, n := range gatewaysOf(res.Active.SelectedSiteID) {
+					if fqdnUX1Target(s, n) && res.Active.IPsecConnectionID == uuid.Nil {
+						enforceNodes[n] = true
+					}
+				}
 				for node := range enforceNodes {
 					if res.Active.ApplicationIPsecPath != nil && node != res.Active.SelectedGatewayID {
 						continue
@@ -846,6 +968,8 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 						entry := policyspec.AllowEntry{SrcIP: d.AssignedIP, DstCIDR: answer, Protocol: normProto(res.Protocol), PortLow: res.PortLow, PortHigh: res.PortHigh, RuleID: r.ID.String(), SrcDeviceID: d.ID.String(), FQDNManaged: true}
 						if res.Active.ApplicationIPsecPath != nil {
 							entry.FQDNDeviceID = d.ID.String()
+						} else {
+							entry.FQDNExpiresAt = fqdnExpiry(res.Active)
 						}
 						add(node, entry)
 					}
@@ -856,7 +980,15 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 							resolver = netip.PrefixFrom(addr, addr.BitLen()).String()
 						}
 					}
-					if resolver != "" {
+					if resolver != "" && res.Active.GatewayDNSResolver && res.Active.ApplicationIPsecPath == nil {
+						// D9: the records are served by the device's own (selected) gateway on its DNS
+						// address. Scope the permission to that profile and keep it on that gateway only.
+						if node == d.NodeID && node == res.Active.SelectedGatewayID {
+							for _, proto := range []policyspec.Protocol{policyspec.ProtoUDP, policyspec.ProtoTCP} {
+								addWithProvenance(node, policyspec.AllowEntry{SrcIP: d.AssignedIP, DstCIDR: resolver, Protocol: proto, PortLow: 53, PortHigh: 53, RuleID: r.ID.String(), SrcDeviceID: d.ID.String(), DNSResolverProfileID: res.Active.ResolverProfileID.String()}, true)
+							}
+						}
+					} else if resolver != "" {
 						for _, proto := range []policyspec.Protocol{policyspec.ProtoUDP, policyspec.ProtoTCP} {
 							entry := policyspec.AllowEntry{SrcIP: d.AssignedIP, DstCIDR: resolver, Protocol: proto, PortLow: 53, PortHigh: 53, RuleID: r.ID.String(), SrcDeviceID: d.ID.String()}
 							if res.Active.ApplicationIPsecPath != nil {
@@ -1076,9 +1208,9 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 			generation, answers, resolvers, active := activeFQDNGeneration(res)
 			if fqdnEnabled && referenced && !fqdnAmbiguousRule[r.ID] && found && active && res.Active.ApplicationIPsecPath == nil && siteGateways[siteGateway{siteID: res.Active.SelectedSiteID, gatewayID: res.Active.SelectedGatewayID}] {
 				for _, answer := range answers {
-					dsts = append(dsts, policyspec.AllowEntry{DstCIDR: answer, Protocol: normProto(res.Protocol), PortLow: res.PortLow, PortHigh: res.PortHigh, FQDNManaged: true})
+					dsts = append(dsts, policyspec.AllowEntry{DstCIDR: answer, Protocol: normProto(res.Protocol), PortLow: res.PortLow, PortHigh: res.PortHigh, FQDNManaged: true, FQDNExpiresAt: fqdnExpiry(res.Active)})
 				}
-				if resolver, ok := selectFirstReachableResolverAddress(resolvers, routedPrefixes); ok {
+				if resolver, ok := selectFirstReachableResolverAddress(resolvers, routedPrefixes); ok && !res.Active.GatewayDNSResolver {
 					for _, proto := range []policyspec.Protocol{policyspec.ProtoUDP, policyspec.ProtoTCP} {
 						dsts = append(dsts, policyspec.AllowEntry{DstCIDR: resolver, Protocol: proto, PortLow: 53, PortHigh: 53})
 					}
@@ -1086,6 +1218,11 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 				enforceNodes[res.Active.SelectedGatewayID] = true
 				if hubNode != uuid.Nil {
 					enforceNodes[hubNode] = true
+				}
+				for _, n := range gatewaysOf(res.Active.SelectedSiteID) { // D11, gated per target
+					if fqdnUX1Target(s, n) && res.Active.IPsecConnectionID == uuid.Nil {
+						enforceNodes[n] = true
+					}
 				}
 				for node := range enforceNodes {
 					if res.Active.ApplicationIPsecPath != nil && node != res.Active.SelectedGatewayID {
@@ -1116,13 +1253,14 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 			for _, sc := range srcCIDRs {
 				for _, d := range dsts {
 					entry := policyspec.AllowEntry{
-						SrcIP:       sc, // a CIDR — the site LAN source (the v5 content trigger, RequiredVersion)
-						DstCIDR:     d.DstCIDR,
-						Protocol:    d.Protocol,
-						PortLow:     d.PortLow,
-						PortHigh:    d.PortHigh,
-						RuleID:      r.ID.String(),
-						FQDNManaged: d.FQDNManaged,
+						SrcIP:         sc, // a CIDR — the site LAN source (the v5 content trigger, RequiredVersion)
+						DstCIDR:       d.DstCIDR,
+						Protocol:      d.Protocol,
+						PortLow:       d.PortLow,
+						PortHigh:      d.PortHigh,
+						RuleID:        r.ID.String(),
+						FQDNManaged:   d.FQDNManaged,
+						FQDNExpiresAt: d.FQDNExpiresAt,
 					}
 					if r.DstKind == "fqdn_resource" && !d.FQDNManaged && d.PortLow == 53 && d.PortHigh == 53 && (d.Protocol == policyspec.ProtoUDP || d.Protocol == policyspec.ProtoTCP) {
 						addResolverCarriage(node, entry)
@@ -1136,6 +1274,15 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 
 	for nodeID := range nodeSet {
 		list := acc[nodeID].list
+		if fqdnUX1Target(s, nodeID) {
+			a := acc[nodeID]
+			for i, e := range list {
+				k := allowKey{e.DNSResolverProfileID, e.FQDNDeviceID, e.SrcIP, e.DstCIDR, e.Protocol, e.PortLow, e.PortHigh}
+				if e.FQDNManaged && !a.permanent[k] && a.fqdnExpiry[k] > 0 {
+					list[i].FQDNExpiresAt = a.fqdnExpiry[k]
+				}
+			}
+		}
 		sortAllows(list)
 		generations := make([]policyspec.FQDNGeneration, 0, len(acc[nodeID].generations))
 		for _, generation := range acc[nodeID].generations {
@@ -1147,6 +1294,31 @@ func Compile(s Snapshot) map[uuid.UUID]policyspec.Compiled {
 		out[nodeID] = c
 	}
 	return out
+}
+
+// fqdnExpirySlack and fqdnExpiryWindow shape the D2 wire expiry (FQDN-UX-1 D18). The expiry a v17 gateway
+// receives is the generation bound (FreshUntil) plus a 60 s slack, rounded UP to the next 5-minute Unix
+// boundary. The slack keeps a connected gateway with a slightly fast clock, or a resolve that outlasts
+// the refresh margin, from dropping (and flushing) an entry the control plane is about to renew; the
+// rounding means two refreshes inside one window give the same expiry and hash, so a refresh does not
+// re-push policy every time. The control plane still withdraws at the exact bound; only a gateway cut
+// off from it can keep an entry, for at most 6 minutes past the bound.
+const (
+	fqdnExpirySlack  = 60 * time.Second
+	fqdnExpiryWindow = int64(300)
+)
+
+// fqdnExpiry is the D2/D18 wire expiry of a generation. Zero (no bound known) means no expiry.
+func fqdnExpiry(g *FQDNGeneration) int64 {
+	if g == nil || g.FreshUntil.IsZero() {
+		return 0
+	}
+	t := g.FreshUntil.Add(fqdnExpirySlack)
+	sec := t.Unix()
+	if t.Nanosecond() > 0 {
+		sec++
+	}
+	return (sec + fqdnExpiryWindow - 1) / fqdnExpiryWindow * fqdnExpiryWindow
 }
 
 // activeFQDNGeneration is a deliberately defensive compiler boundary. Resolver

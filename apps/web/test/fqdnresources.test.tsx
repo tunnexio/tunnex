@@ -38,7 +38,7 @@ afterEach(cleanup);
 describe("FQDN resource operator index", () => {
   it("preserves a bound application connection through the existing impact-preview edit", async () => {
     const binding = { connection_id: "connection-a", configuration_revision: 1 };
-    rows = [{ id: "resource-a", name: "Production app", fqdn: "app.internal.example.com", protocol: "tcp", port_low: 443, port_high: 443, state: "healthy", answer_count: 1, resolver_context: { site_id: "site-a", gateway_id: "gw-a" }, application_ipsec_path: binding }];
+    rows = [{ dropped_addresses: [], archived_at: null, has_history: true, id: "resource-a", name: "Production app", fqdn: "app.internal.example.com", protocol: "tcp", port_low: 443, port_high: 443, state: "healthy", answer_count: 1, resolver_context: { site_id: "site-a", gateway_id: "gw-a" }, application_ipsec_path: binding }];
     vi.mocked(api.POST).mockResolvedValueOnce({ data: { mutation_allowed: true, expected_impact_token: "preview-token" } } as never);
     vi.mocked(api.PATCH).mockClear();
     page("/access/resources?type=fqdn");
@@ -294,7 +294,7 @@ describe("FQDN resource operator index", () => {
 
   it("switches inventories and creates a resolver-bound single-port resource", async () => {
     cidrRows = [{ id: "cidr-1", name: "Private", cidr: "10.0.0.0/24", protocol: "any", port_low: null, port_high: null }];
-    rows = [{ id: "fqdn-1", name: "Orders", fqdn: "orders.internal.example.com", protocol: "tcp", port_low: 443, port_high: 443, state: "healthy", answer_count: 1, resolver_context: null, generation: 1 }];
+    rows = [{ dropped_addresses: [], archived_at: null, has_history: true, id: "fqdn-1", name: "Orders", fqdn: "orders.internal.example.com", protocol: "tcp", port_low: 443, port_high: 443, state: "healthy", answer_count: 1, resolver_context: null, generation: 1 }];
     page("/access/resources?type=cidr");
     expect((await screen.findAllByText("Private")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("table", { name: "FQDN resources inventory" })).toBeNull();
@@ -324,13 +324,13 @@ describe("FQDN resource operator index", () => {
     expect(vi.mocked(api.POST).mock.calls[0][1]).toEqual({ params: { path: { orgId: "org-a" } }, body: { name: "Orders", fqdn: "orders.internal.example.com", label: null, protocol: "tcp", port_low: 443, port_high: 443, resolver_context: { site_id: "site-a", gateway_id: "gw-a" }, expected_impact_token: null } });
   });
   it("names row actions and leaves member capability unavailable", async () => {
-    rows = [{ id: "fqdn-1", name: "Orders", fqdn: "orders.internal.example.com", protocol: "tcp", port_low: 443, port_high: null, state: "healthy", answer_count: 1, resolver_context: null, generation: 1 }];
+    rows = [{ dropped_addresses: [], archived_at: null, has_history: true, id: "fqdn-1", name: "Orders", fqdn: "orders.internal.example.com", protocol: "tcp", port_low: 443, port_high: null, state: "healthy", answer_count: 1, resolver_context: null, generation: 1 }];
     page("/access/resources?type=fqdn");
     fireEvent.click(await screen.findByRole("button", { name: "Actions for Orders" }));
-    expect(screen.getByRole("menuitem", { name: "Delete Orders" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Archive Orders" })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(screen.getByLabelText("FQDN status")).toBeTruthy();
     cleanup(); role = "member"; page("/access/resources?type=fqdn");
-    expect(await screen.findByText(/fqdn_resource:view/)).toBeTruthy();
+    expect(await screen.findByText(/Your role cannot see FQDN resources/)).toBeTruthy();
   });
 });

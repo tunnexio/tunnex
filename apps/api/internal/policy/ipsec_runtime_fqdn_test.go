@@ -31,7 +31,7 @@ func runtimeFQDNFixture(t *testing.T) (Snapshot, ipsec.RuntimePolicyInput) {
 		t.Fatal(err)
 	}
 	rule := uuid.New()
-	return Snapshot{Mode: ModeEnforcing, FQDNResourcesLicensed: true, FQDNResourcesEnabled: true, SiteNodes: []SiteNode{{SiteID: site, NodeID: node}}, SiteSubnets: []SiteSubnet{{SiteID: site, CIDR: "10.84.2.0/24"}}, FQDNResources: []FQDNResource{fqdnResource}, FQDNRuleReferences: []FQDNRuleReference{{PolicyRuleID: rule, FQDNResourceID: resource}}, Resources: []Resource{{ID: ordinary, CIDR: "10.85.1.20/32", Protocol: "tcp", PortLow: 443, PortHigh: 443}}, Rules: []Rule{{ID: rule, SrcKind: "cidr", SrcCIDR: "10.84.2.10/32", DstKind: "fqdn_resource"}, {ID: uuid.New(), SrcKind: "site", SrcSiteID: site, DstKind: "resource", DstResourceID: ordinary}}}, input
+	return Snapshot{IPsecRemoteRanges: []string{"10.85.0.0/16"}, Mode: ModeEnforcing, FQDNResourcesLicensed: true, FQDNResourcesEnabled: true, SiteNodes: []SiteNode{{SiteID: site, NodeID: node}}, SiteSubnets: []SiteSubnet{{SiteID: site, CIDR: "10.84.2.0/24"}}, FQDNResources: []FQDNResource{fqdnResource}, FQDNRuleReferences: []FQDNRuleReference{{PolicyRuleID: rule, FQDNResourceID: resource}}, Resources: []Resource{{ID: ordinary, CIDR: "10.85.1.20/32", Protocol: "tcp", PortLow: 443, PortHigh: 443}}, Rules: []Rule{{ID: rule, SrcKind: "cidr", SrcCIDR: "10.84.2.10/32", DstKind: "fqdn_resource"}, {ID: uuid.New(), SrcKind: "site", SrcSiteID: site, DstKind: "resource", DstResourceID: ordinary}}}, input
 }
 
 func TestIPsecFQDNRuntimeCurrentExactOutboundProvenance(t *testing.T) {

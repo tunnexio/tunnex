@@ -52,6 +52,8 @@ import { Button, Card, ErrorText, Field, Input, Loading, Modal, Select, SettingR
 import { relativeAge } from "../lib/format";
 import { EntityPicker } from "../components/EntityPicker";
 import { ComposeGate } from "../components/ComposeGate";
+import { FQDNRuleWarning } from "../components/FQDNAccessGuidance";
+import { liveResources } from "../lib/fqdnResourceView";
 import { LoadRetry } from "../components/LoadRetry";
 import { ResourceSummary } from "../components/ResourceSummary";
 import {
@@ -2043,7 +2045,7 @@ function RulesSection({
           orgId={orgId}
           groups={groups}
           resources={resources}
-          fqdnResources={fqdnResources}
+          fqdnResources={liveResources(fqdnResources)}
           members={activeMembers(members)}
           sites={sites}
           services={services}
@@ -2622,10 +2624,9 @@ function RuleFormModal({
           }}
         /></div>
         </div>
+        {/* FQDN-UX-1 D15: say when FQDN access or Zero Trust enforcement is off, and what the hostname needs. */}
         {dstKind === "fqdn_resource" && (
-          <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn">
-            Private DNS access remains fail-closed until this hostname has an active resolver generation.
-          </p>
+          <FQDNRuleWarning orgId={orgId} resource={fqdnResources.find(item => item.id === dstFQDNResource)} />
         )}
         {/* ⛔ WHAT THE RULE WILL DO, IN WORDS, BEFORE Create. Two pickers and a button let an operator
             choose two nouns and press go; nothing in that gesture says what the compiler will emit. The gap
