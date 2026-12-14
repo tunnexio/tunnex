@@ -119,8 +119,8 @@ Files are in `backups/` under the installation directory, mode 0700, owned by th
 | file name ends in | taken by | deleted by Tunnex |
 |---|---|---|
 | `-scheduled.dump` | the daily timer | yes, beyond the number kept in Settings |
-| `-manual.dump` | `./upgrade.sh --backup`, **Back up now**, or an upgrade run from the command line | never |
-| `-<request id>.dump` | an upgrade started from the console, before it changes anything | never |
+| `-manual.dump` | `./upgrade.sh --backup` or **Back up now** | never |
+| `-<id>.dump` | an upgrade, before it changes anything; the id is the console's request id, or a new one for an upgrade run from the command line. The console shows it as **Before upgrade** | never |
 | `-prerestore.dump` | a restore, before it changes anything (the database as it was) | never |
 
 Each dump has a `.manifest.json` with the same name. Keep the pair together. Delete old manual and

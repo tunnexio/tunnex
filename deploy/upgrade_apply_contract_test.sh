@@ -1222,6 +1222,25 @@ run_backup_upgrade env TUNNEX_UPGRADE_REQUEST_ID=cli-units ./upgrade.sh --apply 
 [ ! -e "$copy_dir/systemd/tunnex-backup.timer" ] || bkp_fail 'an unprivileged upgrade installed units'
 [ ! -s "$copy_dir/systemctl.log" ] || bkp_fail 'an unprivileged upgrade called systemctl'
 [ -z "$(ls -A "$copy_dir/root")" ] || bkp_fail 'an unprivileged upgrade wrote the root copies'
+# Walk finding: an upgrade run from the command line has no request id. Its
+# backup is still named by an id, so the console shows it as taken before an
+# upgrade, never as a manual backup, and its cloud copy name stays valid. The
+# upgrade status keeps request_id=manual. A request id that is not an id is
+# treated the same way.
+for cli_id in none not-an-id; do
+  make_backup_install "cli-$cli_id"
+  if [ "$cli_id" = none ]; then
+    run_backup_upgrade env -u TUNNEX_UPGRADE_REQUEST_ID ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+    grep -Fxq 'request_id=manual' "$copy_dir/status" || bkp_fail "status request id: $(cat "$copy_dir/status")"
+  else
+    run_backup_upgrade env TUNNEX_UPGRADE_REQUEST_ID="$cli_id" ./upgrade.sh --apply >"$copy_dir/output" 2>&1 || { cat "$copy_dir/output" >&2; exit 1; }
+  fi
+  cli_dump=$(ls "$copy_dir/backups" | grep '\.dump$' || true)
+  printf '%s\n' "$cli_dump" | grep -Eq '^tunnex-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.dump$' ||
+    bkp_fail "command-line upgrade backup name: $cli_dump"
+  grep -q "^item=$cli_dump|pre_upgrade|" "$copy_dir/upgrade-state/status/backups" ||
+    bkp_fail "command-line upgrade backup kind: $(cat "$copy_dir/upgrade-state/status/backups")"
+done
 # H7: the same command run as root, on a host that has the dashboard runner,
 # refreshes the root copies the units start and adopts the backup units. "id -u"
 # says 0 here and ownership changes are dropped; nothing outside is written.

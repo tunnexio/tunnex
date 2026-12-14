@@ -490,6 +490,9 @@ cp "$inst/backups/$got" "$MOCK_CLOUD_DIR/tunnex-20261101T020000Z-scheduled.dump"
 cp "$inst/backups/${got%.dump}.manifest.json" "$MOCK_CLOUD_DIR/tunnex-20261101T020000Z-scheduled.manifest.json"
 run env MOCK_CLOUD=ok ./upgrade.sh --fetch tunnex-20261101T020000Z-scheduled.dump >/dev/null 2>"$inst/err" || fail "fetch failed: $(cat "$inst/err")"
 grep -Fq 'fetched|tunnex-20261101T020000Z-scheduled.dump|' "$state" || fail "fetch not recorded: $(cat "$state")"
+# Walk finding: a fetched backup is in the cloud, so the console says so; it
+# was shown as "Not copied".
+grep -q '^cloud_item=tunnex-20261101T020000Z-scheduled\.dump|20' "$cst" || fail "fetched backup not reported in the cloud: $(cat "$cst")"
 : >"$log"
 run env MOCK_CLOUD=ok MOCK_KEEP=1 ./upgrade.sh --backup --scheduled >/dev/null 2>&1 || fail 'scheduled backup after fetch failed'
 ! grep -Fq -- '--name tunnex-20261101T020000Z-scheduled.dump ' "$log" || fail 'a fetched backup was copied back'

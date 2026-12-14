@@ -849,6 +849,18 @@ database_reachable() {
   [ "$(dotenv_value TUNNEX_DATABASE_MODE)" != external ] || return 0
   compose exec -T postgres sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1
 }
+# upgrade_backup_name: the pre-upgrade backup is named by the upgrade request
+# id. An upgrade run from the command line has none (REQUEST_ID=manual), so it
+# gets a new random id: the backup still reads as taken before an upgrade, not
+# as a manual one, and its cloud copy name stays valid.
+upgrade_backup_name() {
+  if printf '%s\n' "$REQUEST_ID" | grep -Eqx '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'; then
+    printf '%s\n' "$REQUEST_ID"
+    return 0
+  fi
+  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' |
+    sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-8\4-\5/'
+}
 # backup_prepare NAME: choose the file names. NAME is the third field of the
 # name: "manual", "scheduled", "prerestore" or the upgrade request id.
 backup_prepare() {
@@ -2130,8 +2142,9 @@ cloud_status_lines() {
   printf 'cloud_last_success_at=%s\n' "$_ci_success"
   printf 'cloud_last_failure_at=%s\n' "$_ci_fail_at"
   printf 'cloud_last_failure_reason=%s\n' "$_ci_fail_reason"
-  # Only backups still on this server: the list the console shows.
-  cloud_state_lines uploaded | LC_ALL=C sort -r | while IFS='|' read -r _ci_name _ci_at; do
+  # Only backups still on this server: the list the console shows. A fetched
+  # backup came from the cloud, so it is in the cloud too.
+  { cloud_state_lines uploaded; cloud_state_lines fetched; } | LC_ALL=C sort -r | while IFS='|' read -r _ci_name _ci_at; do
     case "$_ci_name" in *.dump) ;; *) continue ;; esac
     [ -f "$BACKUP_DIR/$_ci_name" ] || continue
     printf 'cloud_item=%s|%s\n' "$_ci_name" "$_ci_at"
@@ -3088,7 +3101,7 @@ until backup_lock_acquire upgrade || restore_test_yield_acquire upgrade nowait; 
   sleep 5
 done
 cloud_stop_running_copy
-backup_prepare "$REQUEST_ID"
+backup_prepare "$(upgrade_backup_name)"
 write_status backing_up
 write_backup_index running
 if ! backup_run pre-upgrade; then
