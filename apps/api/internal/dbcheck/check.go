@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -214,7 +215,37 @@ func IsConnectionError(err error) bool {
 		return false
 	}
 	var connect *pgconn.ConnectError
-	return errors.As(err, &connect) || strings.Contains(err.Error(), connectSignature)
+	if errors.As(err, &connect) || strings.Contains(err.Error(), connectSignature) {
+		return true
+	}
+	// A connection that breaks after it was established fails with a bare network error that names the
+	// database's address and port.
+	var op *net.OpError
+	if errors.As(err, &op) && op.Addr != nil {
+		if _, port, splitErr := net.SplitHostPort(op.Addr.String()); splitErr == nil && port == databasePort() {
+			return true
+		}
+	}
+	return false
+}
+
+var registeredDatabasePort atomic.Value // string
+
+// RegisterDatabaseURL tells LogError which port the control plane's database listens on, so network
+// errors on that port are redacted. Without it (or with an empty URL), the PostgreSQL default 5432.
+func RegisterDatabaseURL(raw string) {
+	port := ""
+	if u, err := url.Parse(raw); err == nil && u != nil {
+		port = u.Port()
+	}
+	registeredDatabasePort.Store(port)
+}
+
+func databasePort() string {
+	if port, _ := registeredDatabasePort.Load().(string); port != "" {
+		return port
+	}
+	return "5432"
 }
 
 // LogError is the loggable form of any error: a database connection error is redacted with SafeError,

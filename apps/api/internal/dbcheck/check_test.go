@@ -292,3 +292,34 @@ func TestLogErrorRedactsOnlyConnectionErrors(t *testing.T) {
 		t.Fatal("a non-database error was changed")
 	}
 }
+
+// A connection that breaks after it was established fails with a bare network error naming the
+// database's address (found on the BYODB walk: "read tcp 172.18.0.4:54200->10.188.80.3:5432: read:
+// connection reset by peer"). It is redacted; network errors to other ports are not.
+func TestLogErrorRedactsBrokenDatabaseConnections(t *testing.T) {
+	t.Cleanup(func() { RegisterDatabaseURL("") })
+	opErr := func(addr string) error {
+		remote, err := net.ResolveTCPAddr("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &net.OpError{Op: "read", Net: "tcp", Addr: remote, Err: errors.New("read: connection reset by peer")}
+	}
+	RegisterDatabaseURL("")
+	for _, e := range []error{opErr("10.188.80.3:5432"), fmt.Errorf("alert delivery: %w", opErr("10.188.80.3:5432"))} {
+		if got := LogError(e); strings.Contains(got, "10.188.80.3") || !IsConnectionError(e) {
+			t.Fatalf("leaked or missed: %q", got)
+		}
+	}
+	other := opErr("203.0.113.7:443")
+	if LogError(other) != other.Error() || IsConnectionError(other) {
+		t.Fatalf("a network error to another port was changed: %q", LogError(other))
+	}
+	RegisterDatabaseURL("postgres://u:p@db.example.internal.:6432/tunnex?sslmode=verify-full")
+	if got := LogError(opErr("10.0.0.9:6432")); strings.Contains(got, "10.0.0.9") {
+		t.Fatalf("the registered database port was not redacted: %q", got)
+	}
+	if IsConnectionError(opErr("10.0.0.9:5432")) {
+		t.Fatal("port 5432 was redacted although the database uses 6432")
+	}
+}

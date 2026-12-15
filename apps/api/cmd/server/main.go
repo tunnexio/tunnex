@@ -92,6 +92,7 @@ import (
 
 func main() {
 	cfg := config.Load()
+	dbcheck.RegisterDatabaseURL(cfg.DatabaseURL)
 
 	logger := applog.New(cfg.LogLevel)
 	slog.SetDefault(logger)
