@@ -44,7 +44,10 @@ case "$*" in
   *' up -d --no-deps --force-recreate --wait --wait-timeout 300 ai-egress') calls egress >/dev/null ;;
   *' run --rm --no-deps --pull never -T --entrypoint preflight api --database-identity --json')
     same='{"empty":false,"schema_version":264,"installation_id":"inst-1"}'
-    case "${TUNNEX_DATABASE_URL:-}" in *new-secret*) printf '%s\n' "${MOCK_IDENTITY_NEW:-$same}" ;; *) printf '%s\n' "$same" ;; esac
+    case "${TUNNEX_DATABASE_URL:-}" in
+      *new-secret*) printf '%s\n' "${MOCK_IDENTITY_NEW:-$same}" ;;
+      *) [ -z "${MOCK_IDENTITY_CURRENT_EXIT:-}" ] || exit "$MOCK_IDENTITY_CURRENT_EXIT"; printf '%s\n' "$same" ;;
+    esac
     exit "${MOCK_IDENTITY_EXIT:-0}" ;;
   *' run --rm --no-deps --pull never -T --entrypoint preflight api --database-dump') printf 'PGDMP-external-final' ;;
   *' up -d --no-deps --wait --wait-timeout 300 postgres') [ "${MOCK_PGSTART:-}" != fail ] ;;
@@ -1407,6 +1410,19 @@ db_refused 'could not be read' run env MOCK_IDENTITY_EXIT=2 ./upgrade.sh --datab
 byodb_install identity-same external
 run ./upgrade.sh --database-url-file "$inst/new.url" >"$inst/out" 2>"$inst/err" || fail "same installation: $(cat "$inst/err")"
 grep -Fq 'the new URL reaches the database this control plane uses' "$inst/out" || fail 'same installation not said'
+# A password changed at the provider first (found on the BYODB walk): the URL in use no longer signs in.
+# With the same host, port and database that is the same database; with another host it is refused.
+byodb_install identity-rotated-host external
+db_refused 'the identity of the database in use could not be read' run env MOCK_IDENTITY_CURRENT_EXIT=2 ./upgrade.sh --database-url-file "$inst/new.url"
+byodb_install identity-rotated external
+printf '%s\n' 'postgres://tunnex:new-secret@db.internal:5432/cp?sslmode=verify-full' >"$inst/rotated.url"; chmod 0600 "$inst/rotated.url"
+run env MOCK_IDENTITY_CURRENT_EXIT=2 ./upgrade.sh --database-url-file "$inst/rotated.url" --apply >"$inst/out" 2>"$inst/err" || fail "rotated password: $(cat "$inst/err")"
+grep -Fq 'the URL in use no longer connects; the new URL names the same host, port and database' "$inst/out" || fail "rotated password not explained: $(cat "$inst/out")"
+[ "$(dotenv TUNNEX_DATABASE_URL)" = "'postgres://tunnex:new-secret@db.internal:5432/cp?sslmode=verify-full'" ] || fail 'rotated URL was not applied'
+no_db_secret "$inst/out" "$inst/err" "$log" "$inst/upgrade-state"
+byodb_install identity-rotated-empty external
+printf '%s\n' 'postgres://tunnex:new-secret@db.internal:5432/cp?sslmode=verify-full' >"$inst/rotated.url"; chmod 0600 "$inst/rotated.url"
+db_refused 'reaches an empty database' run env MOCK_IDENTITY_CURRENT_EXIT=2 MOCK_IDENTITY_NEW='{"empty":true,"schema_version":0,"installation_id":""}' ./upgrade.sh --database-url-file "$inst/rotated.url" --apply
 # A host the policy cannot name is refused before anything is backed up or restored.
 byodb_install bad-host bundled
 printf '%s\n' 'postgres://tunnex:new-secret@bad_host/cp?sslmode=verify-full' >"$inst/bad-host.url"

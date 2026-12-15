@@ -1926,9 +1926,33 @@ db_identity() { # URL TLS_SOURCE -> DB_ID_EMPTY DB_ID_SCHEMA DB_ID_INSTALLATION
   DB_ID_INSTALLATION=$(db_json_field "$DB_ID_JSON" installation_id)
   case "$DB_ID_EMPTY" in true|false) ;; *) return 1 ;; esac
 }
+# "host:port/database" of a URL, credentials and parameters left out, host in
+# lower case, port 5432 when the URL names none.
+db_url_endpoint() {
+  _due=${1#*://}; _due=${_due%%\?*}; _due=${_due%%#*}
+  case "$_due" in *@*) _due=${_due##*@} ;; esac
+  _due_hp=${_due%%/*}; _due_db=
+  case "$_due" in */*) _due_db=${_due#*/} ;; esac
+  case "$_due_hp" in
+    \[*\]:*|[!\[]*:*) ;;
+    *) _due_hp="$_due_hp:5432" ;;
+  esac
+  printf '%s/%s\n' "$(printf '%s' "$_due_hp" | tr '[:upper:]' '[:lower:]')" "$(db_url_path "$_due_db")"
+}
 db_check_same_installation() {
-  db_identity "$(db_current_url)" "$DB_CUR_TLS" ||
-    restore_refuse 'the identity of the database in use could not be read (the reason is above)'
+  if ! db_identity "$(db_current_url)" "$DB_CUR_TLS"; then
+    # A password or user changed at the provider first leaves the URL in use unable to sign in. The new
+    # URL then names the same host, port and database, so it is the same database; it must still hold
+    # an installation. Any other change needs the identity of the database in use.
+    [ "$(db_url_endpoint "$(db_current_url)")" = "$(db_url_endpoint "$DB_NEW_URL")" ] ||
+      restore_refuse 'the identity of the database in use could not be read (the reason is above). If its password was changed at the provider, the new URL must name the same host, port and database'
+    db_identity "$DB_NEW_URL" "$DB_CHECK_TLS" ||
+      restore_refuse 'the identity of the database behind the new URL could not be read (the reason is above)'
+    [ "$DB_ID_EMPTY" = false ] && [ -n "$DB_ID_INSTALLATION" ] ||
+      restore_refuse 'the new URL reaches an empty database, not the one this control plane uses'
+    echo 'the URL in use no longer connects; the new URL names the same host, port and database and reaches an installation'
+    return 0
+  fi
   _dsi_schema=$DB_ID_SCHEMA _dsi_installation=$DB_ID_INSTALLATION
   db_identity "$DB_NEW_URL" "$DB_CHECK_TLS" ||
     restore_refuse 'the identity of the database behind the new URL could not be read (the reason is above)'
