@@ -225,7 +225,7 @@ func TestRestoreAndEmptyCheckAsAManagedRole(t *testing.T) {
 	}
 
 	id, err := ReadIdentity(ctx, roleURL.String(), false)
-	if err != nil || id.Empty || id.SchemaVersion < 265 || len(id.InstallationID) != 36 {
+	if err != nil || id.Empty || id.SchemaVersion < 265 || len(id.InstallationID) != 36 || id.ServerVersionNum < 160000 {
 		t.Fatalf("identity after restore: %+v %v", id, err)
 	}
 

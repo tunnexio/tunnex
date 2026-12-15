@@ -46,10 +46,11 @@ case "$*" in
     same='{"empty":false,"schema_version":264,"installation_id":"inst-1"}'
     case "${TUNNEX_DATABASE_URL:-}" in
       *new-secret*) printf '%s\n' "${MOCK_IDENTITY_NEW:-$same}" ;;
-      *) [ -z "${MOCK_IDENTITY_CURRENT_EXIT:-}" ] || exit "$MOCK_IDENTITY_CURRENT_EXIT"; printf '%s\n' "$same" ;;
+      *) [ -z "${MOCK_IDENTITY_CURRENT_EXIT:-}" ] || exit "$MOCK_IDENTITY_CURRENT_EXIT"; printf '%s\n' "${MOCK_IDENTITY_CURRENT:-$same}" ;;
     esac
     exit "${MOCK_IDENTITY_EXIT:-0}" ;;
   *' run --rm --no-deps --pull never -T --entrypoint preflight api --database-dump') printf 'PGDMP-external-final' ;;
+  *' run --rm --no-deps --pull never -T --entrypoint cat postgres /var/lib/postgresql/data/PG_VERSION') printf '%s\n' "${MOCK_PG_VERSION:-16}" ;;
   *' up -d --no-deps --wait --wait-timeout 300 postgres') [ "${MOCK_PGSTART:-}" != fail ] ;;
   *' stop api postgres'|*' start api postgres') ;;
   'ps -a --filter '*) [ -z "${MOCK_AA_IDS:-}" ] || printf '%s\n' "$MOCK_AA_IDS" ;;
@@ -934,6 +935,8 @@ fresh() { # a clean slate for the next restore case
   rm -f "${inst:?}/restored" "${inst:?}/restored.target" "${inst:?}/backups"/tunnex-*-prerestore*
   printf '%s\n' postgres tunnex >"$MOCK_PG"
   run ./upgrade.sh --backup >/dev/null 2>&1 || fail 'backup to refresh the index'
+  # The previous restore is forgotten, so a restore within the same second as the last one still shows.
+  sed -e 's/^last_restore_at=.*/last_restore_at=/' -e 's/^last_restore_dump=.*/last_restore_dump=/' "$idx" >"$idx.fresh" && mv "$idx.fresh" "$idx"
   restore_index=$(cat "$idx"); : >"$log"; : >"$log.sql"; status=0
 }
 apply() { run env "$@" ./upgrade.sh --restore "$dump" --manifest-file "$manifest" --apply >"$inst/out" 2>"$inst/err" || status=$?; }
@@ -1296,6 +1299,16 @@ run ./upgrade.sh --move-database --back >"$inst/out" 2>"$inst/err" || fail "back
 grep -Fq 'so everything changed since the move comes back with the installation' "$inst/out" && grep -Fq "'$inst/upgrade.sh' --move-database --back --apply" "$inst/out" || fail "back dry run: $(cat "$inst/out")"
 run ./upgrade.sh --move-database --back --discard-changes-since-move >"$inst/out" 2>"$inst/err" || fail "discard dry run: $(cat "$inst/err")"
 grep -Fq 'revoked devices and removed users come back' "$inst/out" && grep -Fq -- '--back --discard-changes-since-move --apply' "$inst/out" || fail "discard dry run: $(cat "$inst/out")"
+# Found on the BYODB walk: a PostgreSQL 17 dump cannot be restored into the bundled PostgreSQL 16.
+# Carrying the data back is refused before anything stops; discarding needs no restore and still works.
+# (After the move the URL in use is the new one, so its identity is MOCK_IDENTITY_NEW.)
+pg17='{"empty":false,"schema_version":264,"installation_id":"inst-1","server_version_num":170012}'
+db_refused 'runs PostgreSQL 17 and the bundled database PostgreSQL 16' run env MOCK_IDENTITY_NEW="$pg17" ./upgrade.sh --move-database --back --apply
+grep -Fq -- '--discard-changes-since-move' "$inst/err" || fail "the refusal does not name the way back: $(cat "$inst/err")"
+! grep -Eq ' stop api|database-dump' "$log" || fail "a refused return stopped or dumped: $(cat "$log")"
+run env MOCK_IDENTITY_NEW="$pg17" ./upgrade.sh --move-database --back --discard-changes-since-move >"$inst/out" 2>"$inst/err" || fail "discard with PostgreSQL 17: $(cat "$inst/err")"
+run env MOCK_IDENTITY_NEW='{"empty":false,"schema_version":264,"installation_id":"inst-1","server_version_num":160004}' ./upgrade.sh --move-database --back >"$inst/out" 2>"$inst/err" || fail "back from PostgreSQL 16: $(cat "$inst/err")"
+: >"$log"
 usage_refused '--move-database --discard-changes-since-move --database-url-file new.url'
 usage_refused '--database-url-file new.url --discard-changes-since-move'
 usage_refused '--discard-changes-since-move' 

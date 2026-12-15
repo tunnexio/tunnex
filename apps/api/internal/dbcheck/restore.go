@@ -348,6 +348,9 @@ type Identity struct {
 	Empty          bool   `json:"empty"`
 	SchemaVersion  int64  `json:"schema_version"`
 	InstallationID string `json:"installation_id"`
+	// ServerVersionNum is the server's server_version_num (170012 for 17.12): a dump restores into the
+	// same or a newer major version only (--move-database --back).
+	ServerVersionNum int `json:"server_version_num"`
 }
 
 // ReadIdentity reads the latest applied migration and the installation id (migration 0265). Errors are
@@ -368,13 +371,13 @@ func ReadIdentity(parent context.Context, raw string, requireTLS bool) (Identity
 		return Identity{}, errors.New(SafeError(err))
 	}
 	defer conn.Close(ctx)
-	var owned int
+	var owned, serverVersion int
 	var hasMigrations, hasSettings bool
 	if err := conn.QueryRow(ctx, `SELECT (`+ownedRelationsSQL+`), to_regclass('public.schema_migrations') IS NOT NULL,
-		to_regclass('public.system_settings') IS NOT NULL`).Scan(&owned, &hasMigrations, &hasSettings); err != nil {
+		to_regclass('public.system_settings') IS NOT NULL, current_setting('server_version_num')::int`).Scan(&owned, &hasMigrations, &hasSettings, &serverVersion); err != nil {
 		return Identity{}, errors.New(SafeError(err))
 	}
-	id := Identity{Empty: owned == 0}
+	id := Identity{Empty: owned == 0, ServerVersionNum: serverVersion}
 	if hasMigrations {
 		if err := conn.QueryRow(ctx, "SELECT coalesce(max(version), 0) FROM public.schema_migrations").Scan(&id.SchemaVersion); err != nil {
 			return Identity{}, errors.New(SafeError(err))

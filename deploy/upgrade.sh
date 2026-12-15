@@ -1913,7 +1913,7 @@ db_begin() {
   trap 'exit 130' INT TERM
 }
 # D8: the new URL must reach this installation's own database. JSON from
-# preflight --database-identity --json: {"empty":bool,"schema_version":N,"installation_id":"..."}.
+# preflight --database-identity --json: {"empty":bool,"schema_version":N,"installation_id":"...","server_version_num":N}.
 db_json_field() { printf '%s\n' "$1" | tr -d '\n' | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^\",}]*\).*/\1/p"; }
 db_identity() { # URL TLS_SOURCE -> DB_ID_EMPTY DB_ID_SCHEMA DB_ID_INSTALLATION
   DB_ID_JSON=$( (
@@ -1924,7 +1924,21 @@ db_identity() { # URL TLS_SOURCE -> DB_ID_EMPTY DB_ID_SCHEMA DB_ID_INSTALLATION
   DB_ID_EMPTY=$(db_json_field "$DB_ID_JSON" empty)
   DB_ID_SCHEMA=$(db_json_field "$DB_ID_JSON" schema_version)
   DB_ID_INSTALLATION=$(db_json_field "$DB_ID_JSON" installation_id)
+  DB_ID_SERVER_VERSION=$(db_json_field "$DB_ID_JSON" server_version_num)
   case "$DB_ID_EMPTY" in true|false) ;; *) return 1 ;; esac
+}
+# A dump restores into the same or a newer PostgreSQL major version, never an
+# older one. Refuses carrying the external data back into an older bundled
+# PostgreSQL; when either version cannot be read, the restore itself decides.
+db_check_back_versions() {
+  _dbv_tls=$(dotenv_value TUNNEX_DATABASE_TLS_SOURCE); _dbv_tls=${_dbv_tls:-tunnex_database_tls}
+  db_identity "$(db_current_url)" "$_dbv_tls" >/dev/null 2>&1 || return 0
+  case "$DB_ID_SERVER_VERSION" in ''|*[!0-9]*) return 0 ;; esac
+  _dbv_ext=$((DB_ID_SERVER_VERSION / 10000))
+  _dbv_bundled=$(compose run --rm --no-deps --pull never -T --entrypoint cat postgres /var/lib/postgresql/data/PG_VERSION </dev/null 2>/dev/null | tr -d '[:space:]') || return 0
+  case "$_dbv_bundled" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_dbv_ext" -le "$_dbv_bundled" ] ||
+    restore_refuse "the external database runs PostgreSQL $_dbv_ext and the bundled database PostgreSQL $_dbv_bundled; a dump cannot be restored into an older major version, so the data cannot be carried back. Return with --discard-changes-since-move to use the bundled database as it was at the move, or keep the external database"
 }
 # "host:port/database" of a URL, credentials and parameters left out, host in
 # lower case, port 5432 when the URL names none.
@@ -2177,6 +2191,7 @@ move_back_mode() {
     case "$_mb_id" in *[!A-Za-z0-9_]*) restore_refuse 'POSTGRES_DB and POSTGRES_USER in .env may contain only letters, digits and underscores for this command' ;; esac
     [ "${#_mb_id}" -le 30 ] || restore_refuse 'POSTGRES_DB and POSTGRES_USER in .env are longer than 30 characters, which this command does not support'
   done
+  [ "$MOVE_DISCARD" = true ] || db_check_back_versions
   db_begin
   if [ "$APPLY" != true ]; then
     echo 'dry run: nothing was changed.'

@@ -93,11 +93,12 @@ func TestDatabaseIdentityAgainstPostgreSQL(t *testing.T) {
 	}
 	code, stdout, _ := runDB(t, raw, "--database-identity", "--json")
 	var id struct {
-		Empty          bool    `json:"empty"`
-		SchemaVersion  int64   `json:"schema_version"`
-		InstallationID *string `json:"installation_id"`
+		Empty            bool    `json:"empty"`
+		SchemaVersion    int64   `json:"schema_version"`
+		InstallationID   *string `json:"installation_id"`
+		ServerVersionNum int     `json:"server_version_num"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &id); err != nil || code != exitOK || id.Empty || id.SchemaVersion == 0 || id.InstallationID == nil {
+	if err := json.Unmarshal([]byte(stdout), &id); err != nil || code != exitOK || id.Empty || id.SchemaVersion == 0 || id.InstallationID == nil || id.ServerVersionNum < 160000 {
 		t.Fatalf("exit %d %v: %s", code, err, stdout)
 	}
 	if code, stdout, _ := runDB(t, raw, "--database-identity"); code != exitOK || !strings.HasPrefix(stdout, "Database identity: schema version ") {
