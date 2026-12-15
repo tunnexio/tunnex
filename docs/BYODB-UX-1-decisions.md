@@ -143,3 +143,34 @@ against the server certificate's DNS name; if the instance's CA mode cannot prov
 VM with its own CA). Install with the CA prompt, check status, back up, restore, rotate the password,
 and move a second bundled installation onto the same server. The founder creates the cloud resources,
 database, role and password, and the DNS record.
+
+## Walk results (2026-12-15)
+
+GCP VM `byodb-cp` (public v0.1.63 bundled install, then the test release built from this branch) and
+Cloud SQL for PostgreSQL 17.12 on a private IP, server CA mode `GOOGLE_MANAGED_CAS_CA`, `verify-full`.
+
+Worked as decided: D3 `--check-database` (pass; wrong password -> `database_auth_failed`; no CA ->
+`database_tls_failed`; nothing installed), D10 move bundled -> Cloud SQL (empty-target check, backup,
+restore, switch, healthy; a second move refused), D5 Database card for external and bundled, D9 restore
+on the external database (password never in a process list, safety backup, citext kept), D6 outage alert
+after a 60 s block ("reachable again after 1m 0s"), D8 rotation (wrong password refused), D10 `--back
+--discard-changes-since-move`.
+
+Provider note for the guide: the Cloud SQL certificate names the instance DNS name with a trailing dot,
+so the URL host must end with "." (`...sql-psa.goog.`); pgx, pg_dump and the egress policy accept it.
+
+Found and fixed on the walk:
+- D7: a connection that broke after it was established logged the database address
+  (`read tcp ...->10.188.80.3:5432`). Network errors on the database port are now redacted.
+- D8: changing the password at the provider first left the URL in use unable to sign in, so the identity
+  check refused every real rotation. With the same host, port and database, the new URL is accepted when
+  it reaches a non-empty installation.
+- D10: `--back` from PostgreSQL 17 into the bundled PostgreSQL 16 failed at pg_restore after the API had
+  stopped (it rolled back correctly). The dry run and apply now refuse before anything stops and name
+  `--discard-changes-since-move`. Later: offer a bundled PostgreSQL 17/18 image so data can come back.
+- Installer state: the database CA permissions followed `TUNNEX_PORTABLE_CONTROL_PLANE`, which the
+  installer also sets on Linux with a separate gateway, so the CA was world-readable; they follow the
+  host kernel now.
+
+Not walked on real infrastructure: the transaction-pooling alert (needs a PgBouncer holding the database
+password); covered by the unit and contract tests.
