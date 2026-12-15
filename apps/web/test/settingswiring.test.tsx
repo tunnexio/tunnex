@@ -951,6 +951,36 @@ describe("Settings: Backups is the deployment administrator's (BKP-UX-1 D12)", (
   });
 });
 
+describe("Settings: Database is the server administrator's (BYODB-UX-1 D5)", () => {
+  beforeEach(() => { vi.mocked(api.GET).mockClear(); });
+  it("does not offer or read the database status for an organization owner", async () => {
+    window.history.replaceState({}, "", "/settings?section=database");
+    withAuth(<Settings />);
+    await screen.findByRole("tab", { name: "Organization" });
+    expect(screen.queryByRole("tab", { name: "Database" })).toBeNull();
+    expect(screen.queryByTestId("database-settings")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("tabpanel").id).not.toBe("database"));
+    const reads = vi.mocked(api.GET).mock.calls as unknown as Array<[string, ...unknown[]]>;
+    expect(reads.some(([path]) => path === "/api/v1/admin/database-status")).toBe(false);
+  });
+
+  it("opens beside Backups under Installation for a server administrator", async () => {
+    serverAdmin = true;
+    const get = defaultGetImplementation as unknown as (path: string, options: unknown) => Promise<unknown>;
+    vi.mocked(api.GET).mockImplementation(((path: string, options: unknown) => path === "/api/v1/admin/database-status"
+      ? Promise.resolve({ data: { mode: "external", host: "db.example.com", database: "tunnex", reachable: true, server_version: "17.2", tls_verified: true, pooling: "direct_or_session", scheduler_state: "leading", scheduler_elected: true, pool_max: 25, connections_in_use: 2, connections_open: 4, checked_at: new Date().toISOString() } })
+      : get(path, options)) as typeof defaultGetImplementation);
+    window.history.replaceState({}, "", "/settings?section=database");
+    withAuth(<Settings />);
+    expect((await screen.findByTestId("database-mode")).textContent).toBe("External PostgreSQL");
+    expect(screen.getByRole("tabpanel").id).toBe("database");
+    expect(screen.getByRole("tab", { name: "Database" }).getAttribute("aria-selected")).toBe("true");
+    const rail = screen.getByRole("tablist", { name: "Settings sections" }).textContent ?? "";
+    expect(rail.indexOf("Database")).toBeGreaterThan(rail.indexOf("Backups"));
+    expect(rail.indexOf("Backups")).toBeGreaterThan(rail.indexOf("Installation · all organizations"));
+  });
+});
+
 describe("Settings — Beam installation checks stay operator scoped", () => {
   it("does not expose or read installation checks for an organization owner", async () => {
     const read = vi.spyOn(beamApi, "readiness").mockResolvedValue({ ok: false, error: "Must not be read" });

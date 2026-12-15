@@ -33,7 +33,8 @@ function productLabel(row: AlertOccurrence): string {
   // OBS-ALERT-1 D2: AI Gateway signals name the user group, workload or agent group they are about.
   if (row.resource_type === "ai_workload" || row.resource_type === "user_group" || row.resource_type === "agent_group") return "AI Gateway";
   // BKP-UX-3 D10: the deployment's backups.
-  if (row.resource_type === "control_plane") return "Backups";
+  // BYODB-UX-1 D4, D6: the deployment's database.
+  if (row.resource_type === "control_plane") return row.resource_id === "database" ? "Database" : "Backups";
   return row.resource_type.charAt(0).toUpperCase() + row.resource_type.slice(1);
 }
 
@@ -50,7 +51,7 @@ function resourceHref(row: AlertOccurrence, serverAdmin = false): string | null 
     case "ai_workload":
     case "user_group":
     case "agent_group": return "/ai-gateway";
-    case "control_plane": return serverAdmin ? "/settings?section=backups" : null;
+    case "control_plane": return serverAdmin ? `/settings?section=${row.resource_id === "database" ? "database" : "backups"}` : null;
     default: return null;
   }
 }

@@ -806,6 +806,8 @@ const (
 	AlertEventKeyBackupRestoreTestFailed      AlertEventKey = "backup.restore_test_failed"
 	AlertEventKeyBackupRestored               AlertEventKey = "backup.restored"
 	AlertEventKeyBackupScheduleNotRunning     AlertEventKey = "backup.schedule_not_running"
+	AlertEventKeyDatabaseTransactionPooling   AlertEventKey = "database.transaction_pooling"
+	AlertEventKeyDatabaseUnreachable          AlertEventKey = "database.unreachable"
 	AlertEventKeyDeviceOffline                AlertEventKey = "device.offline"
 	AlertEventKeyDevicePostureBlocked         AlertEventKey = "device.posture_blocked"
 	AlertEventKeyGatewayOffline               AlertEventKey = "gateway.offline"
@@ -1224,6 +1226,28 @@ const (
 	CreatePolicyRuleRequestSrcKindUser  CreatePolicyRuleRequestSrcKind = "user"
 )
 
+// Defines values for DatabaseStatusMode.
+const (
+	Bundled  DatabaseStatusMode = "bundled"
+	External DatabaseStatusMode = "external"
+)
+
+// Defines values for DatabaseStatusPooling.
+const (
+	DatabaseStatusPoolingDirectOrSession DatabaseStatusPooling = "direct_or_session"
+	DatabaseStatusPoolingTransaction     DatabaseStatusPooling = "transaction"
+	DatabaseStatusPoolingUnknown         DatabaseStatusPooling = "unknown"
+)
+
+// Defines values for DatabaseStatusSchedulerState.
+const (
+	DatabaseStatusSchedulerStateDatabaseUnavailable      DatabaseStatusSchedulerState = "database_unavailable"
+	DatabaseStatusSchedulerStateFollowing                DatabaseStatusSchedulerState = "following"
+	DatabaseStatusSchedulerStateLeading                  DatabaseStatusSchedulerState = "leading"
+	DatabaseStatusSchedulerStatePausedTransactionPooling DatabaseStatusSchedulerState = "paused_transaction_pooling"
+	DatabaseStatusSchedulerStateStarting                 DatabaseStatusSchedulerState = "starting"
+)
+
 // Defines values for DecideK8sClusterScopeMembershipRequestDecision.
 const (
 	DecideK8sClusterScopeMembershipRequestDecisionApproved DecideK8sClusterScopeMembershipRequestDecision = "approved"
@@ -1304,8 +1328,8 @@ const (
 
 // Defines values for DeviceHealthResultState.
 const (
-	Compliant    DeviceHealthResultState = "compliant"
-	Noncompliant DeviceHealthResultState = "noncompliant"
+	DeviceHealthResultStateCompliant    DeviceHealthResultState = "compliant"
+	DeviceHealthResultStateNoncompliant DeviceHealthResultState = "noncompliant"
 )
 
 // Defines values for ExposeK8sServiceRequestProtocol.
@@ -2241,9 +2265,9 @@ const (
 
 // Defines values for SandboxActionDesiredState.
 const (
-	Deleted SandboxActionDesiredState = "deleted"
-	Started SandboxActionDesiredState = "started"
-	Stopped SandboxActionDesiredState = "stopped"
+	SandboxActionDesiredStateDeleted SandboxActionDesiredState = "deleted"
+	SandboxActionDesiredStateStarted SandboxActionDesiredState = "started"
+	SandboxActionDesiredStateStopped SandboxActionDesiredState = "stopped"
 )
 
 // Defines values for SandboxBoundedRuntimeLimitsReservationState.
@@ -6422,6 +6446,59 @@ type DNSLANListenerStatus struct {
 	// Ready Both UDP and TCP 53 sockets are bound on the owned interface. Does not prove upstream or application connectivity.
 	Ready bool `json:"ready"`
 }
+
+// DatabaseStatus BYODB-UX-1 D5. Never contains a credential or a database user name.
+type DatabaseStatus struct {
+	CheckedAt time.Time `json:"checked_at"`
+
+	// ConnectionsInUse Pool connections in use by this API server now.
+	ConnectionsInUse int `json:"connections_in_use"`
+
+	// ConnectionsOpen Pool connections open (in use or idle) on this API server now.
+	ConnectionsOpen int `json:"connections_open"`
+
+	// Database Database name.
+	Database string `json:"database"`
+
+	// Host Host name or address from the database URL.
+	Host string `json:"host"`
+
+	// Mode bundled is the PostgreSQL container installed with Tunnex; external is your own server.
+	Mode DatabaseStatusMode `json:"mode"`
+
+	// PoolMax This API server's maximum pool size (pool_max_conns or the default).
+	PoolMax int `json:"pool_max"`
+
+	// Pooling direct_or_session is a persistent session (a direct connection or session-mode pooling; the two cannot be told apart from inside a session, and both are correct). transaction is transaction-mode pooling, in which scheduled work is paused (Alert database.transaction_pooling).
+	Pooling DatabaseStatusPooling `json:"pooling"`
+
+	// Port Port from the database URL; absent when the URL uses the default.
+	Port *string `json:"port,omitempty"`
+
+	// Reachable This API server reached the database for this answer.
+	Reachable bool `json:"reachable"`
+
+	// SchedulerElected Some API server currently holds scheduler leadership.
+	SchedulerElected bool `json:"scheduler_elected"`
+
+	// SchedulerState This API server's scheduler state. Only one API server leads; the others follow.
+	SchedulerState DatabaseStatusSchedulerState `json:"scheduler_state"`
+
+	// ServerVersion PostgreSQL server version; absent when unreachable.
+	ServerVersion *string `json:"server_version,omitempty"`
+
+	// TlsVerified The session is encrypted and the server certificate and host name were verified (sslmode=verify-full).
+	TlsVerified bool `json:"tls_verified"`
+}
+
+// DatabaseStatusMode bundled is the PostgreSQL container installed with Tunnex; external is your own server.
+type DatabaseStatusMode string
+
+// DatabaseStatusPooling direct_or_session is a persistent session (a direct connection or session-mode pooling; the two cannot be told apart from inside a session, and both are correct). transaction is transaction-mode pooling, in which scheduled work is paused (Alert database.transaction_pooling).
+type DatabaseStatusPooling string
+
+// DatabaseStatusSchedulerState This API server's scheduler state. Only one API server leads; the others follow.
+type DatabaseStatusSchedulerState string
 
 // DecideK8sClusterScopeMembershipRequest defines model for DecideK8sClusterScopeMembershipRequest.
 type DecideK8sClusterScopeMembershipRequest struct {
@@ -12655,6 +12732,9 @@ type ClientInterface interface {
 
 	UpdateHostBackupSchedule(ctx context.Context, body UpdateHostBackupScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetDatabaseStatus request
+	GetDatabaseStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetServerEmailSettings request
 	GetServerEmailSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -15179,6 +15259,18 @@ func (c *Client) UpdateHostBackupScheduleWithBody(ctx context.Context, contentTy
 
 func (c *Client) UpdateHostBackupSchedule(ctx context.Context, body UpdateHostBackupScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateHostBackupScheduleRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetDatabaseStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetDatabaseStatusRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -25430,6 +25522,33 @@ func NewUpdateHostBackupScheduleRequestWithBody(server string, contentType strin
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetDatabaseStatusRequest generates requests for GetDatabaseStatus
+func NewGetDatabaseStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/database-status")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -51533,6 +51652,9 @@ type ClientWithResponsesInterface interface {
 
 	UpdateHostBackupScheduleWithResponse(ctx context.Context, body UpdateHostBackupScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateHostBackupScheduleResponse, error)
 
+	// GetDatabaseStatusWithResponse request
+	GetDatabaseStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetDatabaseStatusResponse, error)
+
 	// GetServerEmailSettingsWithResponse request
 	GetServerEmailSettingsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerEmailSettingsResponse, error)
 
@@ -54154,6 +54276,29 @@ func (r UpdateHostBackupScheduleResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UpdateHostBackupScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetDatabaseStatusResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DatabaseStatus
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r GetDatabaseStatusResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetDatabaseStatusResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -66482,6 +66627,15 @@ func (c *ClientWithResponses) UpdateHostBackupScheduleWithResponse(ctx context.C
 	return ParseUpdateHostBackupScheduleResponse(rsp)
 }
 
+// GetDatabaseStatusWithResponse request returning *GetDatabaseStatusResponse
+func (c *ClientWithResponses) GetDatabaseStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetDatabaseStatusResponse, error) {
+	rsp, err := c.GetDatabaseStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetDatabaseStatusResponse(rsp)
+}
+
 // GetServerEmailSettingsWithResponse request returning *GetServerEmailSettingsResponse
 func (c *ClientWithResponses) GetServerEmailSettingsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerEmailSettingsResponse, error) {
 	rsp, err := c.GetServerEmailSettings(ctx, reqEditors...)
@@ -73928,6 +74082,39 @@ func ParseUpdateHostBackupScheduleResponse(rsp *http.Response) (*UpdateHostBacku
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest HostBackups
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetDatabaseStatusResponse parses an HTTP response from a GetDatabaseStatusWithResponse call
+func ParseGetDatabaseStatusResponse(rsp *http.Response) (*GetDatabaseStatusResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetDatabaseStatusResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DatabaseStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

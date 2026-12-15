@@ -49,6 +49,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/connectivity"
 	"github.com/tunnexio/tunnex/apps/api/internal/crypto"
 	"github.com/tunnexio/tunnex/apps/api/internal/dbcheck"
+	"github.com/tunnexio/tunnex/apps/api/internal/dbstatus"
 	"github.com/tunnexio/tunnex/apps/api/internal/devices"
 	"github.com/tunnexio/tunnex/apps/api/internal/fqdnresolver"
 	"github.com/tunnexio/tunnex/apps/api/internal/fqdnresources"
@@ -91,6 +92,7 @@ import (
 
 func main() {
 	cfg := config.Load()
+	dbcheck.RegisterDatabaseURL(cfg.DatabaseURL)
 
 	logger := applog.New(cfg.LogLevel)
 	slog.SetDefault(logger)
@@ -129,18 +131,18 @@ func main() {
 	if err != nil {
 		logger.Error("secrets_bootstrap_failed",
 			slog.String("secrets_dir", cfg.SecretsDir),
-			slog.String("error", err.Error()),
+			slog.String("error", dbcheck.LogError(err)),
 		)
 		os.Exit(1)
 	}
 
 	sealer, err := crypto.NewSealer(sec.MasterKey)
 	if err != nil {
-		logger.Error("sealer_init_failed", slog.String("error", err.Error()))
+		logger.Error("sealer_init_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	if err := crypto.SelfTest(sealer); err != nil {
-		logger.Error("crypto_selftest_failed", slog.String("error", err.Error()))
+		logger.Error("crypto_selftest_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 
@@ -181,7 +183,7 @@ func main() {
 	// --- S0.4: self-provision the schema so `docker compose up` just works ---
 	if cfg.ExternalDatabase {
 		if err := dbcheck.Run(context.Background(), cfg.DatabaseURL, os.Getenv("TUNNEX_DATABASE_REQUIRE_TLS") != "false", cfg.AutoMigrate); err != nil {
-			logger.Error("database_preflight_failed", slog.String("error", err.Error()))
+			logger.Error("database_preflight_failed", slog.String("error", dbcheck.LogError(err)))
 			os.Exit(1)
 		}
 	}
@@ -229,9 +231,10 @@ func main() {
 		pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := pool.Ping(pingCtx); err != nil {
 			cancel()
+			// BYODB-UX-1 D7: a driver error names the host, user and database; log only the redacted code.
 			logger.Error("db_unreachable",
 				slog.Bool("external", cfg.ExternalDatabase),
-				slog.String("error", err.Error()),
+				slog.String("error", dbcheck.SafeError(err)),
 			)
 			os.Exit(1)
 		}
@@ -241,7 +244,7 @@ func main() {
 	// Session store (Redis) + session-backed authentication.
 	sessions, err := session.New(cfg.RedisURL, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
 	if err != nil {
-		logger.Error("session_store_failed", slog.String("error", err.Error()))
+		logger.Error("session_store_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	// redis.NewClient is also lazy — ping so an unreachable external Redis fails loud at boot.
@@ -251,7 +254,7 @@ func main() {
 			cancel()
 			logger.Error("redis_unreachable",
 				slog.Bool("external", cfg.ExternalRedis),
-				slog.String("error", err.Error()),
+				slog.String("error", dbcheck.LogError(err)),
 			)
 			os.Exit(1)
 		}
@@ -279,11 +282,11 @@ func main() {
 	// the master key, fail-loud on unusable, self-test at boot.
 	agentCA, caFirstBoot, err := agentca.LoadOrCreate(context.Background(), sqlc.New(pool), sealer)
 	if err != nil {
-		logger.Error("agent_ca_failed", slog.String("error", err.Error()))
+		logger.Error("agent_ca_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	if err := agentCA.SelfTest(); err != nil {
-		logger.Error("agent_ca_selftest_failed", slog.String("error", err.Error()))
+		logger.Error("agent_ca_selftest_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	logger.Info("agent_ca_ready", slog.Bool("first_boot", caFirstBoot), slog.String("ca_fp", agentCA.Fingerprint()))
@@ -308,7 +311,7 @@ func main() {
 	if cfg.BootstrapOrgName == "" && cfg.BootstrapGatewayTokenHash == "" {
 		// Existing non-installer deployments retain their established bootstrap.
 		if e := bootstrap.EnsureAdmin(context.Background(), sqlc.New(pool), logger, os.Stdout, cfg.AdminEmail, mailer); e != nil {
-			logger.Error("bootstrap_admin_failed", slog.String("err", e.Error()))
+			logger.Error("bootstrap_admin_failed", slog.String("err", dbcheck.LogError(e)))
 		}
 	} else {
 		if e := bootstrap.EnsureInstallation(context.Background(), pool, logger, os.Stdout, cfg.AdminEmail, mailer, bootstrap.Installation{
@@ -316,7 +319,7 @@ func main() {
 			GatewayTokenHash: cfg.BootstrapGatewayTokenHash,
 			GatewayName:      cfg.BootstrapGatewayName,
 		}); e != nil {
-			logger.Error("bootstrap_admin_failed", slog.String("err", e.Error()))
+			logger.Error("bootstrap_admin_failed", slog.String("err", dbcheck.LogError(e)))
 			os.Exit(1)
 		}
 	}
@@ -428,7 +431,7 @@ func main() {
 	if cfg.ReleaseManifestPath != "" {
 		signed, loadErr := release.Load(cfg.ReleaseManifestPath, cfg.ReleasePublicKey)
 		if loadErr != nil {
-			logger.Warn("release_manifest_unavailable", slog.String("error", loadErr.Error()))
+			logger.Warn("release_manifest_unavailable", slog.String("error", dbcheck.LogError(loadErr)))
 			// Keep the failure visible to authenticated operators. A configured but
 			// unverifiable release descriptor is evidence that the installation's
 			// trusted update metadata is missing or tampered; hiding the upgrade
@@ -446,7 +449,7 @@ func main() {
 			if metadata, metadataErr := release.BootstrapReleaseFromSigned(signed, cfg.ReleaseManifestURL, cfg.ReleasePublicKey); metadataErr == nil {
 				releaseBootstrap = &metadata
 			} else {
-				logger.Warn("bootstrap_release_metadata_unavailable", slog.String("error", metadataErr.Error()))
+				logger.Warn("bootstrap_release_metadata_unavailable", slog.String("error", dbcheck.LogError(metadataErr)))
 			}
 			// The installed descriptor is itself the authoritative provenance for a
 			// fresh install. Do not rely on optional dotenv copies of those fields.
@@ -469,7 +472,7 @@ func main() {
 		go func() {
 			refresh := func() {
 				if err := checker.Refresh(releasePollCtx); err != nil {
-					logger.Debug("release_catalog_refresh_failed", slog.String("error", err.Error()))
+					logger.Debug("release_catalog_refresh_failed", slog.String("error", dbcheck.LogError(err)))
 				}
 			}
 			refresh()
@@ -507,6 +510,19 @@ func main() {
 		}
 	}
 	alertPublisher := alerts.NewOutboxPublisher(alerts.NewPostgresOutbox(pool))
+	// BYODB-UX-1 D4, D5, D6. The elector exists before the router so the Database card can report its
+	// state; it starts campaigning further down. Its pooling verdict and the outage monitor publish
+	// deployment database alerts to the organization that receives backup alerts, from whichever replica
+	// has the evidence: under transaction pooling no replica leads, so the leader-gated tick never would.
+	elector := &leader.Elector{}
+	databaseAlerts := alerts.NewDatabaseAlerts(alerts.NewPostgresBackupAlertStore(pool), alertPublisher)
+	elector.OnPooling = databaseAlerts.TransactionPooling
+	databaseStatus := &dbstatus.Source{Pool: pool, URL: cfg.DatabaseURL, External: cfg.ExternalDatabase,
+		Scheduler: func() string { return string(elector.State()) }}
+	databaseMonitor := dbstatus.NewMonitor(pool.Ping, databaseAlerts.Outage).WithSaturation(func() bool {
+		stat := pool.Stat()
+		return stat.AcquiredConns() >= stat.MaxConns()
+	})
 	// Configuration makes AI available; independent org opt-in and applied
 	// policies grant access. Community requires no paid runtime entitlement.
 	var aiPolicies *aigateway.Policies
@@ -578,7 +594,7 @@ func main() {
 			limitsErr = aiAdapter.ConfigureLimits(aiLimits)
 		}
 		if limitsErr != nil {
-			logger.Error("ai_gateway_limits_invalid", slog.String("error", limitsErr.Error()))
+			logger.Error("ai_gateway_limits_invalid", slog.String("error", dbcheck.LogError(limitsErr)))
 			os.Exit(1)
 		}
 		aiAdapter.ConfigureSharedLeases(aigateway.NewRedisLeases(sessions.Client()))
@@ -589,7 +605,7 @@ func main() {
 	}
 	relayLimits, err := connectivity.LoadIssuanceLimits(os.Getenv)
 	if err != nil {
-		logger.Error("relay_issuance_configuration_invalid", slog.String("error", err.Error()))
+		logger.Error("relay_issuance_configuration_invalid", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	module, err := initializeSandboxProduct(cfg, func() error {
@@ -685,7 +701,7 @@ func main() {
 		return m, nil
 	})
 	if err != nil {
-		logger.Error("sandbox_module_configuration_invalid", slog.String("error", err.Error()))
+		logger.Error("sandbox_module_configuration_invalid", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	if module.close != nil {
@@ -813,13 +829,14 @@ func main() {
 		BackupCloud:           backupcloud.NewService(systemQueries, sealer, backupcloud.AllowInsecureLoopback()),
 		SMTPConfigured:        mailReady,
 		EmailSettings:         emailSettings,
+		DatabaseStatus:        databaseStatus,
 		CORSAllowedOrigins:    cfg.CORSAllowedOrigins,
 		AuthFn:                apphttp.SessionAuth(sessions, sqlc.New(pool)),
 		BearerFn:              apphttp.BearerAuth(sqlc.New(pool)),
 		MachineFn:             apphttp.MachineAuth(sqlc.New(pool)), // S10.2: `tnxm_` machine credential (GitOps operator)
 	})
 	if err != nil {
-		logger.Error("router_init_failed", slog.String("error", err.Error()))
+		logger.Error("router_init_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	if stopReleasePoll != nil {
@@ -907,8 +924,8 @@ func main() {
 	}
 
 	defer stopElector()
-	elector := &leader.Elector{}
 	go elector.Run(electorCtx, pool, logger)
+	go databaseMonitor.Run(electorCtx)
 	if aiPolicies != nil {
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
@@ -1028,7 +1045,7 @@ func main() {
 	})
 	handoffComposition, err := nodes.NewHandoffSchedulerProductionComposition(cfg.K8sHAEnabled, pool, elector, nodeSvc, k8sSvc, poolVIPOwnershipStore, handoffBase, baseAuthorityStore)
 	if err != nil {
-		logger.Error("k8s_handoff_composition_failed", slog.String("error", err.Error()))
+		logger.Error("k8s_handoff_composition_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	k8sSvc.SetHAOperatorStatusSource(nodes.NewHandoffHAOperatorStatusSource(
@@ -1090,14 +1107,14 @@ func main() {
 				sctx, scancel := context.WithTimeout(electorCtx, 2*time.Minute)
 				orgs, err := retentionSvc.ListDueOrganizations(sctx, 100)
 				if err != nil {
-					logger.Error("flowlog_retention_due_list_failed", slog.String("error", err.Error()))
+					logger.Error("flowlog_retention_due_list_failed", slog.String("error", dbcheck.LogError(err)))
 					scancel()
 					continue
 				}
 				for _, orgID := range orgs {
 					run, claimed, runErr := retentionSvc.RunScheduled(sctx, orgID)
 					if runErr != nil {
-						logger.Error("flowlog_retention_run_failed", slog.String("org_id", orgID.String()), slog.String("error", runErr.Error()))
+						logger.Error("flowlog_retention_run_failed", slog.String("org_id", orgID.String()), slog.String("error", dbcheck.LogError(runErr)))
 						continue
 					}
 					if claimed {
@@ -1124,7 +1141,7 @@ func main() {
 				sctx, scancel := context.WithTimeout(electorCtx, 2*time.Minute)
 				result, err := mcpDecisionSvc.Sweep(sctx)
 				if err != nil {
-					logger.Error("mcp_activity_retention_failed", slog.String("error", err.Error()))
+					logger.Error("mcp_activity_retention_failed", slog.String("error", dbcheck.LogError(err)))
 				} else if result.DeletedRows > 0 || result.ExpiredApprovals > 0 {
 					logger.Info("mcp_activity_retention_run", slog.Int64("deleted", result.DeletedRows), slog.Int("expired_approvals", result.ExpiredApprovals), slog.Int("organizations", result.Organizations), slog.Bool("more_pending", result.MorePending))
 				}
@@ -1149,14 +1166,14 @@ func main() {
 				sctx, scancel := context.WithTimeout(electorCtx, 2*time.Minute)
 				orgs, err := auditRetentionSvc.ListDueOrganizations(sctx, 100)
 				if err != nil {
-					logger.Error("audit_log_retention_due_list_failed", slog.String("error", err.Error()))
+					logger.Error("audit_log_retention_due_list_failed", slog.String("error", dbcheck.LogError(err)))
 					scancel()
 					continue
 				}
 				for _, orgID := range orgs {
 					run, claimed, runErr := auditRetentionSvc.RunScheduled(sctx, orgID)
 					if runErr != nil {
-						logger.Error("audit_log_retention_run_failed", slog.String("org_id", orgID.String()), slog.String("error", runErr.Error()))
+						logger.Error("audit_log_retention_run_failed", slog.String("org_id", orgID.String()), slog.String("error", dbcheck.LogError(runErr)))
 						continue
 					}
 					if claimed {
@@ -1184,7 +1201,7 @@ func main() {
 				for i := 0; i < 10; i++ {
 					n, err := vaultSvc.PruneQuickRequests(sctx, vault.QuickRequestRetention, 5000)
 					if err != nil {
-						logger.Error("vault_quick_request_prune_failed", slog.String("error", err.Error()))
+						logger.Error("vault_quick_request_prune_failed", slog.String("error", dbcheck.LogError(err)))
 						break
 					}
 					if n > 0 {
@@ -1214,7 +1231,7 @@ func main() {
 				sctx, scancel := context.WithTimeout(electorCtx, 2*time.Minute)
 				orgs, err := appAccessSvc.ListRetentionDueOrganizations(sctx, 100)
 				if err != nil {
-					logger.Error("app_access_retention_due_list_failed", slog.String("error", err.Error()))
+					logger.Error("app_access_retention_due_list_failed", slog.String("error", dbcheck.LogError(err)))
 					scancel()
 					continue
 				}
@@ -1227,7 +1244,7 @@ func main() {
 					}
 					run, claimed, runErr := appAccessSvc.RunRetentionScheduled(sctx, orgID)
 					if runErr != nil {
-						logger.Error("app_access_retention_run_failed", slog.String("org_id", orgID.String()), slog.String("error", runErr.Error()))
+						logger.Error("app_access_retention_run_failed", slog.String("org_id", orgID.String()), slog.String("error", dbcheck.LogError(runErr)))
 						continue
 					}
 					if claimed {
@@ -1265,7 +1282,7 @@ func main() {
 				}
 				sctx, scancel := context.WithTimeout(electorCtx, time.Minute)
 				if n, err := fq.DeleteExpiredRekeyChallenges(sctx); err != nil {
-					logger.Error("rekey_challenge_sweep_failed", slog.String("error", err.Error()))
+					logger.Error("rekey_challenge_sweep_failed", slog.String("error", dbcheck.LogError(err)))
 				} else if n > 0 {
 					logger.Info("rekey_challenge_sweep", slog.Int64("deleted", n))
 				}
@@ -1295,7 +1312,7 @@ func main() {
 				}
 				sctx, scancel := context.WithTimeout(electorCtx, 2*time.Minute)
 				if err := nodeSvc.RunFailoverTick(sctx); err != nil {
-					logger.Error("failover_tick_failed", slog.String("error", err.Error()))
+					logger.Error("failover_tick_failed", slog.String("error", dbcheck.LogError(err)))
 				}
 				scancel()
 			}
@@ -1317,11 +1334,11 @@ func main() {
 				}
 				sctx, scancel := context.WithTimeout(electorCtx, 5*time.Minute)
 				if orgs, err := sqlc.New(pool).ListOVPNEnabledOrgs(sctx); err != nil {
-					logger.Error("ovpn_crl_refresh_list_failed", slog.String("error", err.Error()))
+					logger.Error("ovpn_crl_refresh_list_failed", slog.String("error", dbcheck.LogError(err)))
 				} else {
 					for _, org := range orgs {
 						if err := ovpnSvc.RebuildCRL(sctx, org); err != nil {
-							logger.Error("ovpn_crl_refresh_failed", slog.String("org_id", org.String()), slog.String("error", err.Error()))
+							logger.Error("ovpn_crl_refresh_failed", slog.String("org_id", org.String()), slog.String("error", dbcheck.LogError(err)))
 						}
 					}
 				}
@@ -1376,7 +1393,7 @@ func main() {
 				}
 				ctx, cancel := context.WithTimeout(electorCtx, 2*time.Minute)
 				if err := alertDispatcher.RunOnce(ctx); err != nil {
-					logger.Error("alert_delivery_tick_failed", slog.String("error", err.Error()))
+					logger.Error("alert_delivery_tick_failed", slog.String("error", dbcheck.LogError(err)))
 				}
 				cancel()
 			}
@@ -1396,15 +1413,15 @@ func main() {
 				ctx, cancel := context.WithTimeout(electorCtx, time.Minute)
 				// OBS-ALERT-1 D2: one-off signals leave the active list when their time has passed.
 				if _, err := alertPublisher.CloseExpiredOccurrences(ctx); err != nil {
-					logger.Error("alert_expiry_tick_failed", slog.String("error", err.Error()))
+					logger.Error("alert_expiry_tick_failed", slog.String("error", dbcheck.LogError(err)))
 				}
 				for _, scanner := range productAlertConditions {
 					if err := scanner.RunOnce(ctx); err != nil {
-						logger.Error("product_alert_condition_tick_failed", slog.String("error", err.Error()))
+						logger.Error("product_alert_condition_tick_failed", slog.String("error", dbcheck.LogError(err)))
 					}
 				}
 				if err := backupRestoreNotifier.RunOnce(ctx); err != nil {
-					logger.Error("backup_restore_alert_tick_failed", slog.String("error", err.Error()))
+					logger.Error("backup_restore_alert_tick_failed", slog.String("error", dbcheck.LogError(err)))
 				}
 				cancel()
 			}
@@ -1426,7 +1443,7 @@ func main() {
 				}
 				ctx, cancel := context.WithTimeout(electorCtx, 10*time.Second)
 				if err := ipsecAlertConditions.RunOnce(ctx); err != nil {
-					logger.Error("ipsec_alert_condition_tick_failed", slog.String("error", err.Error()))
+					logger.Error("ipsec_alert_condition_tick_failed", slog.String("error", dbcheck.LogError(err)))
 				}
 				cancel()
 			}
@@ -1443,7 +1460,7 @@ func main() {
 				if mayTick() {
 					ctx, cancel := context.WithTimeout(pollCtx, 5*time.Second)
 					if e := beamSvc.Sweep(ctx); e != nil {
-						logger.Error("beam_sweep_failed", "error", e.Error())
+						logger.Error("beam_sweep_failed", "error", dbcheck.LogError(e))
 					}
 					cancel()
 				}
@@ -1502,7 +1519,7 @@ func main() {
 		// enforcement (the downgrade mirror of unlock-then-opt-in). Best-effort at
 		// boot; the interval reconcile still converges if the push is missed.
 		if n, err := deviceSvc.ReleaseAllHealthBlocks(context.Background()); err != nil {
-			logger.Warn("health_downgrade_release_failed", slog.String("error", err.Error()))
+			logger.Warn("health_downgrade_release_failed", slog.String("error", dbcheck.LogError(err)))
 		} else if n > 0 {
 			logger.Info("health_downgrade_release", slog.Int("released", n))
 		}
@@ -1510,7 +1527,7 @@ func main() {
 
 	agentTLS, err := agentCh.TLSConfig("tunnex-control")
 	if err != nil {
-		logger.Error("agent_channel_tls_failed", slog.String("error", err.Error()))
+		logger.Error("agent_channel_tls_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	agentSrv := &http.Server{
@@ -1522,7 +1539,7 @@ func main() {
 	go func() {
 		logger.Info("agent_channel_starting", slog.String("addr", cfg.AgentAddr))
 		if err := agentSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("agent_channel_failed", slog.String("error", err.Error()))
+			logger.Error("agent_channel_failed", slog.String("error", dbcheck.LogError(err)))
 		}
 	}()
 
@@ -1536,13 +1553,13 @@ func main() {
 		}
 		listener, err := net.Listen("tcp", cfg.AppProxyAuthorityAddr)
 		if err != nil {
-			logger.Error("app_proxy_authority_bind_failed", slog.String("error", err.Error()))
+			logger.Error("app_proxy_authority_bind_failed", slog.String("error", dbcheck.LogError(err)))
 			os.Exit(1)
 		}
 		appProxySrv = &http.Server{Handler: apphttp.NewBeamProxyAuthorityHandler(beamSvc, appAccessSvc, apphttp.NewAppProxyAuthorityHandler(appAccessSvc, func() bool { return licenceMgr.Has(licence.FeatAppAccess, time.Now()) })), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{leaf}, NextProtos: []string{"http/1.1"}}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 		go func() {
 			if err := appProxySrv.ServeTLS(netutil.LimitListener(listener, 256), "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Error("app_proxy_authority_failed", slog.String("error", err.Error()))
+				logger.Error("app_proxy_authority_failed", slog.String("error", dbcheck.LogError(err)))
 			}
 		}()
 	}
@@ -1595,7 +1612,7 @@ func main() {
 		// reason beats a bare 503 (diagnosis-from-logs at the readiness tier).
 		ready := func() error { return pool.Ping(metricsCtx) }
 		if err := metrics.Serve(metricsCtx, cfg.MetricsAddr, reg, ready, logger, elector.IsLeader); err != nil {
-			logger.Error("metrics_listener_failed", slog.String("error", err.Error()))
+			logger.Error("metrics_listener_failed", slog.String("error", dbcheck.LogError(err)))
 		}
 	}()
 
@@ -1621,7 +1638,7 @@ func main() {
 
 	select {
 	case err := <-serverErr:
-		logger.Error("api_failed", slog.String("error", err.Error()))
+		logger.Error("api_failed", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	case sig := <-stop:
 		logger.Info("api_shutting_down", slog.String("signal", sig.String()))
@@ -1641,7 +1658,7 @@ func main() {
 	stopElector()        // release scheduler leadership (and its connection) before the pool closes
 	close(retentionStop) // stop the retention sweep loop
 	if err := srv.Shutdown(ctx); err != nil {
-		logger.Error("api_shutdown_error", slog.String("error", err.Error()))
+		logger.Error("api_shutdown_error", slog.String("error", dbcheck.LogError(err)))
 		os.Exit(1)
 	}
 	logger.Info("api_stopped")

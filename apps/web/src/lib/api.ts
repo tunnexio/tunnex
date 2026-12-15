@@ -21,6 +21,7 @@ export type HostUpgradeGatewayFinding = components["schemas"]["HostUpgradeGatewa
 export type UpgradeCheckResult = components["schemas"]["UpgradeCheckResult"];
 export type HostBackups = components["schemas"]["HostBackups"];
 export type HostBackupItem = components["schemas"]["HostBackupItem"];
+export type DatabaseStatus = components["schemas"]["DatabaseStatus"];
 export type BackupSchedule = components["schemas"]["HostBackupSchedule"];
 export type Org = components["schemas"]["Organization"];
 export type Node = components["schemas"]["Node"];

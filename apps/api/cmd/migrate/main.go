@@ -33,6 +33,7 @@ func main() {
 	switch cmd {
 	case "up":
 		if err := dbcheck.Run(context.Background(), databaseURL, os.Getenv("TUNNEX_DATABASE_REQUIRE_TLS") == "true", true); err != nil {
+			// dbcheck.Run's errors are already redacted codes (BYODB-UX-1 D7).
 			logger.Error("database_preflight_failed", slog.String("error", err.Error()))
 			os.Exit(1)
 		}
@@ -44,7 +45,7 @@ func main() {
 		logger.Info("migrate_up_complete", slog.Uint64("version", uint64(v)), slog.Bool("dirty", dirty))
 	case "down":
 		if err := db.DownOne(databaseURL); err != nil {
-			logger.Error("migrate_failed", slog.String("cmd", cmd), slog.String("error", err.Error()))
+			logger.Error("migrate_failed", slog.String("cmd", cmd), slog.String("error", dbcheck.SafeError(err)))
 			os.Exit(1)
 		}
 		v, dirty, ok, _ := db.Version(databaseURL)
@@ -52,7 +53,7 @@ func main() {
 	case "version":
 		v, dirty, ok, err := db.Version(databaseURL)
 		if err != nil {
-			logger.Error("migrate_failed", slog.String("cmd", cmd), slog.String("error", err.Error()))
+			logger.Error("migrate_failed", slog.String("cmd", cmd), slog.String("error", dbcheck.SafeError(err)))
 			os.Exit(1)
 		}
 		logger.Info("migrate_version", slog.Uint64("version", uint64(v)), slog.Bool("dirty", dirty), slog.Bool("has_version", ok))

@@ -18,6 +18,8 @@ func TestPoolDefaultHeadroomAndExplicitBudgets(t *testing.T) {
 		{"postgres://fixture@localhost/fixture?sslmode=disable&pool_max_conns=4", 4},
 		{"host=localhost user=fixture dbname=fixture sslmode=disable pool_max_conns=3", 3},
 		{"postgres://fixture@localhost/fixture?sslmode=disable&pool_max_conns=40", 40},
+		// BYODB-UX-1 D11: a small managed tier's explicit budget wins over the floor of 16.
+		{"postgres://fixture@localhost/fixture?sslmode=verify-full&pool_max_conns=8", 8},
 	} {
 		cfg, err := dbconn.ParsePoolConfig(tc.raw)
 		if err != nil {

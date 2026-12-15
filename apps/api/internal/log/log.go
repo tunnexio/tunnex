@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/tunnexio/tunnex/apps/api/internal/dbcheck"
 )
 
 // New builds a JSON slog.Logger at the given level ("debug"|"info"|"warn"|"error").
@@ -31,8 +33,26 @@ func New(level string) *slog.Logger {
 	default:
 		lvl = slog.LevelInfo
 	}
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl, ReplaceAttr: RedactDatabaseErrors})
 	return slog.New(handler)
+}
+
+// RedactDatabaseErrors is the server logger's last line of defence for BYODB-UX-1 D7: any logged value
+// that carries a database connection error (whose text names the database user, database and host) is
+// replaced with the redacted code, whatever the call site wrote. Other values are unchanged.
+func RedactDatabaseErrors(_ []string, a slog.Attr) slog.Attr {
+	v := a.Value.Resolve()
+	switch v.Kind() {
+	case slog.KindString:
+		if redacted, ok := dbcheck.RedactLogText(v.String()); ok {
+			return slog.String(a.Key, redacted)
+		}
+	case slog.KindAny:
+		if err, ok := v.Any().(error); ok && dbcheck.IsConnectionError(err) {
+			return slog.String(a.Key, dbcheck.SafeError(err))
+		}
+	}
+	return a
 }
 
 // Requests returns middleware that logs one structured line per request,
