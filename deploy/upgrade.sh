@@ -1643,10 +1643,14 @@ db_stage_ca() {
   [ -n "$DB_NEW_CA_FILE" ] || return 0
   db_rm_tree "${DIR:?}/database-tls.next"
   DB_CA_STAGED=true
-  # Docker Desktop and Colima (portable control plane) read bind mounts as the
+  # Docker Desktop and Colima (macOS and Windows hosts) read bind mounts as the
   # host user; there the public certificate is readable by everyone instead.
+  # Decided by the host kernel, not TUNNEX_PORTABLE_CONTROL_PLANE: the
+  # installer also sets that on Linux when the gateway runs on another host.
   _dsc_file=0400 _dsc_dir=0500
-  [ "$(dotenv_value TUNNEX_PORTABLE_CONTROL_PLANE)" != true ] || _dsc_file=0444 _dsc_dir=0555
+  case "${TUNNEX_HOST_KERNEL:-$(uname -s)}" in
+    Darwin|MINGW*|MSYS*|CYGWIN*) _dsc_file=0444 _dsc_dir=0555 ;;
+  esac
   (umask 077 && mkdir "$DIR/database-tls.next" && cp "$DB_NEW_CA_FILE" "$DIR/database-tls.next/ca.crt" &&
     chmod "$_dsc_file" "$DIR/database-tls.next/ca.crt" && chmod "$_dsc_dir" "$DIR/database-tls.next") ||
     restore_refuse "the CA certificate could not be copied into $DIR"

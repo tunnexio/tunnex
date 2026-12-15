@@ -1157,9 +1157,11 @@ health_line=$(grep -n 'wget -qO-' "$log" | tail -1 | cut -d: -f1)
 grep -Fq 'the API is healthy with the new URL; the copy of the previous URL was deleted' "$inst/out" || fail 'success line'
 no_lock 'the URL change left the lock'
 no_db_secret "$inst/out" "$inst/err" "$log" "$inst/upgrade-state"
-# With a CA: copied for the API user only, and the URL names it.
+# With a CA: copied for the API user only, and the URL names it. A Linux control
+# plane with a separate gateway (TUNNEX_PORTABLE_CONTROL_PLANE=true) is still Linux.
 byodb_install rotate-ca external
-as_root ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "URL change with a CA: $(cat "$inst/err")"
+printf '%s\n' TUNNEX_PORTABLE_CONTROL_PLANE=true >>"$inst/.env"
+as_root env TUNNEX_HOST_KERNEL=Linux ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "URL change with a CA: $(cat "$inst/err")"
 [ "$(dotenv TUNNEX_DATABASE_URL)" = "'$NEW_URL&sslrootcert=/etc/tunnex/database-tls/ca.crt'" ] || fail "sslrootcert was not added: $(dotenv TUNNEX_DATABASE_URL)"
 [ "$(dotenv TUNNEX_DATABASE_TLS_SOURCE)" = ./database-tls ] || fail 'TLS source was not set'
 cmp -s "$inst/ca.pem" "$inst/database-tls/ca.crt" || fail 'CA was not copied'
@@ -1170,7 +1172,7 @@ grep -Fxq "check url=$NEW_URL&sslrootcert=/etc/tunnex/database-tls/ca.crt tls=./
 # Docker Desktop and Colima read bind mounts as the host user: the public CA is world-readable there.
 byodb_install rotate-portable external
 printf '%s\n' TUNNEX_PORTABLE_CONTROL_PLANE=true >>"$inst/.env"
-run ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "portable URL change with a CA: $(cat "$inst/err")"
+run env TUNNEX_HOST_KERNEL=Darwin ./upgrade.sh --database-url-file "$inst/new.url" --database-ca-file "$inst/ca.pem" --apply >"$inst/out" 2>"$inst/err" || fail "portable URL change with a CA: $(cat "$inst/err")"
 case "$(ls -ln "$inst/database-tls/ca.crt")" in -r--r--r--*) ;; *) fail 'portable CA is not 0444' ;; esac
 chmod -R u+w "$inst/database-tls"
 byodb_install rotate-ca-again external
