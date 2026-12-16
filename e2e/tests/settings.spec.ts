@@ -27,13 +27,13 @@ import {
 // SSO section renders as an "Enterprise feature" note (watch-item b: SSO config
 // is hidden in open builds), and the org-name edit exercises the settings save.
 //
-// NOTE (S7.4c): the SSO test below is the OPEN-edition SUBSTITUTE — it proves the
-// endpoint is edition-GATED (403), not that its served payload is secret-free.
+// NOTE (S7.4c, LIC-UX-1): SSO sign-in is in every plan since LIC-UX-1, so the test below checks
+// that a keyless (Community) owner gets the SSO workspace; it does not check the served payload.
 // The REAL S4.5 secret-payload assertion lives in settings.enterprise.spec.ts
 // (enterprise edition, self-detected via /meta) + the blocking Go httptest
 // TestGetSsoConfigPayloadCarriesNoSecret (make test-editions).
 
-test("owner sees org settings; SSO config is gated to the enterprise edition", async ({
+test("owner sees org settings; SSO sign-in is in every plan, org-wide MFA enforcement is not", async ({
   page,
 }) => {
   await login(page, OWNER);
@@ -49,17 +49,19 @@ test("owner sees org settings; SSO config is gated to the enterprise edition", a
   await expect(page.getByText("slug: demo")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
 
-  // The enterprise notes live in Authentication now — one section at a time (the settings rail).
+  // Authentication — one section at a time (the settings rail).
   await openSection(page, "Authentication");
+  // ⭐ LIC-UX-1: SSO sign-in is in every plan, Community included, so the owner of a keyless
+  // deployment gets the company sign-in workspace and no "not in current plan" row for it.
+  await expect(page.getByRole("region", { name: "Company single sign-on" })).toBeVisible();
   await expect(
     page.getByText(
-      "Google, Microsoft, Okta and OpenID Connect sign-in require an Enterprise plan.",
+      "Google, Microsoft, Okta and OpenID Connect sign-in are not in this deployment's plan.",
     ),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(
     page.getByText("Organization-wide enforcement requires an Enterprise plan."),
   ).toBeVisible();
-  await expect(page.getByLabel("Client ID")).toHaveCount(0);
 });
 
 test("a plain member cannot manage settings", async ({ page }) => {
