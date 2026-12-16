@@ -85,6 +85,9 @@ func renderPage(brand, title, heading, message, link string) []byte {
 // address or the upstream error.
 func (h *Handler) unavailablePage(host string) []byte {
 	brand, back := "TUNNEX APP ACCESS", ""
+	if h.myApps.Load() == nil && h.Console != nil {
+		h.rememberConsole(h.Console) // static configuration, as on the deny page
+	}
 	if p := h.myApps.Load(); p != nil && !h.beam {
 		back = *p
 	}

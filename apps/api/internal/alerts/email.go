@@ -32,7 +32,15 @@ func alertEmail(recipient string, payload []byte, server, console string) mail.M
 	if event.Resource != nil {
 		resource = strings.TrimSpace(resourceKind(event.Resource.Type) + " " + event.Resource.Name)
 	}
-	if copy, ok := alertCopy[event.Key]; ok {
+	if event.DedupKey == "tunnex.alert.test" {
+		// The destination test from Alerts: say so, never dress it up as a real condition.
+		return mail.AlertMessage(mail.AlertEmail{
+			To: recipient, Severity: string(event.Severity), Title: "Test alert from Tunnex",
+			Detail:       "This is a test sent from Alerts to check this destination. No action is needed.",
+			Organization: event.OrgName, Server: server, ConsoleURL: consoleLink(console, false), Since: time.Now(),
+		})
+	}
+	if copy, ok := alertCopy[event.Key]; ok && event.Resource != nil {
 		detail = copy.detail
 		if copy.title != "" && event.Resource != nil && event.Resource.Name != "" {
 			title = fmt.Sprintf(copy.title, event.Resource.Name)
@@ -45,13 +53,7 @@ func alertEmail(recipient string, payload []byte, server, console string) mail.M
 	if event.ObservedAt != nil {
 		since = *event.ObservedAt
 	}
-	link := ""
-	if console != "" {
-		link = console + "/alerts"
-		if resolved {
-			link += "?view=history"
-		}
-	}
+	link := consoleLink(console, resolved)
 	return mail.AlertMessage(mail.AlertEmail{
 		To: recipient, Severity: string(event.Severity), Resolved: resolved, Title: title, Detail: detail,
 		Resource: resource, Organization: event.OrgName, Server: server, ConsoleURL: link, Since: since,
@@ -81,4 +83,14 @@ func resourceKind(kind string) string {
 	default:
 		return strings.ToUpper(kind[:1]) + strings.ReplaceAll(kind[1:], "_", " ")
 	}
+}
+
+func consoleLink(console string, resolved bool) string {
+	if console == "" {
+		return ""
+	}
+	if resolved {
+		return console + "/alerts?view=history"
+	}
+	return console + "/alerts"
 }

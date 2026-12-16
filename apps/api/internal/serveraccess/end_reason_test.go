@@ -6,13 +6,14 @@ import "testing"
 // when it sent one), and a session the person closed keeps "terminal_closed".
 func TestGatewayEndReason(t *testing.T) {
 	l := &liveSession{attached: make(chan struct{}), done: make(chan struct{})}
-	if got := gatewayEndReason(l, ""); got != "gateway_closed" {
+	// A clean shell exit ends the stream with no reason: neutral, not a failure.
+	if got := gatewayEndReason(l, ""); got != ServerSessionEnded {
 		t.Fatalf("stream end = %q", got)
 	}
 	if got := gatewayEndReason(l, "ssh_authentication_failed"); got != "ssh_authentication_failed" {
 		t.Fatalf("reported = %q", got)
 	}
-	if got := gatewayEndReason(l, "raw ssh: handshake failed: secret detail"); got != "gateway_closed" {
+	if got := gatewayEndReason(l, "raw ssh: handshake failed: secret detail"); got != ServerSessionEnded {
 		t.Fatalf("unbounded reason passed through: %q", got)
 	}
 	closedByBrowser(l)

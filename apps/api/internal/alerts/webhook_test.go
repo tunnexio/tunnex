@@ -172,3 +172,11 @@ func TestAlertEmailIsBrandedAndPlain(t *testing.T) {
 		t.Fatalf("resolved mail = %q", resolved.Subject)
 	}
 }
+
+// The destination test mail says it is a test, not "the agent has not reported".
+func TestAlertEmailForDestinationTest(t *testing.T) {
+	msg := alertEmail("ops@acme.com", []byte(`{"key":"agent.offline","severity":"info","dedup_key":"tunnex.alert.test","subject":"Tunnex alert destination test"}`), "cp.example.com", "")
+	if !strings.Contains(msg.Subject, "Test alert from Tunnex") || strings.Contains(msg.Text, "has not reported") {
+		t.Fatalf("test mail = %q\n%s", msg.Subject, msg.Text)
+	}
+}

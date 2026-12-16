@@ -351,7 +351,17 @@ func (s *Service) Complete(ctx context.Context, org, gateway, id uuid.UUID, seri
 		if _, _, err := s.validate(ctx, org, r); err != nil {
 			reason = authorityReason(err)
 		}
-		return s.end(ctx, org, id, r.View.UserId, reason)
+		if e := s.end(ctx, org, id, r.View.UserId, reason); e != nil {
+			return e
+		}
+		// SMOKE-FIX-1 F16: the browser side usually ends first and records the neutral
+		// server_session_ended; a failure the gateway reports afterwards replaces it.
+		if reason != "gateway_closed" {
+			if _, e := s.pool.Exec(ctx, `UPDATE server_access_sessions SET reason=$3 WHERE org_id=$1 AND id=$2 AND status='ended' AND reason=$4`, org, id, reason, ServerSessionEnded); e != nil {
+				return e
+			}
+		}
+		return nil
 	}
 	_, _, e = s.validate(ctx, org, r)
 	if e != nil {
@@ -446,7 +456,7 @@ func (s *Service) end(ctx context.Context, org, id, actor uuid.UUID, reason stri
 
 // endedNormally are the reasons a person or a limit ended a session; every other reason means something
 // failed and is logged as a warning so an operator can find it without the audit log (SMOKE-FIX-1 F16).
-var endedNormally = map[string]bool{"terminal_closed": true, "editor_closed": true, "revoked": true, "session_expired": true, "idle_timeout": true, "parent_logout": true}
+var endedNormally = map[string]bool{ServerSessionEnded: true, "terminal_closed": true, "editor_closed": true, "revoked": true, "session_expired": true, "idle_timeout": true, "parent_logout": true}
 
 func logSessionEnded(org, id, server, gateway uuid.UUID, reason string) {
 	attrs := []any{"org_id", org.String(), "session_id", id.String(), "server_id", server.String(), "gateway_id", gateway.String(), "reason", reason}

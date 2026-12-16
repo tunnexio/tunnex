@@ -778,7 +778,7 @@ func main() {
 		}),
 		AgentRuntimeNotify:    pushHub,
 		AlertPublisher:        alertPublisher,
-		AlertConfig:           alerts.NewConfigService(pool, sealer, mailer),
+		AlertConfig:           alerts.NewConfigService(pool, sealer, mailer).WithConsole(cfg.AppBaseURL, !cfg.AppBaseURLLooksLocal()),
 		Licence:               licenceMgr,
 		Orgs:                  tenancy.NewService(pool).WithLicence(licenceMgr),
 		CliAuth:               cliAuthSvc,

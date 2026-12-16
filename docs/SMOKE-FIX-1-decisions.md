@@ -42,8 +42,9 @@ asked and defaults to Gateway address. Result: the first link works one way only
   creation each checked network is switched (PUT lan-egress); a refusal (for example
   `gateway_upgrade_required`) is reported by name with "change it under Advanced". Unchecking keeps the
   network as it is and the Review says what that needs (routes in that network's cloud).
-- Sites page "Route a LAN" (`Sites.tsx:700`) is the expert long form; it already exposes the setting
-  under Advanced for each site and does not create links silently from a wizard, so it is left as is.
+- Sites page "Route a LAN" (`Sites.tsx:700`) posts to the same `routed-lans` and creates links too, so it
+  gets the same treatment: the new network uses Gateway address when its gateway can translate, and every
+  network still on Original address is offered the switch (checked by default); refusals are named.
 
 **Tests.** Web: first network PUTs `gateway_address`; second network with an `Original address` peer
 PUTs both. Go: `nodes/ssi8_site_lan_masquerade_test.go` gets a case with two `gateway_address` sites whose
@@ -271,13 +272,19 @@ column and a row click does nothing (details only behind the row menu).
    ending it, WARN otherwise); a refused terminal websocket logs `server_access_terminal_refused`.
 No log line carries a target address, certificate, key or account secret.
 
-**Likely cause of the demo symptom (from code, not proven on the wire).** A connection **check** stops
-right after the SSH handshake (`runtime.go`, `if a.Kind == "check" { return nil }`), so "Connection
-checked" proves only gateway → SSH. A terminal then opens a second, CONNECT channel from the gateway back
-to the control plane's agent endpoint (`control/server_access.go` `TerminalChannel`) and attaches to the
-waiting browser socket. The ~1 s end with no log on either side matches a failure in exactly that window
-(channel or attach), which before this story was silent on both sides. With this build the gateway log
-and the session reason name the step.
+5. A clean shell exit ends the gateway stream with no reason; it is recorded as the neutral
+   `server_session_ended` (INFO), and a failure the gateway reports afterwards replaces it.
+6. The browser terminal's teardown (which ends the session) no longer re-runs when the
+   "can review sessions" permission value changes after mount.
+
+**Demo symptom (not diagnosed from code alone).** A connection check stops right after the SSH handshake,
+so "Connection checked" proves only gateway → SSH; a terminal additionally needs the CONNECT channel back
+to the control plane and the attach. But a session that ends 0.1-1 s after the websocket opens is faster
+than the gateway's 1 s desired-state poll plus material, SSH and channel, and the gateway logged nothing,
+so the end most likely came from the control-plane side before the gateway acted (an authority/lease
+refusal, or the browser's own end request). The old code very likely stored the reason; the Sessions
+table simply never showed it. Read `reason` on the demo's latest `server_access_sessions` rows: with this
+build the row shows it in words and the logs name it.
 
 Sessions shows the reason in the row (under the status) and the server name opens the details.
 

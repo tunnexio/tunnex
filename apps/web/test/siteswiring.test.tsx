@@ -509,6 +509,18 @@ describe("Sites — Route a LAN carrier eligibility", () => {
     expect(screen.getByRole("option", { name: "gw-unbound-1" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "mcp-agent-prod" })).toBeNull();
   });
+
+  // SMOKE-FIX-1 F2: this path creates links too, so a network still on the original address is offered the
+  // gateway address here as well, checked by default.
+  it("offers existing original-address networks the gateway address", async () => {
+    routeLanTopology = true;
+    withAuth(<Sites />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a network" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add a network" })).getByRole("button", { name: "Use a gateway that is already enrolled" }));
+    const boxes = await screen.findAllByRole("checkbox", { name: /Also use the gateway address for/ });
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((box) => (box as HTMLInputElement).checked)).toBe(true);
+  });
 });
 
 describe("Sites — failure path", () => {

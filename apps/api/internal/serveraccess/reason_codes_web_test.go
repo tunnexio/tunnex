@@ -35,6 +35,7 @@ func TestEveryServerAccessCodeHasWebText(t *testing.T) {
 	}
 	need["ssh_host_key_unverified"] = true
 	need[authorityReason(nil)] = true
+	need[ServerSessionEnded] = true
 	for _, result := range []string{"failed", "ssh_host_key_mismatch", "ssh_unreachable", "ssh_authentication_failed", "ssh_pty_failed", "gateway_material_refused", "gateway_lease_invalid", "gateway_channel_failed", "gateway_destination_refused"} {
 		reason, _ := terminalwire.ResultReason(result)
 		need[reason] = true

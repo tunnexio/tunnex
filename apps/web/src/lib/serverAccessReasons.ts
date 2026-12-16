@@ -24,6 +24,7 @@ const reasons: Record<string, Reason> = {
   membership_changed: { text: "Your organization membership or role changed.", next: "Reload the page and sign in again if needed." },
   server_disabled: { text: "This server is turned off in Server Access.", next: "An administrator can enable it on the server's Accounts step." },
   server_authority_changed: { text: "This server's settings changed.", next: "Close the terminal and connect again." },
+  server_session_ended: { text: "The session on the server ended, for example because the shell exited." },
   gateway_material_refused: { text: "The gateway could not get this session's sign-in material from Tunnex.", next: "Connect again. If it keeps happening, check the gateway on the Gateways page and its log." },
   gateway_lease_invalid: { text: "The gateway could not keep the session's short-lived permission, usually because its clock differs from the Tunnex server's.", next: "Check that time sync (NTP) is on for the gateway and the Tunnex server, then connect again." },
   gateway_channel_failed: { text: "The gateway reached the server but could not open the terminal connection back to Tunnex.", next: "Check that the gateway can reach the Tunnex server's gateway address (the same one it uses to report), then connect again." },

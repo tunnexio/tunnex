@@ -297,8 +297,13 @@ func gatewayEndReason(l *liveSession, reported string) string {
 	if reason, ok := terminalwire.ResultReason(reported); ok && reason != "" {
 		return reason
 	}
-	return "gateway_closed"
+	// A stream that simply ends is how a shell that exits looks from here. Recorded neutrally; the
+	// gateway's status report replaces it when the end was a failure (Complete).
+	return ServerSessionEnded
 }
+
+// ServerSessionEnded is the neutral reason for a session whose server side ended (the shell exited).
+const ServerSessionEnded = "server_session_ended"
 
 // closedByBrowser records that the person closed the terminal, before teardown reaches the gateway side.
 func closedByBrowser(l *liveSession) {
