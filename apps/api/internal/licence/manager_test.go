@@ -17,8 +17,12 @@ func TestNoLicenceIsCommunityNotRefused(t *testing.T) {
 	if gw := m.GatewayCeilingNow(time.Now()); gw == nil || *gw != 1 {
 		t.Errorf("Community must keep exactly one gateway, got %v", gw)
 	}
-	// ...and what it loses, which the product must SAY rather than fail silently.
-	for _, f := range []Feature{FeatSSO, FeatIdpSync, FeatMultiGateway, FeatMultiOrg} {
+	// ⭐ SSO SIGN-IN IS COMMUNITY (LIC-UX-1, founder-approved).
+	if !m.Has(FeatSSO, time.Now()) {
+		t.Error("Community must keep SSO sign-in (LIC-UX-1)")
+	}
+	// ...and what it does not have, which the product must SAY rather than fail silently.
+	for _, f := range []Feature{FeatIdpSync, FeatMultiGateway, FeatMultiOrg} {
 		if m.Has(f, time.Now()) {
 			t.Errorf("%q must NOT be granted without a licence", f)
 		}
@@ -69,8 +73,8 @@ func TestUnknownTierReadsAsCommunity(t *testing.T) {
 	if st.Tier != TierCommunity {
 		t.Fatalf("unknown tier must read as Community, got %v", st.Tier)
 	}
-	if m.Has(FeatSSO, time.Unix(2_000_000_000, 0)) {
-		t.Error("an unknown tier must grant nothing")
+	if m.Has(FeatIdpSync, time.Unix(2_000_000_000, 0)) {
+		t.Error("an unknown tier must grant nothing beyond Community")
 	}
 }
 

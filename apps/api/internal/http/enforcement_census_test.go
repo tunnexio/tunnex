@@ -58,8 +58,9 @@ var ENFORCEMENT = map[string]enforcement{
 	},
 	"sso": {
 		symbol: "FeatSSO",
-		why: "apiServer.requireSSOAdmin refuses configuring SSO or claiming a domain. ⚠ The LOGIN " +
-			"path is deliberately not gated — see the comment there; a licence must never lock a human out",
+		why: "apiServer.requireSSOAdmin and sso.Service.mayOnboard read it. ⭐ Every tier has it since " +
+			"LIC-UX-1 (Community included), so today nothing is refused; the seam is kept so moving SSO back " +
+			"is one line. ⚠ The LOGIN path is never gated; a licence must never lock a human out",
 	},
 	"idp_sync": {
 		symbol: "FeatIdpSync",

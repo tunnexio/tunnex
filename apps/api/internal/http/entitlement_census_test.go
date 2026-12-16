@@ -48,7 +48,7 @@ var TIERS = map[string]disposition{
 	"app_access":    {Enterprise, "browser App Access; named capability plus explicit organization opt-in"},
 	"multi_gateway": {Enterprise, "more than one gateway. Community 1 · trial 2 · Starter 5 · Growth 20 · Scale unlimited"},
 	"multi_org":     {Enterprise, "more than one organization"},
-	"sso":           {Enterprise, "SSO/OIDC — Google and Microsoft Entra"},
+	"sso":           {Community, "SSO/OIDC sign-in — Google, Microsoft Entra ID, Okta, generic OIDC, with JIT and domain auto-join. Community since LIC-UX-1 (founder-approved)"},
 	"idp_sync": {Enterprise, "IdP directory sync. ⚠ Its DEPROVISION half is NOT gated: a licence may stop " +
 		"granting access, it must never stop removing it"},
 	"agent_jit_access":   {Enterprise, "expiring owner-approved access grants for managed AI agents"},
@@ -116,7 +116,7 @@ func TestEnterpriseGatesMatchFounderDispositions(t *testing.T) {
 	}
 	sort.Strings(ent)
 	// app_access is the local AA-0 implementation proposal, not a new founder-ratified SKU.
-	want := []string{"agent_jit_access", "app_access", "fqdn_resources", "idp_sync", "k8s_cluster_scopes", "multi_gateway", "multi_org", "sso"}
+	want := []string{"agent_jit_access", "app_access", "fqdn_resources", "idp_sync", "k8s_cluster_scopes", "multi_gateway", "multi_org"}
 	if strings.Join(ent, ",") != strings.Join(want, ",") {
 		t.Errorf("the Enterprise tier is %v; expected %v.\n\nIf a capability MOVED tiers that is a product "+
 			"decision, and docs/S12.1-licensing-decisions.md must move with it.", ent, want)
@@ -126,9 +126,18 @@ func TestEnterpriseGatesMatchFounderDispositions(t *testing.T) {
 // ⭐ AND THE HALF THAT MATTERS COMMERCIALLY: everything else is Community, deliberately.
 func TestCommunityKeepsTheProduct(t *testing.T) {
 	for _, f := range licence.AllFeatures() {
-		if licence.Has(licence.TierCommunity, f) {
+		d, ok := TIERS[string(f)]
+		if !ok {
+			continue // reported by TestEveryPaidCapabilityHasATierRuling
+		}
+		has := licence.Has(licence.TierCommunity, f)
+		if d.tier == Enterprise && has {
 			t.Errorf("%q is granted to Community but is dispositioned Enterprise — the entitlement map and "+
 				"this census disagree about who pays for it", f)
+		}
+		if d.tier == Community && !has {
+			t.Errorf("%q is dispositioned Community but Community does not have it — a free capability is "+
+				"being withheld", f)
 		}
 	}
 	// The Zero Trust engine, agents, Kubernetes, posture, approval, MFA enforcement and the audit log are

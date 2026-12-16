@@ -97,7 +97,7 @@ func TestSSOUX1TestSsoProviderStart(t *testing.T) {
 		"member":            {rbac.RoleMember, authctx.AuthLocalPassword, ssoUX1Licensed(), 403, "forbidden"},
 		"network admin":     {rbac.RoleNetworkAdmin, authctx.AuthLocalPassword, ssoUX1Licensed(), 403, "forbidden"},
 		"auditor":           {rbac.RoleAuditor, authctx.AuthSSO, ssoUX1Licensed(), 403, "forbidden"},
-		"unlicensed":        {rbac.RoleOwner, authctx.AuthLocalPassword, &licence.Manager{}, 403, "edition_required"},
+		"unlicensed":        {rbac.RoleOwner, authctx.AuthLocalPassword, licence.NewTestManagerWithout("", time.Now().Add(time.Hour), licence.FeatSSO), 403, "edition_required"},
 		"an API credential": {rbac.RoleOwner, authctx.AuthBearer, ssoUX1Licensed(), 403, "forbidden"},
 	} {
 		stub = &ssoUX1AdminStub{}
@@ -233,7 +233,7 @@ func TestSSOUX1RemoveSsoConfigHandler(t *testing.T) {
 	ctx, _ = ssoUX1Browser(org, rbac.RoleOwner, authctx.AuthLocalPassword)
 	// SSO-UX-1 D21: removal is not licence-gated. Without a licence it reaches the service all the same;
 	// only a deployment without the capability answers edition_required.
-	if _, err := (apiServer{sso: stub, licence: &licence.Manager{}}).RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); err != nil || stub.removals != 1 {
+	if _, err := (apiServer{sso: stub, licence: licence.NewTestManagerWithout("", time.Now().Add(time.Hour), licence.FeatSSO)}).RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); err != nil || stub.removals != 1 {
 		t.Errorf("unlicensed: want the removal to reach the service, got %v (removals %d)", err, stub.removals)
 	}
 	if _, err := (apiServer{licence: ssoUX1Licensed()}).RemoveSsoConfig(ctx, api.RemoveSsoConfigRequestObject{OrgId: org, Provider: "google"}); !hasCode(err, 403, "edition_required") {

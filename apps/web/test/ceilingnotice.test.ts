@@ -46,4 +46,26 @@ describe("the standing ceiling notice", () => {
     expect(ceilingSentence(2, 2, "trial")).toContain("allows 2 gateways");
     expect(ceilingSentence(1, 1, "community")).toContain("allows 1 gateway");
   });
+
+  // ⭐ LIC-UX-1: AN EXPIRED LICENCE ENROLS LIKE COMMUNITY. The tier still reads "growth" during grace, so the
+  // sentence must not name the growth band beside a ceiling of 1 — it says why the limit is 1 and what
+  // still works.
+  it("after expiry, names the Community limit and says devices and agents still work", () => {
+    for (const state of ["expired", "lapsed"]) {
+      const s = ceilingSentence(20, 1, "growth", state);
+      expect(s).toContain("This licence has expired");
+      expect(s).toContain("keeps working");
+      expect(s).toContain("new devices and AI agents can still be added");
+      expect(s).toContain("free Community limit of 1 gateway");
+      expect(s).toContain("20 are enrolled");
+      expect(s).toContain("Renew the licence");
+      expect(s).not.toContain("growth band");
+      // Revoking cannot help at 20 against 1, so it is not offered.
+      expect(s).not.toContain("retire a gateway");
+    }
+  });
+
+  it("a valid licence keeps the band sentence", () => {
+    expect(ceilingSentence(5, 5, "starter", "valid")).toContain("starter band");
+  });
 });

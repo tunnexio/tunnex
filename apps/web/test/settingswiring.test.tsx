@@ -44,6 +44,8 @@ let ssoFail = false; // docs/laws.md — no globals/setup file, so auto-cleanup 
 
 let serverAdmin = false;
 let edition: "open" | "enterprise" = "enterprise";
+// LIC-UX-1: SSO surfaces follow the licence's `features`, and every plan includes "sso" today.
+let licenceFeatures: string[] = ["agent_jit_access", "sso"];
 let currentRole: "owner" | "admin" | "member" = "owner";
 let currentRoles: string[] | undefined;
 let membershipStatus = "active";
@@ -96,7 +98,7 @@ vi.mock("../src/lib/api", async () => {
         if (path === "/api/v1/admin/ai-transport-settings") return { data: { allow_http: false, allow_vpn_http: true, revision: 1 } };
         if (path === "/api/v1/admin/app-access/domains") return { data: { portal_url: "https://internal.tunnex.app", app_base_domain: "internal.tunnex.app", version: 0, source: "environment", configuration_ready: true } };
         if (path === "/api/v1/license") {
-          return { data: { features: ["agent_jit_access"] } };
+          return { data: { features: licenceFeatures } };
         }
         if (path === "/api/v1/organizations") {
           return {
@@ -308,6 +310,7 @@ beforeEach(() => {
   __cleaned = false;
   __lateGets = [];
   edition = "enterprise";
+  licenceFeatures = ["agent_jit_access", "sso"];
   currentRole = "owner";
   currentRoles = undefined;
   membershipStatus = "active";
@@ -616,55 +619,54 @@ describe("Settings — wiring: edition gating (destination: `license`)", () => {
   // Decide-item 6 rules that ALL edition gating must route through ONE seam so S12.1 rewrites a hook and
   // nothing else. This asserts the DECISION — an enterprise-only surface is absent in the open edition —
   // which is the property that must survive both the split to `license` and the S12.1 refactor.
-  it("SSO configuration is absent in the OPEN edition", async () => {
+  // ⭐ LIC-UX-1: SSO SIGN-IN IS COMMUNITY. The open edition (no key) now configures SSO; DIRECTORY SYNC is
+  // still the enterprise-only configuration surface, and it must stay absent.
+  it("Community configures SSO but not directory sync", async () => {
     edition = "open";
     withAuth(<Settings />);
     await openSection(/Authentication/);
-    // ⚠ RE-POINTED IN S12.5. This waited on `/Organization/i`, which became AMBIGUOUS once the licence
-    // card added an "Organizations" ceiling row — `getByText` throws on multiple matches, so the barrier
-    // started failing on a page that had rendered perfectly.
-    //
-    // ⛔ A BARRIER MUST BE UNIQUE OR IT IS NOT A BARRIER. The page heading is; a word that appears in body
-    // copy never was, and only stayed working while it happened to occur once.
     await screen.findByRole("heading", { name: "Settings" });
-    // ⛔ ASSERTS THE PROPERTY, NOT A PROXY STRING. This used to check that "Microsoft Entra"
-    // never appeared — which worked only while those words were unique to the CONFIGURATION
-    // surface. S14.14's directory-sync panel legitimately names the provider in its muted
-    // Enterprise sentence (the established unlock-then-opt-in degradation, the same shape SSO
-    // itself uses), so the old matcher started failing on correct copy.
-    //
-    // What the decide-item actually rules is that no enterprise CONFIGURATION SURFACE exists in
-    // the open edition. So assert that: no credential inputs, and no Configure control.
-    // ⛔ THE POSITIVE HALF IS AWAITED; THE NEGATIVE HALVES ARE NOT — AND THAT ORDER MATTERS.
-    //
-    // This assertion was written with `queryAllByText`, which is SYNCHRONOUS, against a card that
-    // arrives after `/meta` and `/organizations` resolve. It passed on every local run and FAILED
-    // ON CI at the same sha — a timing race, not an ordering leak: the enterprise sentence had not
-    // rendered yet when the sync query ran. A `waitFor` on a DIFFERENT element (`/Organization/i`)
-    // is not a barrier for this one.
-    //
-    // So: await the thing that must APPEAR, and only then assert the things that must be ABSENT.
-    // Asserting absence first would pass trivially before anything had rendered at all.
-    // ⛔ SWEEP EVERY SECTION, because the page shows one at a time now — and that change revealed this
-    // matcher had ALREADY drifted. The positive barrier was satisfied by the DIRECTORY-SYNC panel's
-    // Enterprise sentence while the test believed it was reading SSO's; splitting the two into separate
-    // tabs took that text off the screen and the test failed on unchanged product code.
-    //
-    // Asserting across all tabs is what the decide-item actually rules — no enterprise CONFIGURATION
-    // SURFACE anywhere in the open edition — and it cannot be satisfied by copy from a section the test
-    // was not thinking about.
+    // The positive half is awaited (the SSO rows arrive after /license resolves), then every tab is swept:
+    // which section holds a control is layout, and this assertion is not about layout.
+    await waitFor(() => expect(screen.queryAllByRole("tab").length).toBeGreaterThan(0));
+    let sawConfigure = 0;
     let sawEnterpriseCopy = 0;
-    for (const tab of await screen.findAllByRole("tab")) {
-      fireEvent.click(tab);
-      sawEnterpriseCopy += screen.queryAllByText(
-        /Tunnex Enterprise|Enterprise feature/i,
-      ).length;
-      expect(screen.queryByLabelText(/client ID/i)).toBeNull();
-      expect(screen.queryByLabelText(/client secret/i)).toBeNull();
-      expect(screen.queryByRole("button", { name: /^Configure$/ })).toBeNull();
-      expect(screen.queryByRole("button", { name: /Sync now/i })).toBeNull();
-    }
+    await waitFor(() => {
+      sawConfigure = 0;
+      sawEnterpriseCopy = 0;
+      for (const tab of screen.getAllByRole("tab")) {
+        fireEvent.click(tab);
+        sawConfigure += screen.queryAllByRole("button", { name: /^Configure$/ }).length;
+        sawEnterpriseCopy += screen.queryAllByText(/Tunnex Enterprise|Enterprise feature/i).length;
+        // ⛔ DIRECTORY SYNC STAYS ABSENT in Community.
+        expect(screen.queryByRole("button", { name: /Sync now/i })).toBeNull();
+        expect(screen.queryByText(/sign-in are not in this deployment's plan/i)).toBeNull();
+      }
+      expect(sawConfigure).toBeGreaterThan(0);
+    });
     expect(sawEnterpriseCopy).toBeGreaterThan(0);
+  });
+
+  // ⛔ THE SEAM STILL HIDES WHEN THE LICENCE LACKS SSO, so moving SSO back to a paid plan stays one line.
+  it("SSO configuration is absent when the licence does not include it", async () => {
+    edition = "open";
+    licenceFeatures = [];
+    withAuth(<Settings />);
+    await openSection(/Authentication/);
+    await screen.findByRole("heading", { name: "Settings" });
+    await waitFor(() => expect(screen.queryAllByRole("tab").length).toBeGreaterThan(0));
+    await waitFor(() => {
+      let sawNotInPlan = 0;
+      for (const tab of screen.getAllByRole("tab")) {
+        fireEvent.click(tab);
+        sawNotInPlan += screen.queryAllByText(/sign-in are not in this deployment's plan/i).length;
+        expect(screen.queryByLabelText(/client ID/i)).toBeNull();
+        expect(screen.queryByLabelText(/client secret/i)).toBeNull();
+        expect(screen.queryByRole("button", { name: /^Configure$/ })).toBeNull();
+        expect(screen.queryByRole("button", { name: /Sync now/i })).toBeNull();
+      }
+      expect(sawNotInPlan).toBeGreaterThan(0);
+    });
   });
 
   it("SSO configuration is present in ENTERPRISE — the gate must not be a blanket hide", async () => {
