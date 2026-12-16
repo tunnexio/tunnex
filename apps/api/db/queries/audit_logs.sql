@@ -318,7 +318,7 @@ SELECT EXISTS (
 -- name: ResolveAuditTargetNames :many
 -- OBS-UX-1 D6: today's names of the targets on one audit page, one organization. Kinds and ids are
 -- parallel arrays. A kind this query does not know, or a target that no longer exists, returns no row.
--- Vault credentials and Local Sharing shares are left out on purpose.
+-- Personal Vault credentials and Local Sharing shares are left out on purpose.
 -- lint:allow-deleted — the audit log is history: a removed device, person or organization stays named
 -- in the events that acted on it.
 WITH wanted AS (
@@ -353,7 +353,53 @@ UNION ALL
 SELECT w.kind::text AS kind, w.id::uuid AS id, COALESCE(NULLIF(u.name, ''), u.email)::text FROM wanted w JOIN users u ON u.id = w.id WHERE w.kind IN ('user', 'membership')
   AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.org_id = sqlc.arg(org_id)::uuid)
 UNION ALL
-SELECT w.kind::text AS kind, w.id::uuid AS id, o.name::text FROM wanted w JOIN organizations o ON o.id = w.id AND o.id = sqlc.arg(org_id)::uuid WHERE w.kind IN ('organization', 'org');
+SELECT w.kind::text AS kind, w.id::uuid AS id, o.name::text FROM wanted w JOIN organizations o ON o.id = w.id AND o.id = sqlc.arg(org_id)::uuid WHERE w.kind IN ('organization', 'org')
+UNION ALL
+-- SMOKE-FIX-1 F5: an access rule reads as "source → destination", as the Access page shows it.
+SELECT w.kind::text AS kind, w.id::uuid AS id, (
+    COALESCE(sg.name, sag.name, NULLIF(su.name, ''), su.email, sd.name, ss.name, p.src_cidr, 'Any source')
+    || ' → ' ||
+    COALESCE(NULLIF(dr.label, ''), dr.name, NULLIF(df.label, ''), df.name, dg.name, ds.name, dks.name, dkc.name,
+             'Kubernetes API of ' || dac.name, 'a removed destination')
+)::text
+FROM wanted w
+JOIN policy_rules p ON p.id = w.id AND p.org_id = sqlc.arg(org_id)::uuid
+LEFT JOIN user_groups sg ON sg.id = p.src_group_id
+LEFT JOIN agent_groups sag ON sag.id = p.src_agent_group_id
+LEFT JOIN users su ON su.id = p.src_user_id
+LEFT JOIN devices sd ON sd.id = p.src_device_id
+LEFT JOIN sites ss ON ss.id = p.src_site_id
+LEFT JOIN resources dr ON dr.id = p.dst_resource_id
+LEFT JOIN fqdn_resources df ON df.id = p.dst_fqdn_resource_id
+LEFT JOIN user_groups dg ON dg.id = p.dst_group_id
+LEFT JOIN sites ds ON ds.id = p.dst_site_id
+LEFT JOIN k8s_services dks ON dks.id = p.dst_k8s_service_id
+LEFT JOIN k8s_clusters dkc ON dkc.id = p.dst_k8s_cluster_id
+LEFT JOIN k8s_api_endpoints dae ON dae.id = p.dst_k8s_api_endpoint_id
+LEFT JOIN k8s_clusters dac ON dac.id = dae.cluster_id
+WHERE w.kind = 'policy_rule'
+UNION ALL
+-- A network range reads as its CIDR and the site it belongs to.
+SELECT w.kind::text AS kind, w.id::uuid AS id, (sub.cidr::text || ' · ' || s.name)::text
+FROM wanted w JOIN site_subnets sub ON sub.id = w.id JOIN sites s ON s.id = sub.site_id AND s.org_id = sqlc.arg(org_id)::uuid
+WHERE w.kind = 'site_subnet'
+UNION ALL
+-- 'ai_policy' rows point at a provider connection, a model grant, a team, a device, a user group or the
+-- organization itself (cost settings); each is named from its own table, all in this organization.
+SELECT w.kind::text AS kind, w.id::uuid AS id, c.name::text FROM wanted w JOIN ai_provider_connections c ON c.id = w.id AND c.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_policy'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, (g.group_name || ' · ' || g.model)::text FROM wanted w JOIN ai_user_model_grants g ON g.id = w.id AND g.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_policy'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, ag.name::text FROM wanted w JOIN agent_groups ag ON ag.id = w.id AND ag.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_policy'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, ug.name::text FROM wanted w JOIN user_groups ug ON ug.id = w.id AND ug.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_policy'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, d.name::text FROM wanted w JOIN devices d ON d.id = w.id AND d.org_id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_policy'
+UNION ALL
+SELECT w.kind::text AS kind, w.id::uuid AS id, o.name::text FROM wanted w JOIN organizations o ON o.id = w.id AND o.id = sqlc.arg(org_id)::uuid WHERE w.kind = 'ai_policy'
+UNION ALL
+-- Shared (assigned) Vault credentials are named; a personal credential's title stays private (OBS-UX-1).
+SELECT w.kind::text AS kind, w.id::uuid AS id, v.title::text FROM wanted w JOIN vault_entries v ON v.id = w.id AND v.org_id = sqlc.arg(org_id)::uuid AND v.visibility = 'assigned' WHERE w.kind = 'vault_entry';
 
 -- name: ResolveDeploymentAuditTargetNames :many
 -- lint:cross-org — the deployment feed's targets (OBS-UX-1 D6): people and organizations only. The

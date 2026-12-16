@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, apiErrorMessage, loadOne } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useGatewayInventory } from "../lib/useGatewayInventory";
-import { siteGate, lanEgressOptions, lanEgressOutboundNote, type LanEgress } from "../lib/sitesview";
+import { siteGate, lanEgressOf, lanEgressOptions, lanEgressOutboundNote, type LanEgress } from "../lib/sitesview";
 import { siteLinkExposure, type EnforcementMode, type OtherNetwork } from "../lib/sitelinkview";
 import { setupReturnPath } from "../lib/setuproute";
 import { Gateways } from "../components/Gateways";
@@ -63,7 +63,12 @@ function NetworkSetupWorkspace({
   // SSI-4: what this range will be linked to, read when the operator reaches Review. `null` = still
   // reading; `error` = the other networks could not be listed, which is said out loud rather than read
   // as "there are none".
-  const [linkContext, setLinkContext] = useState<{ mode: EnforcementMode; others: OtherNetwork[]; error: boolean } | null>(null);
+  const [linkContext, setLinkContext] = useState<{ mode: EnforcementMode; others: Array<OtherNetwork & { id: string; lanEgress: LanEgress }>; error: boolean } | null>(null);
+  // SMOKE-FIX-1 F2: other networks still on "Original address" that this setup also switches, so the first
+  // link between two networks never works in one direction only. Checked by default.
+  const [switchPeers, setSwitchPeers] = useState<Record<string, boolean>>({});
+  const [peerNote, setPeerNote] = useState<string | null>(null);
+  const [switchedPeers, setSwitchedPeers] = useState<string[]>([]);
   const [acknowledged, setAcknowledged] = useState(false);
   // SSI-9: how the new network sees traffic from other networks. Offered only where it means something
   // (there is a second side, the network is new, and its gateway can translate); Quick is the default.
@@ -95,7 +100,7 @@ function NetworkSetupWorkspace({
         if (current) setLinkContext({ mode, others: [], error: true });
         return;
       }
-      const otherSites = (sitesRes.data as Array<{ id: string; name: string }>).filter((site) => site.id !== existingSite);
+      const otherSites = (sitesRes.data as Array<{ id: string; name: string; lan_egress?: string | null }>).filter((site) => site.id !== existingSite);
       const subnetResults = await Promise.all(otherSites.map((site) =>
         loadOne(() => api.GET("/api/v1/organizations/{orgId}/sites/{siteId}/subnets", { params: { path: { orgId, siteId: site.id } } })),
       ));
@@ -103,8 +108,9 @@ function NetworkSetupWorkspace({
       const others = otherSites.map((site, index) => {
         const result = subnetResults[index];
         const subnets = result.ok ? (result.data as Array<{ cidr: string; status: string }>) : [];
-        return { name: site.name, ranges: subnets.filter((subnet) => subnet.status === "approved").map((subnet) => subnet.cidr) };
+        return { id: site.id, name: site.name, lanEgress: lanEgressOf(site), ranges: subnets.filter((subnet) => subnet.status === "approved").map((subnet) => subnet.cidr) };
       });
+      setSwitchPeers(Object.fromEntries(others.filter((other) => other.lanEgress === "preserve_source" && other.ranges.length > 0).map((other) => [other.id, true])));
       setLinkContext({ mode, others, error: subnetResults.some((result) => !result.ok) });
     })();
     return () => { current = false; };
@@ -121,7 +127,10 @@ function NetworkSetupWorkspace({
   // A gateway that reports no ceiling counts as "cannot": the server would refuse the setting anyway.
   const canTranslate = (selected?.max_policy_version ?? 0) >= 15;
   const linksToOthers = Boolean(linkContext) && (exposure !== null || Boolean(linkContext?.error));
-  const offerLanEgress = step === 2 && linksToOthers && !existingSite;
+  // SMOKE-FIX-1 F2: every new network is asked, the first one included. Before, the first network was
+  // never asked and kept "Original address", so the first link answered in one direction only.
+  const offerLanEgress = step === 2 && !existingSite;
+  const originalPeers = (linkContext?.others ?? []).filter((other) => other.lanEgress === "preserve_source" && other.ranges.length > 0);
   const chosenLanEgress: LanEgress = offerLanEgress && canTranslate ? lanEgress : "preserve_source";
   const siteName = existingSite ? state.siteNames?.[existingSite] || "Existing site" : name;
   if (!org) return null;
@@ -161,8 +170,27 @@ function NetworkSetupWorkspace({
           setAppliedLanEgress("preserve_source");
         }
       } else {
-        setAppliedLanEgress(offerLanEgress || existingSite ? "preserve_source" : null);
+        setAppliedLanEgress(linksToOthers || existingSite ? "preserve_source" : null);
       }
+      // SMOKE-FIX-1 F2: the other networks the operator chose to switch too. A refusal is reported by name;
+      // the new network stays created either way.
+      const peers = originalPeers.filter((peer) => switchPeers[peer.id]);
+      const switched: string[] = [];
+      const refused: string[] = [];
+      for (const peer of peers) {
+        try {
+          const res = await api.PUT("/api/v1/organizations/{orgId}/sites/{siteId}/lan-egress", {
+            params: { path: { orgId: org.id, siteId: peer.id } },
+            body: { lan_egress: "gateway_address" },
+          });
+          if (res.error) refused.push(`${peer.name} (${apiErrorMessage(res.error, "not changed")})`);
+          else switched.push(peer.name);
+        } catch {
+          refused.push(`${peer.name} (the change may not have been saved)`);
+        }
+      }
+      setSwitchedPeers(switched);
+      setPeerNote(refused.length ? `Still on the original address: ${refused.join(", ")}. Change it under Advanced on that network, or route this network's range to its gateway in that network's cloud.` : null);
       setDone(true);
     } catch {
       setUncertain(true);
@@ -201,6 +229,8 @@ function NetworkSetupWorkspace({
             it and verify the connection from a device.
           </p>
           {egressNote && <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn">{egressNote}</p>}
+          {switchedPeers.length > 0 && <p className="text-sm text-ink-secondary" data-testid="peer-egress-result">{switchedPeers.join(", ")} now also {switchedPeers.length === 1 ? "uses" : "use"} the gateway address, so traffic is answered in both directions.</p>}
+          {peerNote && <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn" data-testid="peer-egress-note">{peerNote}</p>}
           {appliedLanEgress === "gateway_address" && <p className="text-sm text-ink-secondary" data-testid="lan-egress-result">Servers on this network see the gateway's own address for traffic from other networks, so nothing needs setting up in this network's cloud for traffic that arrives here. {lanEgressOutboundNote}</p>}
           {appliedLanEgress === "preserve_source" && !existingSite && <div className="text-sm text-ink-secondary" data-testid="lan-egress-result"><p>Servers on this network see the remote machine's real address. Before traffic from other networks can be answered, in your cloud:</p><ol className="mt-1 list-decimal pl-5"><li>Route each other network's range to this gateway.</li><li>Allow the gateway to forward packets that are not addressed to it (on AWS, turn off the source/destination check; on Google Cloud and Azure, enable IP forwarding).</li></ol></div>}
           <div className="network-actions">
@@ -352,11 +382,24 @@ function NetworkSetupWorkspace({
                           <span><strong>{option.label}</strong><span className="block text-ink-secondary">{option.sees} {option.needs}</span></span>
                         </label>
                       ))}
+                      {!linksToOthers && <p className="network-hint" data-testid="lan-egress-first">This applies once another network is linked to this one. Every network set up here uses the same default.</p>}
                       <p className="network-hint" data-testid="lan-egress-outbound-note">{lanEgressOutboundNote}</p>
                     </fieldset>
-                  ) : (
+                  ) : linksToOthers && (
                     <p className="network-hint" data-testid="lan-egress-unavailable">This gateway cannot translate traffic from other networks yet, so servers will see the remote machine's real address and your cloud must route the other networks' ranges to this gateway. Upgrade the gateway to remove that step.</p>
                   ))}
+                  {originalPeers.length > 0 && (
+                    <fieldset className="mt-3" data-testid="peer-egress">
+                      <legend className="text-sm">Other networks that keep the original address</legend>
+                      <p className="network-hint">Their servers see this network's real addresses and answer only if their cloud routes this range back to their gateway. Use the gateway address there too so the link works both ways without cloud routes.</p>
+                      {originalPeers.map((peer) => (
+                        <label key={peer.id} className="mt-2 flex items-start gap-2 text-sm">
+                          <input type="checkbox" checked={Boolean(switchPeers[peer.id])} disabled={busy || uncertain} onChange={(event) => setSwitchPeers((current) => ({ ...current, [peer.id]: event.target.checked }))} />
+                          <span>Also use the gateway address for {peer.name}</span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
                   {acknowledgement && (
                     <label className="mt-3 flex items-start gap-2 text-sm">
                       <input type="checkbox" checked={acknowledged} disabled={busy || uncertain} onChange={(event) => setAcknowledged(event.target.checked)} />

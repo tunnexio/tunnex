@@ -86,7 +86,8 @@ export function resolveActor(
   // ⛔ NAMED SYSTEM ACTOR FIRST. A row carrying `actor_system` is fully attributed — it is not a
   // fallback and must never render as the generic word.
   if (row.actor_system && row.actor_system.trim() !== "") {
-    return { kind: "system", label: row.actor_system.trim(), gap: false };
+    const key = row.actor_system.trim();
+    return { kind: "system", label: SYSTEM_ACTOR_LABELS[key] ?? key, gap: false };
   }
   // ⛔ BEFORE THE ROSTER LOOKUP, because the roster is the thing that cannot answer here. A
   // deployment administrator acting inside a tenant they do not belong to is FULLY attributed — the
@@ -118,8 +119,10 @@ export function resolveActor(
       gap: false,
     };
   }
-  // ⛔ THE HONEST ANSWER, AND THE ONE THE OLD CODE HID.
-  return { kind: "unattributed", label: "not recorded", gap: true };
+  // SMOKE-FIX-1 F5: rows with no actor are written by Tunnex itself (gateway enrolment, routing
+  // recomputes) by versions that did not name the part. Shown calmly as "System"; still its own kind, so
+  // it is counted apart from named system actors.
+  return { kind: "unattributed", label: "System", gap: true };
 }
 
 /**
@@ -130,7 +133,18 @@ export function resolveActor(
  * ours and does not go looking for a person who was never recorded.
  */
 export const UNATTRIBUTED_NOTE =
-  "Some events were written without an actor. That is a gap in how we record them, not evidence that nobody acted, these are system-initiated events whose writer did not name itself.";
+  "Recorded by Tunnex itself without naming which part. Newer versions name it, for example Gateway or Site routing.";
+
+/** SMOKE-FIX-1 F5: the system actors written since this story, in words. Unknown keys show as recorded. */
+const SYSTEM_ACTOR_LABELS: Record<string, string> = {
+  gateway: "Gateway",
+  "site-routing": "Site routing",
+};
+
+/** The page-level note when some rows have no named actor. */
+export function unattributedPageNote(count: number): string {
+  return `${count} ${count === 1 ? "event" : "events"} on this page ${count === 1 ? "was" : "were"} recorded by Tunnex itself without naming which part. Newer events name it.`;
+}
 
 /** The known system actors, for the filter. Derived from rows, never hardcoded. */
 export function systemActors(rows: AuditRow[]): string[] {
@@ -276,7 +290,7 @@ const TARGET_KINDS: Record<string, string> = {
   ai_policy: "AI policy", ai_workload: "Workload", ai_workload_enrollment_key: "Workload enrollment key",
   ai_workload_static_key: "Workload API key", ai_workload_instance: "Workload instance",
   k8s_cluster: "Kubernetes cluster", k8s_service: "Kubernetes service", fqdn_resource: "FQDN resource",
-  cli_credential: "CLI credential", site: "Site",
+  cli_credential: "CLI credential", site: "Site", site_subnet: "Network range",
 };
 
 // SSO-UX-1 D19: keys whose words, read off the key, are not what a person would call the field.
@@ -333,7 +347,7 @@ export function auditDetailText(key: string, value: unknown, action?: string): s
   return null;
 }
 
-type AuditTarget = { target_type?: string | null; target_id?: string | null; target_name?: string | null };
+type AuditTarget = { target_type?: string | null; target_id?: string | null; target_name?: string | null; details?: Record<string, unknown> | null };
 
 /** The kind of thing an event acted on, in words. */
 export function auditTargetKind(type: string): string {
@@ -349,6 +363,9 @@ export function auditTargetLabel(entry: AuditTarget): string {
   const kind = auditTargetKind(entry.target_type);
   const name = entry.target_name?.trim();
   if (name) return `${kind} · ${name}`;
+  // SMOKE-FIX-1 F5: a removed network range still reads as its range, which the event recorded.
+  const cidr = entry.details?.["cidr"];
+  if (entry.target_type === "site_subnet" && typeof cidr === "string" && cidr) return `${kind} · ${cidr}`;
   const id = entry.target_id ?? "";
   if (!id) return kind;
   return `${kind} · ${/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id) ? `${id.slice(0, 4)}…${id.slice(-8)}` : id}`;

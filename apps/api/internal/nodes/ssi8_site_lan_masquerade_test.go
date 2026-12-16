@@ -56,3 +56,33 @@ func TestArtifactCarriesSiteLANMasquerade(t *testing.T) {
 		t.Fatalf("a single-site gateway has nothing remote to translate, got flag=%v v%d", only.SiteLANMasquerade, only.Version)
 	}
 }
+
+// SMOKE-FIX-1 F2: two networks created by the wizard both choose gateway_address, so each gateway
+// translates traffic from the other and the link answers in both directions without cloud routes. The
+// first network's choice is inert until the second exists (the "alone" case above).
+func TestTwoWizardNetworksTranslateBothWays(t *testing.T) {
+	fresh := time.Now()
+	siteA, siteB := idAt(0xA), idAt(0xB)
+	a := gw(1, "a:51820", "WJexHKl8fSOeqTI5Kb0ubME/F7jK9Zz8PFQ+dSFnIx0=", nil, &fresh)
+	a.SiteID = pgtype.UUID{Bytes: siteA, Valid: true}
+	b := gw(2, "b:51820", "n35dScrlS43upSjeakGVSQ/rjbN1YOix++yJxWLK3wo=", nil, &fresh)
+	b.SiteID = pgtype.UUID{Bytes: siteB, Valid: true}
+	topo := siteTopology{
+		gws:           []sqlc.ListSiteGatewaysForOrgRow{a, b},
+		subnets:       map[uuid.UUID][]string{siteA: {"10.20.0.0/24"}, siteB: {"10.30.0.0/24"}},
+		poolCIDR:      "10.99.0.0/24",
+		lanMasquerade: map[uuid.UUID]bool{siteA: true, siteB: true},
+	}
+	svc := &Service{}
+	for _, tc := range []struct {
+		gateway sqlc.ListSiteGatewaysForOrgRow
+		remote  string
+	}{{a, "10.30.0.0/24"}, {b, "10.20.0.0/24"}} {
+		for _, compiled := range []*policyspec.Compiled{{Mode: "enforcing"}, nil} {
+			art := svc.finalizeArtifact(topo, sqlc.Node{ID: tc.gateway.ID, SiteID: tc.gateway.SiteID}, compiled)
+			if !art.SiteLANMasquerade || len(art.Routes) != 1 || art.Routes[0].DstCIDR != tc.remote {
+				t.Fatalf("gateway %v: flag=%v routes=%+v, want translation with a route to %s", tc.gateway.ID, art.SiteLANMasquerade, art.Routes, tc.remote)
+			}
+		}
+	}
+}

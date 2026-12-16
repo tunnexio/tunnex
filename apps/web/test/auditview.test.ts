@@ -32,7 +32,7 @@ describe("resolveActor", () => {
     const a = resolveActor({ action: "hub_set.promotion" }, members);
     expect(a.kind).toBe("unattributed");
     expect(a.gap).toBe(true);
-    expect(a.label).toMatch(/not recorded/i);
+    expect(a.label).toBe("System");
   });
 
   it("⛔ named-system and unattributed never render the same label", () => {
@@ -156,10 +156,13 @@ describe("systemActors", () => {
 });
 
 describe("UNATTRIBUTED_NOTE", () => {
-  it("⛔ says the gap is OURS, not evidence that nobody acted", () => {
-    // "not recorded" reads as a property of the event; it is a property of our write path.
-    expect(UNATTRIBUTED_NOTE).toMatch(/gap in how we record/i);
-    expect(UNATTRIBUTED_NOTE).toMatch(/not evidence that nobody acted/i);
+  it("says calmly that Tunnex itself recorded it (SMOKE-FIX-1 F5)", () => {
+    expect(UNATTRIBUTED_NOTE).toMatch(/Recorded by Tunnex itself/);
+    expect(UNATTRIBUTED_NOTE).not.toMatch(/gap/i);
+  });
+  it("names the system actors this story records", () => {
+    expect(resolveActor({ actor_system: "gateway", action: "node.enrolled" }, []).label).toBe("Gateway");
+    expect(resolveActor({ actor_system: "site-routing", action: "x" }, []).label).toBe("Site routing");
   });
 });
 

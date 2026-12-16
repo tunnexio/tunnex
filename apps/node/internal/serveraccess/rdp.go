@@ -85,7 +85,7 @@ func executeRDP(ctx context.Context, client *control.Client, a terminalwire.Assi
 	stage = "gateway_channel"
 	channel, e := client.TerminalChannel(ctx, a.ID)
 	if e != nil {
-		return e
+		return stageError{"gateway_channel_failed", "channel", e}
 	}
 	defer channel.Close()
 	go func() { <-ctx.Done(); channel.Close() }()

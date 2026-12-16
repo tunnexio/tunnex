@@ -1,11 +1,14 @@
 package proxy
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/tunnexio/tunnex/packages/apptransport"
 )
 
 // The deny page is uniform: an unknown host, an unpublished app and a missing
@@ -111,5 +114,40 @@ func TestDenyPageLinksMyApplicationsUniformly(t *testing.T) {
 func TestMyAppsLinkIsEscaped(t *testing.T) {
 	if got := consoleLink(`https://x.example/"><script>`, false); strings.Contains(got, "<script>") {
 		t.Fatalf("unescaped: %s", got)
+	}
+}
+
+// SMOKE-FIX-1 F15: after authorization, a connector that cannot reach the origin (marked, or the bare
+// answer of an older gateway) becomes the branded 502 page with Try again and the way back; a normal
+// origin 502 passes through untouched.
+func TestConnectorErrorBecomesBrandedPage(t *testing.T) {
+	h := &Handler{}
+	link := "https://console.example.com/app-access/my-applications"
+	h.myApps.Store(&link)
+	for name, response := range map[string]*http.Response{
+		"marked": {StatusCode: 502, Header: http.Header{apptransport.ProxyErrorHeader: {apptransport.ProxyErrorOriginUnreachable}}, Body: io.NopCloser(strings.NewReader("x"))},
+		"legacy": {StatusCode: 502, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, ContentLength: int64(len(apptransport.LegacyUnavailableBody)), Body: io.NopCloser(strings.NewReader(apptransport.LegacyUnavailableBody))},
+	} {
+		page, status, ok := h.connectorErrorPage(response, "gcp-app.apps.example.com")
+		if !ok || status != http.StatusBadGateway {
+			t.Fatalf("%s: ok=%v status=%d", name, ok, status)
+		}
+		replaceResponse(response, status, page)
+		body, _ := io.ReadAll(response.Body)
+		for _, want := range []string{"isn&#39;t responding", "gcp-app.apps.example.com", "Try again", "Back to My Applications", link} {
+			if !strings.Contains(string(body), want) {
+				t.Fatalf("%s: page lacks %q:\n%s", name, want, body)
+			}
+		}
+		if response.StatusCode != 502 || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") || strings.Contains(string(body), "<script") {
+			t.Fatalf("%s: response %d %v", name, response.StatusCode, response.Header)
+		}
+	}
+	origin := &http.Response{StatusCode: 502, Header: http.Header{"Content-Type": {"text/plain"}}, ContentLength: -1, Body: io.NopCloser(strings.NewReader("upstream says no"))}
+	if _, _, ok := h.connectorErrorPage(origin, "x"); ok {
+		t.Fatal("an origin's own 502 was replaced")
+	}
+	if body, _ := io.ReadAll(origin.Body); string(body) != "upstream says no" {
+		t.Fatalf("origin body changed: %q", body)
 	}
 }

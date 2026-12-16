@@ -16,7 +16,7 @@ import (
 )
 
 func mfaEnforceEditionRequired() error {
-	return apierr.New(http.StatusForbidden, "edition_required", "Organization MFA enforcement is a Tunnex Enterprise feature")
+	return apierr.New(http.StatusForbidden, "edition_required", "Organization MFA enforcement is not included in this installation's current plan")
 }
 
 // GetMfaEnforce GET .../mfa-enforce — read the org's MFA enforce flag (enterprise; PermMfaManage).

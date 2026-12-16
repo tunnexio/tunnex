@@ -58,7 +58,7 @@ type SSOConfigView struct {
 }
 
 func editionRequired() error {
-	return apierr.New(http.StatusForbidden, "edition_required", "SSO is a Tunnex Enterprise feature")
+	return apierr.New(http.StatusForbidden, "edition_required", "Single sign-on is not included in this installation's current plan")
 }
 
 // ⛔ THE SSO GATE (S12.1 slice 8) — AND IT IS DELIBERATELY ONLY HALF OF SSO.

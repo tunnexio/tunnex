@@ -113,7 +113,7 @@ describe("rule builder — Kubernetes API destination", () => {
   it("says what the rule allows before it is created: reach on one port, not what people may do", () => {
     const effect = ruleEffectSummary({ srcKind: "group", srcLabel: "Engineering", dstKind: "k8s_api", dstLabel: "Kubernetes API of prod" });
     expect(effect.wide).toBe(false);
-    expect(effect.text).toBe("every device of Engineering will be able to reach the Kubernetes API of prod on TCP 443 only. This is a network path: each person's own cluster credential still decides what they may do.");
+    expect(effect.text).toBe("Every device of Engineering will be able to reach the Kubernetes API of prod on TCP 443 only. This is a network path: each person's own cluster credential still decides what they may do.");
   });
 });
 

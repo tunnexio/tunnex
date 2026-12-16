@@ -268,13 +268,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.Out.Header.Set("X-Forwarded-Host", host)
 		p.Out.Header.Set("X-Forwarded-Proto", "https")
 	}, ModifyResponse: func(response *http.Response) error {
+		// SMOKE-FIX-1 F15: the connector's own error answers become the branded page. The request was
+		// authorized above, so saying the application is not responding reveals nothing.
+		if page, status, ok := h.connectorErrorPage(response, host); ok {
+			replaceResponse(response, status, page)
+			return nil
+		}
 		h.observeOriginHeaders(response.Header)
 		base := *origin
 		base.Path = r.URL.Path
 		base.RawPath = r.URL.RawPath
 		base.RawQuery = r.URL.RawQuery
 		return apptransport.RewriteResponse(response, &base, host)
-	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { h.deny(w) }}
+	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+		// A lease that ended or authority that was withdrawn keeps the uniform refusal; a connector that
+		// could not be reached after authorization is an outage and says so (SMOKE-FIX-1 F15).
+		if ctx.Err() != nil {
+			h.deny(w)
+			return
+		}
+		h.unavailable(w, host)
+	}}
 	reverse.ServeHTTP(writer, r)
 	writer.mu.Lock()
 	expired := writer.closed

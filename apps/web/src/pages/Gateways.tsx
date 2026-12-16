@@ -22,6 +22,8 @@ import {
   missingAddress,
 } from "../lib/gatewaysview";
 import { useGatewayInventory } from "../lib/useGatewayInventory";
+import { useDeploymentMeta } from "../lib/deploymentMeta";
+import { agentBehind, GATEWAY_UPDATE_STEP } from "../lib/gatewaysview";
 
 type HealthFilter = "all" | "healthy" | "degraded" | "revoked";
 type SortKey = "name" | "health" | "seen" | "version";
@@ -48,6 +50,8 @@ function matchesHealthFilter(row: GatewayRow, filter: HealthFilter) {
 
 export default function GatewaysPage() {
   const { org, state, reload, canEnroll } = useGatewayInventory();
+  const { meta } = useDeploymentMeta();
+  const controlPlaneVersion = typeof meta?.upgrade?.current_version === "string" ? meta.upgrade.current_version.trim() : "";
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const filter = validFilter(params.get("health"));
@@ -160,7 +164,7 @@ export default function GatewaysPage() {
       key: "runtime",
       header: "Agent",
       cell: (row: GatewayRow) => (
-        <div><span>{row.agentVersion || "Not reported"}</span><span className="gw-secondary" data-volatile>{row.lastSeenAt ? `Seen ${relativeAge(row.lastSeenAt)}` : "Never connected"}</span></div>
+        <div><span>{row.agentVersion || "Not reported"}</span>{agentBehind(row.agentVersion, controlPlaneVersion) && <span className="gw-secondary text-warn" data-testid="agent-update-available" title={GATEWAY_UPDATE_STEP}>Update available · {controlPlaneVersion.replace(/^v?/, "v")}</span>}<span className="gw-secondary" data-volatile>{row.lastSeenAt ? `Seen ${relativeAge(row.lastSeenAt)}` : "Never connected"}</span></div>
       ),
     },
     { key: "egress", header: "Egress", cell: (row: GatewayRow) => gatewayEgressLabel(row) },
@@ -210,6 +214,15 @@ export default function GatewaysPage() {
         kind="gateway" compact used={state.licence.gateways_in_use ?? state.nodes.length} ceiling={state.licence.gateway_ceiling}
         message={ceilingSentence(state.licence.gateways_in_use ?? state.nodes.length, state.licence.gateway_ceiling, state.licence.tier, state.licence.state)}
       />}
+      {state.kind === "ready" && (() => {
+        const behind = allNodes.filter(node => node.status !== "revoked" && agentBehind(node.agent_version, controlPlaneVersion));
+        if (!behind.length) return null;
+        const names = behind.slice(0, 5).map(node => `${node.name} (${node.agent_version})`).join(", ");
+        return <aside className="rounded-md border border-warn/20 bg-warn/[.035] px-3 py-2.5 text-cell" role="status" data-testid="agent-behind-notice">
+          <p className="font-semibold text-ink-heading">{behind.length === 1 ? "1 gateway runs" : `${behind.length} gateways run`} an older agent than the Tunnex server ({controlPlaneVersion.replace(/^v?/, "v")}): {names}{behind.length > 5 ? ` and ${behind.length - 5} more` : ""}.</p>
+          <p className="mt-0.5 text-micro text-ink-tertiary">Older agents may not support newer features such as Server Access. {GATEWAY_UPDATE_STEP}</p>
+        </aside>;
+      })()}
       {state.kind === "loading" && <div className="gw-inventory-state"><Loading label="Loading gateways…" /></div>}
       {state.kind === "error" && <LoadRetry error={state.error ?? "Could not load gateways."} onRetry={reload} />}
 

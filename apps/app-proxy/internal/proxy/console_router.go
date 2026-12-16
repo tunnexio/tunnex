@@ -163,6 +163,7 @@ func consoleUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Origin-Agent-Cluster", "?1")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-	http.Error(w, "Console unavailable", http.StatusServiceUnavailable)
+	// SMOKE-FIX-1 F15: the same branded page as every other proxy answer, never a bare line.
+	writePage(w, http.StatusServiceUnavailable, "TUNNEX", "Console unavailable", "The Tunnex console isn&#39;t responding",
+		"The Tunnex server may be restarting or upgrading. Try again in a minute. If it keeps happening, tell your administrator.", "")
 }

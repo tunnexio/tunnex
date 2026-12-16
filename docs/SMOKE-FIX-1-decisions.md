@@ -127,8 +127,9 @@ email) is never re-cased.
 stores any name as given (`apps/api/internal/devices/service.go:672`). The CLI asks for `--name`.
 
 **Decision.** Server-side, only for the managed desktop path (client public key, managed provisioning,
-kind human, i.e. `managedHumanKeyReplayEligible`), a machine-generated name is replaced by a readable,
-deterministic default: strip the `tunnex-desktop-`/`tunnex-` prefix, keep the first DNS label, and when
+kind human, i.e. `managedHumanKeyReplayEligible`) **and** only for names in the desktop client's own
+generated form (`tunnex-desktop-…`), a machine-generated name is replaced by a readable, deterministic
+default: strip the `tunnex-desktop-` prefix, keep the first DNS label, and when
 that label looks generated (`ip-1-2-3-4`, dotted/dashed IPv4, `localhost`, MAC-like, Windows
 `DESKTOP-XXXXXXX`, empty) use "<OS> device" ("Mac device", "Windows device", "Linux device", "Device").
 Names an administrator types (console Add device, CLI `--name`, agents, sandboxes) are never rewritten.
@@ -248,12 +249,41 @@ gateway's side: when the gateway stream ends or sends a frame with a reason, the
 `terminal_closed` ("The terminal was closed"), which blames the user; (2) the Sessions table has no reason
 column and a row click does nothing (details only behind the row menu).
 
-**Decision.** The gateway reader records `gateway_closed` when the gateway ends the stream, or the
-gateway's own known reason code (SSH sign-in refused, unreachable, PTY refused, …) when it sends one;
-`terminal_closed` stays for the browser closing. Sessions shows the reason in the row (under the status)
-and a row click opens the details. Unknown codes show "Ended for an unrecognised reason (code)".
+**Trace (API → gateway → SSH target) and every silent end found.**
+1. Browser websocket (`serveraccess/browser.go`): when the gateway stream ended, the session was recorded
+   as `terminal_closed`, the person's own action. Now `gateway_closed` (or the gateway's bounded reason);
+   `terminal_closed` only when the browser closed first.
+2. Gateway channel attach (`http/server_access_agent.go:115`): every `Attach` refusal after the hijack
+   (`browser_channel_missing`, `channel_already_claimed`, `session_ended`, binding/authority refusals,
+   database errors) was dropped with a bare `return`; the browser then saw its socket close and the
+   session was stored as "The terminal was closed". Now `AttachFailed` logs a WARN
+   (`server_access_channel_refused`) and stores the refusal code on the session.
+3. Gateway runtime (`apps/node/internal/serveraccess/runtime.go`): no failure was ever logged, and
+   every failure that was not an SSH error (material refused, lease invalid, destination refused, the
+   CONNECT channel back to the control plane failing) was reported as `failed` and stored as
+   `gateway_closed`. Worse, a failed channel back to the control plane is a `*net.OpError` and was
+   classified as `ssh_unreachable` ("the gateway could not reach the server"). Each gateway step now
+   carries its own bounded result (`gateway_material_refused`, `gateway_lease_invalid`,
+   `gateway_destination_refused`, `gateway_channel_failed`) with plain-English text, and the gateway logs
+   `server_access_session_ended` with the step (WARN; INFO for a plain stream end). A gateway reporting a
+   new result to an older control plane falls back to `failed`.
+4. Every `end()` now logs `server_access_session_ended` with the reason (INFO for a person or a limit
+   ending it, WARN otherwise); a refused terminal websocket logs `server_access_terminal_refused`.
+No log line carries a target address, certificate, key or account secret.
 
-**Tests.** Go unit test for the reason mapping; web test for the row reason and click.
+**Likely cause of the demo symptom (from code, not proven on the wire).** A connection **check** stops
+right after the SSH handshake (`runtime.go`, `if a.Kind == "check" { return nil }`), so "Connection
+checked" proves only gateway → SSH. A terminal then opens a second, CONNECT channel from the gateway back
+to the control plane's agent endpoint (`control/server_access.go` `TerminalChannel`) and attaches to the
+waiting browser socket. The ~1 s end with no log on either side matches a failure in exactly that window
+(channel or attach), which before this story was silent on both sides. With this build the gateway log
+and the session reason name the step.
+
+Sessions shows the reason in the row (under the status) and the server name opens the details.
+
+**Tests.** Go: reason mapping on the API side, stage classification on the gateway side (a channel
+failure is not `ssh_unreachable`), every new code has web text (`TestEveryServerAccessCodeHasWebText`).
+Web: the row shows the reason and opens details.
 
 ## F17 Gateway agent far behind the control plane, shown healthy
 
@@ -265,10 +295,10 @@ expected behaviour, and the Gateways list shows the version without comparing it
 change and its own story). Make it visible: the Gateways list shows "Update available · v0.1.53 → v0.1.66"
 next to the version when the agent differs from the control plane, and a notice above the list with the
 action ("Re-create the gateway container with the current image, keeping its state volume; see Update a
-gateway"). The browser terminal warns before connecting when the server's gateway runs an older agent
-("older gateway agents may end Server Access sessions at once; update the gateway first"). A hard refusal
-needs a terminal-protocol version reported by the agent; recorded as follow-up (no compatibility table
-exists to refuse on without guessing).
+gateway"). The notice says older agents may not support newer features such as Server Access. A terminal pre-check
+or hard refusal needs a terminal-protocol version reported by the agent; recorded as follow-up (no
+compatibility table exists to refuse on without guessing). The smoke walk later showed v0.1.66 on both
+sides still failing (F16), so the agent version was not that symptom's cause.
 
 **Tests.** Web unit test for the version comparison and badge.
 

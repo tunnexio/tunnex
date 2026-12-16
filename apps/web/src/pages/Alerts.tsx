@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { AlertManagement, isAlertEventKey } from "../components/AlertManagement";
 import AppAccessEmptyState from "../components/AppAccessEmptyState";
 import { ResourceSummary } from "../components/ResourceSummary";
@@ -73,7 +73,9 @@ function AlertsWorkspace() {
   const actorId = state.status === "authed" ? state.user.id : "";
   const emailVerified = state.status === "authed" && state.user.email_verified;
   const serverAdmin = state.status === "authed" && Boolean(state.user.cp_admin);
-  const [view, setView] = useState<View>("active");
+  // SMOKE-FIX-1 F13: alert mails link to /alerts (active) or /alerts?view=history (resolved).
+  const [searchParams] = useSearchParams();
+  const [view, setView] = useState<View>(() => searchParams.get("view") === "history" ? "history" : "active");
   const [severity, setSeverity] = useState("all"), [query, setQuery] = useState("");
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(20);
   const [inspectedId, setInspectedId] = useState<string | null>(null);

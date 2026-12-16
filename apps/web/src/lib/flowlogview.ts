@@ -548,3 +548,36 @@ export function withinDayRange<Row extends { created_at: string }>(rows: Row[], 
   const kept = rows.filter((row) => Date.parse(row.created_at) >= start);
   return { rows: kept, ended: kept.length < rows.length };
 }
+
+/** How close two denies of the same connection must be to show as one row (SMOKE-FIX-1 F4). */
+export const REPEATED_DENY_WINDOW_MS = 2 * 60 * 1000;
+
+export type EventGroup = { event: AccessEvent; count: number; oldest: string };
+
+/**
+ * SMOKE-FIX-1 F4: repeated denies of the same connection, as one row with a count.
+ *
+ * The gateway records every dropped packet, so one blocked attempt is a SYN and its retransmits: four
+ * attempts became sixteen rows. The stored log stays per packet (it is the evidence, and CSV export keeps
+ * every line); the list groups CONSECUTIVE plain denies on a page with the same source, destination, port
+ * and protocol, each within two minutes of the next. Allows, terminations, gaps and the per-source flood
+ * aggregates are never grouped. Rows arrive newest first; the group shows the newest event.
+ */
+export function groupRepeatedDenies(rows: AccessEvent[]): EventGroup[] {
+  const groups: EventGroup[] = [];
+  const key = (e: AccessEvent) => [e.src_ip, e.src_device_id ?? "", e.src_agent_id ?? "", e.dst_ip ?? "", e.dst_port ?? "", e.protocol, e.rule_id ?? ""].join("|");
+  for (const event of rows) {
+    const last = groups[groups.length - 1];
+    if (
+      last && event.decision === "deny" && !event.beam && last.event.decision === "deny" && !last.event.beam &&
+      key(event) === key(last.event) &&
+      Math.abs(Date.parse(last.oldest) - Date.parse(event.occurred_at)) <= REPEATED_DENY_WINDOW_MS
+    ) {
+      last.count += 1;
+      last.oldest = event.occurred_at;
+      continue;
+    }
+    groups.push({ event, count: 1, oldest: event.occurred_at });
+  }
+  return groups;
+}

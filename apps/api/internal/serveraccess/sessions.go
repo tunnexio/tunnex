@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"time"
 
@@ -340,6 +341,9 @@ func (s *Service) Complete(ctx context.Context, org, gateway, id uuid.UUID, seri
 		return deny("gateway_binding_mismatch")
 	}
 	if r.View.Kind != "check" {
+		if result != "ok" {
+			slog.Warn("server_access_gateway_result", "org_id", org.String(), "session_id", id.String(), "gateway_id", gateway.String(), "result", result)
+		}
 		reason := "gateway_closed"
 		if specific, valid := terminalwire.ResultReason(result); valid && specific != "" && result != "failed" {
 			reason = specific
@@ -435,8 +439,42 @@ func (s *Service) end(ctx context.Context, org, id, actor uuid.UUID, reason stri
 	if e = tx.Commit(ctx); e != nil {
 		return e
 	}
+	logSessionEnded(org, id, server, gateway, reason)
 	s.closeLive(id)
 	return nil
+}
+
+// endedNormally are the reasons a person or a limit ended a session; every other reason means something
+// failed and is logged as a warning so an operator can find it without the audit log (SMOKE-FIX-1 F16).
+var endedNormally = map[string]bool{"terminal_closed": true, "editor_closed": true, "revoked": true, "session_expired": true, "idle_timeout": true, "parent_logout": true}
+
+func logSessionEnded(org, id, server, gateway uuid.UUID, reason string) {
+	attrs := []any{"org_id", org.String(), "session_id", id.String(), "server_id", server.String(), "gateway_id", gateway.String(), "reason", reason}
+	if endedNormally[reason] {
+		slog.Info("server_access_session_ended", attrs...)
+		return
+	}
+	slog.Warn("server_access_session_ended", attrs...)
+}
+
+// AttachFailed ends a session whose gateway channel was refused after the gateway had already been
+// connected (SMOKE-FIX-1 F16). Before this the refusal was dropped silently, the browser saw its socket
+// close, and the session was recorded as "The terminal was closed".
+func (s *Service) AttachFailed(org, id uuid.UUID, err error) {
+	reason := authorityReason(err)
+	slog.Warn("server_access_channel_refused", "org_id", org.String(), "session_id", id.String(), "reason", reason)
+	s.mu.Lock()
+	l := s.live[id]
+	s.mu.Unlock()
+	if l != nil {
+		l.reason.CompareAndSwap(nil, &reason)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var user uuid.UUID
+	if e := s.pool.QueryRow(ctx, `SELECT user_id FROM server_access_sessions WHERE org_id=$1 AND id=$2`, org, id).Scan(&user); e == nil {
+		_ = s.end(ctx, org, id, user, reason)
+	}
 }
 func (s *Service) closeLive(id uuid.UUID) {
 	s.mu.Lock()

@@ -42,17 +42,19 @@ export function CeilingUpgrade({
           <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-warn" />
           <div className="min-w-0 flex-1">
             <p className="text-cell font-semibold text-ink-heading">
-              {kind === "gateway" ? "Gateway limit exceeded" : "Organization limit reached"}
+              {/* SMOKE-FIX-1 F1: reaching the limit is not exceeding it. "Exceeded" is kept for a count above
+                  the limit, which happens only after a smaller licence replaced a larger one. */}
+              {ceilingHeading(kind, used, ceiling)}
               {used != null && ceiling != null && (
                 <span className="ml-2 font-normal tabular-nums text-ink-tertiary">
-                  {used} enrolled · {ceiling} allowed
+                  {used} of {ceiling}
                 </span>
               )}
             </p>
             <p className="mt-0.5 text-micro text-ink-tertiary">
               {over != null && over > 0
                 ? `Existing gateways keep running. ${over} over the plan limit; retiring one will not free a slot.`
-                : "Enrollment is blocked until capacity is added or an existing gateway is safely retired."}
+                : "New gateways need more capacity or a retired gateway."}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -74,7 +76,7 @@ export function CeilingUpgrade({
         </div>
         <details className="ml-6 mt-1.5 text-micro text-ink-tertiary">
           <summary className="w-fit cursor-pointer select-none hover:text-ink-heading">
-            Why enrollment is blocked
+            Why no new gateway can be enrolled
           </summary>
           <p className="mt-1 max-w-5xl text-ink-body">{message}</p>
         </details>
@@ -108,6 +110,12 @@ export function CeilingUpgrade({
       </div>
     </div>
   );
+}
+
+/** SMOKE-FIX-1 F1: the standing notice's heading. Reached at N of N, exceeded only above it. */
+export function ceilingHeading(kind: "gateway" | "organization", used?: number, ceiling?: number): string {
+  if (kind === "organization") return "Organization limit reached";
+  return used != null && ceiling != null && used > ceiling ? "Gateway limit exceeded" : "Gateway limit reached";
 }
 
 /**

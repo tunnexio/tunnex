@@ -2,12 +2,14 @@ package http
 
 import (
 	"context"
+	"errors"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/tunnexio/tunnex/apps/api/internal/api"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/authctx"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
+	"log/slog"
 	"net/http"
 )
 
@@ -182,6 +184,13 @@ func (s apiServer) terminalWebsocket(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	secure, _ := requestHTTPS(ctx)
 	if e = s.serverAccess.Browser(w, r.WithContext(ctx), org, id, p, secure); e != nil {
+		// SMOKE-FIX-1 F16: a refused or failed terminal is never silent in the server log.
+		code := "internal_error"
+		var coded *apierr.Error
+		if errors.As(e, &coded) {
+			code = coded.Code
+		}
+		slog.WarnContext(ctx, "server_access_terminal_refused", "org_id", org.String(), "session_id", id.String(), "reason", code)
 		apierr.Write(w, r, e)
 	}
 }

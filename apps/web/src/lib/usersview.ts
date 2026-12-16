@@ -136,7 +136,7 @@ export function rosterShape(input: {
   if (!showGroupDerived) {
     gateNote = !can(input.role, "policy:view")
       ? "Group membership needs policy access, which your role does not have."
-      : "Group membership is a Tunnex Enterprise feature, so it is not shown here.";
+      : "Group membership is not included in your current plan, so it is not shown here.";
   }
   if (!showDeviceCount) {
     const devices = "Device counts are shown to people who can see every device (owners, admins, network admins, Helpdesk and auditors).";
@@ -204,7 +204,7 @@ export function groupAccessLabel(s: GroupAccessState): string {
     case "forbidden":
       return "You do not have access to groups";
     case "edition":
-      return "Groups are a Tunnex Enterprise feature";
+      return "Groups are not included in your current plan";
     case "failed":
       return "Groups could not be loaded";
   }
