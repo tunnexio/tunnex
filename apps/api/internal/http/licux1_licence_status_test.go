@@ -32,6 +32,10 @@ func TestLicenceStatusServesTheEnrolmentCeiling(t *testing.T) {
 		if body.GatewayCeiling == nil || *body.GatewayCeiling != tc.ceiling {
 			t.Errorf("%s: gateway_ceiling = %v, want %d", tc.name, body.GatewayCeiling, tc.ceiling)
 		}
+		// Organizations follow the same enrolment tier: Growth is unlimited (absent), Community is 1.
+		if wantOrg := tc.ceiling == 1; wantOrg != (body.OrgCeiling != nil && *body.OrgCeiling == 1) {
+			t.Errorf("%s: org_ceiling = %v, want 1 only when enrolment is Community", tc.name, body.OrgCeiling)
+		}
 		sso := false
 		for _, f := range body.Features {
 			if f == string(licence.FeatSSO) {

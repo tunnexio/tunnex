@@ -62,11 +62,13 @@ is exactly what anyone may run forever with no key at all. Devices and agents we
 tier, so allowing them creates nothing a keyless install could not. The trial ceiling of 2 is still the
 number that survives a trial, unchanged.
 
-**Organizations, recorded and not changed.** `tenancy.checkOrgCeiling` reads the evaluated tier, so an
-expired Starter key may still create organizations during the 90-day grace; a lapsed one falls to 1.
-`docs/licensing.md` claimed "you cannot add an organization" during grace, which was not true. That claim is
-corrected to describe the code. Moving org creation onto `EnrolmentTier` would be a tightening nobody
-approved, so it is left for the founder (§6).
+**Organizations follow the same derivation.** `tenancy.checkOrgCeiling` read the evaluated tier, so an
+expired Starter key could create unlimited, permanent organizations for the whole 90-day grace, contrary to
+`docs/licensing.md` ("you cannot add an organization" during grace) and to the rule that nothing beyond
+Community's limits is newly created after expiry. `tenancy.effectiveTier`, `Manager.OrgCeilingNow` and
+`/license` `org_ceiling` now read `EnrolmentTier` too; the refusal code stays `org_limit_reached` (the
+CreateOrg funnel branches on it). Existing organizations are untouched. This is a tightening during grace
+only; flagged for the founder in §6.
 
 ### D2 — standby gateways do not count (NOT BUILT; cannot be done safely in the current model)
 
@@ -167,13 +169,16 @@ Go (`golang:1.26.12-bookworm`):
   an expired Growth key.
 - DB-backed suites of the touched packages against a throwaway PostgreSQL 16.
 
+- `tenancy`: an expired (in-grace) Starter key is refused a second organization with `org_limit_reached`.
+
 Web (vitest): Settings shows SSO configuration when the licence lists `sso` and hides directory sync
-configuration without a licence; `ceilingSentence` names the Community limit for an expired licence;
-LicenceCard copy.
+configuration without a licence, and hides SSO when the licence lacks it; `ceilingSentence` names the
+Community limit for an expired licence. (LicenceCard copy is reviewed by eye, no test.)
 
 ## 5. What the website and docs must say afterwards
 
-- **Community (free, no key):** 1 gateway, 1 organization, unlimited users, devices and AI agents, and
+- **Community (free, no key):** 1 gateway, 1 organization, unlimited users, devices and AI agents (server
+  agents enrolled as nodes share the gateway count, as today), and
   **SSO sign-in with Google, Microsoft Entra ID, Okta and any OpenID Connect provider, including creating
   accounts on first sign-in.** Directory sync is not included.
 - **Trial, Starter, Growth, Scale:** everything in Community, plus more gateways (2 · 5 · 20 · unlimited),
@@ -181,10 +186,10 @@ LicenceCard copy.
 - **When a licence or trial expires:** nothing stops. Every gateway, device and agent keeps working. You can
   still add devices and AI agents with no limit. New gateways follow the free Community limit: you can
   enrol one only while fewer than 1 gateway is enrolled (counted across the whole deployment). Renew to
-  enrol more. Directory sync stops adding members from the day of expiry and keeps removing them (unchanged
+  enrol more. New organizations follow Community's limit of 1 too. Directory sync stops adding members from the day of expiry and keeps removing them (unchanged
   behaviour, `idpsync.Service.mayProvision` needs a valid key).
 - **During the 90-day grace:** paid capabilities (App Access, FQDN resources, Kubernetes cluster scopes,
-  more organizations) keep working as before.
+  existing extra organizations) keep working as before.
 - **After the 90-day grace:** the deployment runs on Community. SSO sign-in keeps working and still adds new
   people on first sign-in.
 - **A standby (failover) gateway counts as a gateway.** Do not claim otherwise.
@@ -195,8 +200,9 @@ LicenceCard copy.
 
 1. **Standby gateways (D2)** — needs a first-class standby role (§2 D2, "what it would take") and a ruling on
    the trial number it implies.
-2. **Organizations after expiry** — today an expired Starter, Growth or Scale key may still create
-   organizations during the 90-day grace. Should org creation follow `EnrolmentTier` too?
+2. **Organizations after expiry** — built to follow `EnrolmentTier` (Community's 1 from the day of expiry),
+   which matches the brief's rule and the old doc. Before, an expired paid key could create organizations for
+   90 days. Reverse in one line (`tenancy.effectiveTier`) if the founder prefers the old behaviour.
 3. **MFA enforcement row** — the console says organization-wide MFA enforcement "requires an Enterprise plan"
    (`Settings.tsx`, `meta.edition`), while the server grants it in every tier (`NewMfaEnforceEdition`) and
    the tier map comment calls it free. Not touched here; it is a separate console fix.

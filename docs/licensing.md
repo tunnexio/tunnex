@@ -13,6 +13,9 @@ than Community.
 | **Gateways** | 1 | 2 | up to 5 | up to 20 | unlimited |
 | **Organizations** | 1 | 1 | unlimited | unlimited | unlimited |
 | **Users · devices · AI agents** | unlimited | unlimited | unlimited | unlimited | unlimited |
+
+(Server agents enrolled with a join token are nodes and share the gateway count; AI agents and devices do
+not.)
 | **SSO sign-in** (Google, Microsoft Entra ID, Okta, OpenID Connect) | yes | yes | yes | yes | yes |
 | **Directory sync** (Microsoft Entra ID, Google Workspace, Okta) | no | yes | yes | yes | yes |
 
@@ -67,9 +70,8 @@ site-to-site, cross-site DNS and gateway failover. They can keep adding devices 
 enrol a sixth gateway, because five is already above Community's one. **A fleet that is already built stays
 built.** A trial that expires with no gateway enrolled can still enrol one, exactly as Community can.
 
-⚠ **Organizations:** during the 90-day grace an expired licence still allows creating organizations under its
-plan's limit; after the grace period the Community limit of one organization applies to new ones. Existing
-organizations are never removed.
+**Organizations follow the same rule:** after expiry a new organization can be created only within
+Community's limit of one. Existing organizations are never removed.
 
 ### Directory sync after expiry: additions stop, removals do not
 

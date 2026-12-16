@@ -220,7 +220,7 @@ func (m *Manager) GatewayCeilingNow(now time.Time) *int {
 
 // OrgCeilingNow is the number of organizations this deployment may CREATE. nil means unlimited.
 func (m *Manager) OrgCeilingNow(now time.Time) *int {
-	c, _ := OrgCeilingFor(m.Evaluate(now).Tier)
+	c, _ := OrgCeilingFor(m.EnrolmentTier(now)) // LIC-UX-1: Community's limit once expired
 	return c
 }
 

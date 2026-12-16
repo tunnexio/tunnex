@@ -24,7 +24,7 @@ import (
 // `license:manage`, named per capability and deliberately not a reuse of `org:update` — an admin who can
 // rename an org must not thereby change the commercial entitlement of the whole box.
 
-// ⛔ `enrol` IS THE ENROLMENT TIER (licence.Manager.EnrolmentTier), AND THE GATEWAY CEILING COMES FROM IT, NOT
+// ⛔ `enrol` IS THE ENROLMENT TIER (licence.Manager.EnrolmentTier), AND BOTH CEILINGS COME FROM IT, NOT
 // FROM st.Tier. During grace st.Tier is still the paid tier (features keep working) while enrolment already
 // follows Community (LIC-UX-1). Serving st.Tier's ceiling showed "20" to an expired Growth deployment that
 // the server would refuse at 1 — the UI-number-is-not-the-enforced-number defect the count below names.
@@ -57,7 +57,7 @@ func licenceStatusBody(st licence.Status, enrol licence.Tier, h licence.StoreHea
 	if c, _ := licence.GatewayCeilingFor(enrol); c != nil {
 		body.GatewayCeiling = c
 	}
-	if c, _ := licence.OrgCeilingFor(st.Tier); c != nil {
+	if c, _ := licence.OrgCeilingFor(enrol); c != nil {
 		body.OrgCeiling = c
 	}
 	if !st.ExpiresAt.IsZero() {
