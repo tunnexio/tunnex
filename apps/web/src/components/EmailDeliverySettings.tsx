@@ -87,9 +87,11 @@ export function EmailDeliverySettings({ canEdit, email }: { canEdit: boolean; em
       </div>
       <p className="text-xs text-ink-tertiary">Encrypted STARTTLS is required, usually on port 587. Implicit TLS on port 465 is not supported.</p>
       <div className="grid min-w-0 gap-4 md:grid-cols-2">
-        <Field label="Sender email"><Input aria-label="Sender email" type="email" value={draft.from} onChange={event => change({ from: event.target.value })} disabled={disabled || !draft.enabled} required={draft.enabled} placeholder="no-reply@example.com" maxLength={320} /></Field>
+        {/* SMOKE-FIX-1 F9: empty sends as the SMTP username, which is what most providers accept. */}
+        <Field label="Sender email (optional)"><Input aria-label="Sender email" type="email" value={draft.from} onChange={event => change({ from: event.target.value })} disabled={disabled || !draft.enabled} placeholder="Same as the SMTP username" maxLength={320} /></Field>
         <Field label="Username (optional)"><Input aria-label="SMTP username" autoComplete="off" value={draft.username} onChange={event => change({ username: event.target.value })} disabled={disabled || !draft.enabled} maxLength={320} /></Field>
       </div>
+      <p className="text-xs text-ink-tertiary">Leave the sender empty to send as the SMTP username. Use an address on a domain your provider lets you send from; addresses ending in .local, .test or .invalid are refused.</p>
       <div className="grid min-w-0 gap-4 md:grid-cols-2">
         <Field label="Password"><Select aria-label="Password action" value={draft.password_action} disabled={disabled || !draft.enabled} onChange={event => change({ password_action: event.target.value as ServerEmailSettingsInput["password_action"], password: undefined })}>
           <option value="keep">{view.password_configured ? "Keep saved password" : "No saved password"}</option><option value="replace">Set a new password</option><option value="clear">Clear saved password</option>

@@ -46,13 +46,13 @@ func TestEmailSettingsPersistenceIntegration(t *testing.T) {
 	}
 	sealer, _ := crypto.NewSealer(make([]byte, 32))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	fallback := mail.Config{Host: "old.example.test", Port: "587", From: "old@example.test", Password: "old-secret-marker"}
+	fallback := mail.Config{Host: "old.example.test", Port: "587", From: "old@example.com", Password: "old-secret-marker"}
 	service := New(pool, sealer, fallback, logger)
 	v, err := service.Get(ctx)
 	if err != nil || v.Revision != 0 || v.Source != "installer" {
 		t.Fatal("installer fallback", err)
 	}
-	in := Update{Enabled: true, Host: "new.example.test", Port: 587, From: "new@example.test", Username: "new", PasswordAction: "replace", Password: "new-secret-marker"}
+	in := Update{Enabled: true, Host: "new.example.test", Port: 587, From: "new@example.com", Username: "new", PasswordAction: "replace", Password: "new-secret-marker"}
 	var results [2]error
 	var wg sync.WaitGroup
 	for i := range results {

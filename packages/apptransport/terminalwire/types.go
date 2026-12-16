@@ -125,6 +125,9 @@ func ResultReason(result string) (string, bool) {
 		return "ssh_connection_failed", true
 	case "ssh_host_key_mismatch", "ssh_unreachable", "ssh_authentication_failed", "ssh_pty_failed":
 		return result, true
+	// SMOKE-FIX-1 F16: the gateway's own steps, so a session that fails before or after SSH says where.
+	case "gateway_material_refused", "gateway_lease_invalid", "gateway_channel_failed", "gateway_destination_refused":
+		return result, true
 	}
 	return "", false
 }

@@ -9,30 +9,17 @@ import {
   SettingValue,
 } from "./ui";
 import { Icon, type IconName } from "./Icon";
-
-type PlanTier = "community" | "trial" | "starter" | "growth" | "scale";
+import { PLAN_LABELS, type PlanTier } from "../lib/plans";
 
 const PLAN_VISUALS: Record<
   PlanTier,
   { label: string; icon: IconName; className: string }
 > = {
-  community: {
-    label: "Community",
-    icon: "users",
-    className: "text-slate-300",
-  },
-  trial: { label: "Trial", icon: "timer", className: "text-amber-300" },
-  starter: { label: "Starter", icon: "rocket", className: "text-sky-300" },
-  growth: {
-    label: "Growth",
-    icon: "chart-no-axes-column-increasing",
-    className: "text-violet-300",
-  },
-  scale: {
-    label: "Scale",
-    icon: "building-2",
-    className: "text-fuchsia-300",
-  },
+  community: { label: PLAN_LABELS.community, icon: "users", className: "text-slate-300" },
+  trial: { label: PLAN_LABELS.trial, icon: "timer", className: "text-amber-300" },
+  starter: { label: PLAN_LABELS.starter, icon: "rocket", className: "text-sky-300" },
+  growth: { label: PLAN_LABELS.growth, icon: "chart-no-axes-column-increasing", className: "text-violet-300" },
+  scale: { label: PLAN_LABELS.scale, icon: "building-2", className: "text-fuchsia-300" },
 };
 
 function planVisual(tier: string | undefined) {

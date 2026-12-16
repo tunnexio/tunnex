@@ -216,7 +216,7 @@ describe("rosterShape — four gates decided once", () => {
     const s = rosterShape({ role: "owner", isEnterprise: false });
     expect(s.showDeviceCount).toBe(true);
     expect(s.showGroupDerived).toBe(false);
-    expect(s.gateNote).toMatch(/Enterprise/);
+    expect(s.gateNote).toMatch(/not included in your current plan/); // SMOKE-FIX-1 F11: no edition name
     expect(s.gateNote).not.toMatch(/admins/); // an owner IS an admin; that clause must not appear
   });
 });

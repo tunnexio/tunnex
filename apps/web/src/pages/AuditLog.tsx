@@ -4,7 +4,7 @@ import { api, loadOne, type AuditLogEntry, type Member } from "../lib/api";
 import { useOrg } from "../lib/useOrg";
 import { useAuth } from "../lib/auth";
 import { relativeAge } from "../lib/format";
-import { BEAM_ACTION_FAMILY, UNATTRIBUTED_NOTE, VAULT_ACTION_FAMILY, VAULT_AUDIT_ACTIONS, auditActionLabel, auditActionQuery, auditChangeConsequence, auditChangeLabel, auditDetailLabel, auditDetailText, auditTargetKind, auditTargetLabel, resolveActor, unattributedCount, vaultAuditDetails } from "../lib/auditview";
+import { BEAM_ACTION_FAMILY, UNATTRIBUTED_NOTE, VAULT_ACTION_FAMILY, VAULT_AUDIT_ACTIONS, auditActionLabel, auditActionQuery, auditChangeConsequence, auditChangeLabel, auditDetailLabel, auditDetailText, auditTargetKind, auditTargetLabel, resolveActor, unattributedCount, unattributedPageNote, vaultAuditDetails } from "../lib/auditview";
 import { collectForExport, downloadCSV, exportNote, toCSV, type ExportPage } from "../lib/csvexport";
 import { Button, DataTable, ErrorText, Input, Loading, Select, RefreshButton } from "../components/ui";
 import { LoadRetry } from "../components/LoadRetry";
@@ -216,7 +216,7 @@ function AuditWorkspace({ scope, onScope, targetType, targetId, orgLoading, orgF
       <ErrorText>{validationError}</ErrorText>
       {exportStatus && <p role={exportStatus.failed ? "alert" : "status"} className="audit-copy" data-testid="audit-export-status">{exportStatus.text}</p>}
       {orgLoading ? <Loading label="Loading your organization…" /> : !org && !deployment ? <p role="alert" className="audit-copy">{orgFailed ? "Could not load your organizations." : "You are not a member of any organization yet."}</p> : !actorId ? <p role="alert" className="audit-copy">Sign in to view audit events.</p> : readError ? <LoadRetry error={readError} onRetry={() => retry.current && void fetchPage(retry.current, retry.current.page === 0)} /> : busy ? <Loading label="Loading audit events…" /> : current ? <>
-        {gapCount > 0 && <p className="audit-attribution-note">{gapCount} of {entries.length} events on this page have no recorded actor. {UNATTRIBUTED_NOTE}</p>}
+        {gapCount > 0 && <p className="audit-attribution-note">{unattributedPageNote(gapCount)}</p>}
         <DataTable variant="flat" caption="Audit events" rows={entries} rowKey={(entry) => entry.id} failed={false} filterable={false} pageSize={0} empty={<AppAccessEmptyState icon={null} title={page > 0 ? "No events on this page" : activeFilterCount ? "No audit events match these filters." : "No audit events yet."} description={page > 0 ? "Older events may have expired. Use Previous to review earlier pages, or Refresh to restart from the newest event." : activeFilterCount ? "Clear or adjust the applied filters to review other events." : "Recorded activity will appear here."} action={activeFilterCount ? <Button variant="ghost" onClick={clearFilters}>Clear filters</Button> : undefined} />} columns={[
           { key: "action", header: "Change", cell: (entry) => <button className="audit-open" aria-label={`Inspect ${entry.action} audit event`} onClick={() => setSelected(entry)}><span>{auditChangeLabel(entry)}</span><small>{entry.action}</small></button> },
           { key: "actor", header: "Actor", cell: (entry) => <ActorLabel entry={entry} members={members} rosterKnown={rosterKnown} /> },

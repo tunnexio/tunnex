@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, loadOne, type Loaded, type Member, type Meta } from "../lib/api";
+import { api, loadOne, type LicenseStatus, type Loaded, type Member } from "../lib/api";
+import { planLabel } from "../lib/plans";
 import { useOrg } from "../lib/useOrg";
 import { roleFromMembers } from "../lib/policyview";
 import { useAuth } from "../lib/auth";
@@ -48,8 +49,10 @@ export function IdentityBadges({
       // ⭐ The org-list fetch is gone (S12.5) — and this badge is the reason the seam matters visibly:
       // it renders YOUR ROLE, which is per-organization. Reading it from index zero meant an owner of the
       // second org saw the role they hold in the first one, on every screen.
-      const [meta, mem] = await Promise.all([
-        loadOne(() => api.GET("/api/v1/meta")) as Promise<Loaded<Meta>>,
+      // SMOKE-FIX-1 F11: the plan is the licence tier, which every verified member may read. /meta's
+      // `edition` is the old open/enterprise gate and showed "Enterprise" on a Trial licence.
+      const [licence, mem] = await Promise.all([
+        loadOne(() => api.GET("/api/v1/license")) as Promise<Loaded<LicenseStatus>>,
         loadOne(() =>
           api.GET("/api/v1/organizations/{orgId}/members", {
             params: { path: { orgId } },
@@ -59,7 +62,7 @@ export function IdentityBadges({
       if (cancelled) return;
       const resolved = roleFromMembers(mem, myId);
       setIdentity({
-        edition: meta.ok ? meta.data.edition : null,
+        edition: licence.ok ? planLabel(licence.data.tier, licence.data.state) : null,
         role: !resolved.failed && resolved.role ? resolved.role : null,
         ready: true,
       });
@@ -81,7 +84,7 @@ export function IdentityBadges({
         <div className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 text-xs text-slate-300">
           <Icon name="shield" size={15} className="text-slate-400" />
           <span>Plan</span>
-          <span className="ml-auto capitalize text-slate-400">{planValue}</span>
+          <span className="ml-auto text-slate-400">{planValue}</span>
         </div>
         <div className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 text-xs text-slate-300">
           <Icon name="user" size={15} className="text-slate-400" />

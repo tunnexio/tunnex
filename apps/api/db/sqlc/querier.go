@@ -2085,11 +2085,16 @@ type Querier interface {
 	ResolveAgentDeviceByTunnelEvidence(ctx context.Context, arg ResolveAgentDeviceByTunnelEvidenceParams) (ResolveAgentDeviceByTunnelEvidenceRow, error)
 	// OBS-UX-1 D6: today's names of the targets on one audit page, one organization. Kinds and ids are
 	// parallel arrays. A kind this query does not know, or a target that no longer exists, returns no row.
-	// Vault credentials and Local Sharing shares are left out on purpose.
+	// Personal Vault credentials and Local Sharing shares are left out on purpose.
 	// lint:allow-deleted — the audit log is history: a removed device, person or organization stays named
 	// in the events that acted on it.
 	// WL-UX-1 D6: workload and enrollment-key events name their target.
 	// A membership event's target is the person's id, like a person event's.
+	// SMOKE-FIX-1 F5: an access rule reads as "source → destination", as the Access page shows it.
+	// A network range reads as its CIDR and the site it belongs to.
+	// 'ai_policy' rows point at a provider connection, a model grant, a team, a device, a user group or the
+	// organization itself (cost settings); each is named from its own table, all in this organization.
+	// Shared (assigned) Vault credentials are named; a personal credential's title stays private (OBS-UX-1).
 	ResolveAuditTargetNames(ctx context.Context, arg ResolveAuditTargetNamesParams) ([]ResolveAuditTargetNamesRow, error)
 	// lint:cross-org — the deployment feed's targets (OBS-UX-1 D6): people and organizations only. The
 	// handler admits deployment administrators only.

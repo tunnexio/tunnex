@@ -70,6 +70,14 @@ func NewConfigService(pool *pgxpool.Pool, sealer *crypto.Sealer, mailer mail.Mai
 	return &ConfigService{pool: pool, q: sqlc.New(pool), sealer: sealer, sender: NewWebhookSender(sealer, mailer)}
 }
 
+// WithConsole names the server (and links the console when linkable) in destination test mails.
+func (s *ConfigService) WithConsole(base string, linkable bool) *ConfigService {
+	if sender, ok := s.sender.(*WebhookSender); ok {
+		sender.WithConsole(base, linkable)
+	}
+	return s
+}
+
 // TestResult deliberately reports a stable outcome category instead of a raw
 // transport error. Raw resolver and dial errors can disclose private topology;
 // an operator still needs to distinguish a guard refusal, timeout, DNS failure,

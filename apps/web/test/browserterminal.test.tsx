@@ -380,7 +380,7 @@ it("an ended terminal still points at Sessions while Server Access is on",async(
 // SA-UX-2
 it("shows an unreachable account check as a sentence with firewall rules for the gateway, never the raw code",async()=>{
  state.admin=true;state.lastError="ssh_unreachable";mount();await openServer();
- await screen.findByText("The gateway could not reach the server.");
+ await screen.findByText("Could not reach the server's Tunnex SSH listener.");
  await waitFor(()=>expect(screen.getAllByText(/--cidr GATEWAY_PRIVATE_IP\/32/).length).toBeGreaterThan(0));
  expect(screen.queryByText(/ssh_unreachable/)).toBeNull();
 });

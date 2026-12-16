@@ -297,7 +297,7 @@ describe("Access enforcement changes require current evidence and confirmation",
     const enforcement = centralEnforcement();
     fireEvent.click(await within(enforcement).findByRole("button", { name: "Enable enforcing" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/denies ALL traffic\. including your own access/)).toBeTruthy();
+    expect(within(dialog).getByText(/blocks all traffic, including your own access/)).toBeTruthy();
     vi.mocked(api.PUT).mockResolvedValueOnce({ data: undefined } as never);
     fireEvent.click(within(dialog).getByRole("button", { name: "Enable anyway" }));
     await screen.findAllByText("The server did not confirm enforcement. Refresh its state before trying again.");

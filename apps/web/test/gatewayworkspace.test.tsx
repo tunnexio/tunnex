@@ -118,8 +118,25 @@ describe("S20 Gateway inventory", () => {
       },
     };
     render(<MemoryRouter><Gateways /></MemoryRouter>);
-    expect(screen.getByText(/5 enrolled · 5 allowed/)).toBeTruthy();
+    expect(screen.getByText(/5 of 5/)).toBeTruthy();
+    // SMOKE-FIX-1 F1: at the limit it is reached, not exceeded.
+    expect(screen.getByText(/Gateway limit reached/)).toBeTruthy();
+    expect(screen.queryByText(/exceeded/)).toBeNull();
+    expect(screen.getByText("New gateways need more capacity or a retired gateway.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Enroll gateway" })).toHaveProperty("disabled", true);
+  });
+
+  it("says exceeded only above the limit (SMOKE-FIX-1 F1)", () => {
+    hookResult = {
+      ...hookResult,
+      state: {
+        ...readyState,
+        licence: { tier: "community", gateway_ceiling: 1, gateways_in_use: 3 },
+      },
+    };
+    render(<MemoryRouter><Gateways /></MemoryRouter>);
+    expect(screen.getByText(/Gateway limit exceeded/)).toBeTruthy();
+    expect(screen.getByText(/2 over the plan limit/)).toBeTruthy();
   });
 
   it("renders a durable load error rather than an honest-looking empty fleet", () => {

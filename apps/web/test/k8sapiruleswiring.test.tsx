@@ -152,7 +152,7 @@ describe("Access rules — a cluster's Kubernetes API (K8N-3)", { timeout: 20000
     fireEvent.click(prod);
 
     const effect = within(dialog).getByTestId("rule-effect");
-    expect(effect.textContent).toMatch(/every device of Engineering will be able to reach the Kubernetes API of prod on TCP 443 only\./);
+    expect(effect.textContent).toMatch(/Every device of Engineering will be able to reach the Kubernetes API of prod on TCP 443 only\./);
     expect(effect.textContent).toMatch(/each person's own cluster credential still decides what they may do/);
     expect(within(effect).getByText("TCP · port 443")).toBeTruthy();
 

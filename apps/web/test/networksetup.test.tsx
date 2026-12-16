@@ -16,7 +16,7 @@ const mock = vi.hoisted(() => ({
   role: "owner",
   // SSI-4: what the Review step reads to say what a new range will be linked to.
   mode: "enforcing" as string | null,
-  sites: [] as Array<{ id: string; name: string }> | null,
+  sites: [] as Array<{ id: string; name: string; lan_egress?: string }> | null,
   subnets: {} as Record<string, SubnetFixture[]>,
 }));
 vi.mock("../src/lib/api", () => ({
@@ -210,7 +210,8 @@ it("embedded setup reports uncertain writes so its parent cannot silently discar
 // not create the network until the operator acknowledges it.
 describe("Network setup — what the range will be linked to", () => {
   beforeEach(() => {
-    mock.sites = [{ id: "s1", name: "Head office" }, { id: "s2", name: "Warehouse" }];
+    // Both already on the gateway address (SMOKE-FIX-1 F2 asks about the others separately, below).
+    mock.sites = [{ id: "s1", name: "Head office", lan_egress: "gateway_address" }, { id: "s2", name: "Warehouse", lan_egress: "gateway_address" }];
     mock.subnets = {
       s1: [{ cidr: "172.31.0.0/16", status: "approved" }],
       s2: [{ cidr: "10.40.0.0/24", status: "approved" }, { cidr: "10.41.0.0/24", status: "pending" }],
@@ -297,7 +298,7 @@ describe("Network setup — what the range will be linked to", () => {
 // needs no cloud route, and says afterwards which mode is actually in force.
 describe("Network setup — how the new network sees other networks", () => {
   beforeEach(() => {
-    mock.sites = [{ id: "s1", name: "Head office" }];
+    mock.sites = [{ id: "s1", name: "Head office", lan_egress: "gateway_address" }];
     mock.subnets = { s1: [{ cidr: "172.31.0.0/16", status: "approved" }] };
     mock.post.mockResolvedValue({ data: { id: "site-new" } });
     mock.put.mockResolvedValue({ data: { lan_egress: "gateway_address" } });
@@ -356,13 +357,51 @@ describe("Network setup — how the new network sees other networks", () => {
     expect(screen.getByTestId("lan-egress-result").textContent).toContain("Route each other network's range");
   });
 
-  it("offers nothing for the first network", async () => {
+  // SMOKE-FIX-1 F2: the first network is asked too and gets the same default, so a later link is never
+  // one-way.
+  it("asks the first network too and applies the same default", async () => {
     mock.sites = [];
     show();
     review();
+    expect((await screen.findByRole("radio", { name: /Gateway address/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByTestId("lan-egress-first").textContent).toContain("once another network is linked");
     await create();
     await screen.findByText("Network created");
-    expect(mock.put).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("lan-egress-result")).toBeNull();
+    expect(mock.put).toHaveBeenCalledWith(...egressPut);
+  });
+
+  it("switches an existing network still on the original address, so the first link works both ways", async () => {
+    mock.sites = [{ id: "s1", name: "Head office", lan_egress: "preserve_source" }];
+    show();
+    review();
+    const box = await screen.findByRole("checkbox", { name: /Also use the gateway address for Head office/ }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    await create();
+    await screen.findByText("Network created");
+    expect(mock.put).toHaveBeenCalledWith(...egressPut);
+    expect(mock.put).toHaveBeenCalledWith("/api/v1/organizations/{orgId}/sites/{siteId}/lan-egress", {
+      params: { path: { orgId: "org-a", siteId: "s1" } },
+      body: { lan_egress: "gateway_address" },
+    });
+    expect(screen.getByTestId("peer-egress-result").textContent).toContain("Head office now also uses the gateway address");
+  });
+
+  it("leaves an existing network alone when the operator unticks it, and names a refusal", async () => {
+    mock.sites = [{ id: "s1", name: "Head office", lan_egress: "preserve_source" }];
+    show();
+    review();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Also use the gateway address for Head office/ }));
+    await create();
+    await screen.findByText("Network created");
+    expect(mock.put).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("peer-egress-result")).toBeNull();
+  });
+
+  it("does not offer to switch a network already on the gateway address", async () => {
+    mock.sites = [{ id: "s1", name: "Head office", lan_egress: "gateway_address" }];
+    show();
+    review();
+    await screen.findByTestId("site-link-exposure");
+    expect(screen.queryByTestId("peer-egress")).toBeNull();
   });
 });

@@ -184,9 +184,13 @@ func (s *Service) Browser(w http.ResponseWriter, req *http.Request, org, id uuid
 			for {
 				frame, err := terminalwire.Read(reader)
 				if err != nil {
+					// SMOKE-FIX-1 F16: the gateway ended the stream. Recorded as the gateway's doing, not as
+					// "the terminal was closed", unless the session was already ending for another reason.
+					fail(gatewayEndReason(l, ""))
 					return
 				}
 				if frame.Type != "output" || len(frame.Data) == 0 || len(frame.Data) > terminalwire.MaxDataBytes || frame.Rows != 0 || frame.Cols != 0 || frame.Reason != "" {
+					fail(gatewayEndReason(l, frame.Reason))
 					return
 				}
 				if !capture(frame) {
@@ -203,6 +207,7 @@ func (s *Service) Browser(w http.ResponseWriter, req *http.Request, org, id uuid
 		for {
 			var raw []byte
 			if websocket.Message.Receive(ws, &raw) != nil {
+				closedByBrowser(l)
 				return
 			}
 			var frame terminalwire.Frame
@@ -234,6 +239,7 @@ func (s *Service) Browser(w http.ResponseWriter, req *http.Request, org, id uuid
 			}
 			gateway.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if terminalwire.Write(gateway, frame) != nil {
+				fail(gatewayEndReason(l, ""))
 				return
 			}
 		}
@@ -273,4 +279,34 @@ func extendDeadline(deadline *atomic.Int64, next int64) {
 			return
 		}
 	}
+}
+
+// gatewayEndReason is the recorded reason when the gateway side of a terminal ends (SMOKE-FIX-1 F16): the
+// gateway's own bounded outcome when it sent one (SSH sign-in refused, server unreachable, …), otherwise
+// gateway_closed. While the session is already closing (browser closed, lease expired) nothing new is
+// claimed; the CompareAndSwap in fail keeps the first reason anyway.
+func gatewayEndReason(l *liveSession, reported string) string {
+	select {
+	case <-l.done:
+		if v := l.reason.Load(); v != nil {
+			return *v
+		}
+		return "terminal_closed"
+	default:
+	}
+	if reason, ok := terminalwire.ResultReason(reported); ok && reason != "" {
+		return reason
+	}
+	// A stream that simply ends is how a shell that exits looks from here. Recorded neutrally; the
+	// gateway's status report replaces it when the end was a failure (Complete).
+	return ServerSessionEnded
+}
+
+// ServerSessionEnded is the neutral reason for a session whose server side ended (the shell exited).
+const ServerSessionEnded = "server_session_ended"
+
+// closedByBrowser records that the person closed the terminal, before teardown reaches the gateway side.
+func closedByBrowser(l *liveSession) {
+	why := "terminal_closed"
+	l.reason.CompareAndSwap(nil, &why)
 }

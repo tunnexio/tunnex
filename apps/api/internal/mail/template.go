@@ -124,3 +124,24 @@ func escapeHTML(v string) string {
 	v = strings.ReplaceAll(v, "'", "&#39;")
 	return v
 }
+
+// heading renders the one heading a message carries (SMOKE-FIX-1 F13). The html argument is TRUSTED.
+func heading(html string) string {
+	return `<h1 style="margin:0 0 16px;color:` + emailText + `;font-size:20px;line-height:1.35;font-weight:600;">` + html + `</h1>`
+}
+
+// facts renders label/value rows. Both halves are ESCAPED here: every value in a fact list comes from data.
+func facts(rows [][2]string) string {
+	var b strings.Builder
+	b.WriteString(`<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin:8px 0 8px;border-collapse:collapse;">`)
+	for _, row := range rows {
+		if strings.TrimSpace(row[1]) == "" {
+			continue
+		}
+		b.WriteString(`<tr><td style="padding:6px 12px 6px 0;color:` + emailTextMuted + `;font-size:13px;vertical-align:top;white-space:nowrap;">` +
+			escapeHTML(row[0]) + `</td><td style="padding:6px 0;color:` + emailText + `;font-size:14px;vertical-align:top;">` +
+			escapeHTML(row[1]) + `</td></tr>`)
+	}
+	b.WriteString(`</table>`)
+	return b.String()
+}

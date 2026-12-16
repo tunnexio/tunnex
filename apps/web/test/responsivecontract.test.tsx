@@ -163,7 +163,9 @@ describe("RESPONSIVE MAY RE-ARRANGE, NEVER REMOVE", () => {
     expect(menu).toBeTruthy();
     expect(menu?.hidden).toBe(true);
     await waitFor(() => {
-      expect(menu?.textContent).toContain("enterprise");
+      // SMOKE-FIX-1 F11: the plan row reads the licence tier, never the edition name.
+      expect(menu?.textContent).toContain("Plan");
+      expect(menu?.textContent).not.toMatch(/enterprise/i);
       expect(menu?.textContent).toContain("admin");
     });
     fireEvent.click(trigger);

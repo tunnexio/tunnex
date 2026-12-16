@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
@@ -145,5 +146,37 @@ func TestDeliveryTimeoutsKeepTheirStableClassification(t *testing.T) {
 	_, err := sender.Send(context.Background(), sqlc.AlertDestination{Kind: "email", EndpointSealed: []byte("sealed")}, []byte(`{}`))
 	if err == nil || err.Error() != "alert delivery timeout" {
 		t.Fatalf("email timeout error=%v, want stable timeout", err)
+	}
+}
+
+// SMOKE-FIX-1 F13: an alert mail names the condition in words, the organization, the server and the time,
+// links to the console, and never shows the signal key.
+func TestAlertEmailIsBrandedAndPlain(t *testing.T) {
+	observed := time.Date(2026, 12, 16, 15, 44, 0, 0, time.UTC)
+	payload, _ := json.Marshal(Event{Key: EventGatewayOffline, Severity: SeverityCritical, DedupKey: "gateway:x:offline", Subject: "Gateway gw-b is not reporting", Resource: &ResourceRef{Type: "gateway", ID: "x", Name: "gw-b"}, OrgName: "Acme", ObservedAt: &observed})
+	msg := alertEmail("ops@acme.com", payload, "smoke.tunnex.app", "https://smoke.tunnex.app")
+	if msg.Subject != "[Critical] Gateway gw-b is offline · smoke.tunnex.app" {
+		t.Fatalf("subject = %q", msg.Subject)
+	}
+	for _, want := range []string{"Organization: Acme", "Since: 2026-12-16 15:44 UTC", "https://smoke.tunnex.app/alerts"} {
+		if !strings.Contains(msg.Text, want) {
+			t.Fatalf("text lacks %q:\n%s", want, msg.Text)
+		}
+	}
+	if strings.Contains(msg.Text, "gateway.offline") || strings.Contains(msg.HTML, "gateway.offline") || msg.HTML == "" {
+		t.Fatal("signal key shown or no HTML part")
+	}
+	resolvedPayload, _ := json.Marshal(Event{Key: EventGatewayOffline, Severity: SeverityCritical, State: EventStateResolved, Subject: "Resolved: Gateway gw-b is not reporting", Resource: &ResourceRef{Type: "gateway", Name: "gw-b"}})
+	resolved := alertEmail("ops@acme.com", resolvedPayload, "smoke.tunnex.app", "")
+	if !strings.HasPrefix(resolved.Subject, "[Resolved] Gateway gw-b is offline") || strings.Contains(resolved.Text, "Open in console") {
+		t.Fatalf("resolved mail = %q", resolved.Subject)
+	}
+}
+
+// The destination test mail says it is a test, not "the agent has not reported".
+func TestAlertEmailForDestinationTest(t *testing.T) {
+	msg := alertEmail("ops@acme.com", []byte(`{"key":"agent.offline","severity":"info","dedup_key":"tunnex.alert.test","subject":"Tunnex alert destination test"}`), "cp.example.com", "")
+	if !strings.Contains(msg.Subject, "Test alert from Tunnex") || strings.Contains(msg.Text, "has not reported") {
+		t.Fatalf("test mail = %q\n%s", msg.Subject, msg.Text)
 	}
 }

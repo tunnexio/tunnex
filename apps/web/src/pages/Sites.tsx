@@ -30,7 +30,7 @@ import {
   type HubSet,
   type DNSForward,
 } from "../lib/api";
-import { allRanges, cloudVpnBySite, gatewayRoles, networkStatus, networkSummary, type CloudVpnLink, type GatewayRole } from "../lib/sitesview";
+import { allRanges, cloudVpnBySite, gatewayRoles, lanEgressOf, networkStatus, networkSummary, type CloudVpnLink, type GatewayRole } from "../lib/sitesview";
 import { failoverNotices, hubSetView, roughDuration, spanWords, unobservedHubs, type HubMemberRow, type ObserverSite } from "../lib/hubsetview";
 import { mergeOrgForwards, type OrgForwardsView } from "../lib/dnsview";
 import { useAuth } from "../lib/auth";
@@ -693,10 +693,23 @@ function RouteLANModal({
   const [name, setName] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // SMOKE-FIX-1 F2: the same default as the setup wizard. The new network uses the gateway address when its
+  // gateway can translate, and networks still on the original address are offered the same, so a link
+  // created here never answers in one direction only.
+  const [peers, setPeers] = useState<Array<{ id: string; name: string; on: boolean }>>([]);
+  useEffect(() => {
+    let live = true;
+    void loadOne(() => api.GET("/api/v1/organizations/{orgId}/sites", { params: { path: { orgId } } })).then((r) => {
+      if (!live || !r.ok || !Array.isArray(r.data)) return;
+      setPeers((r.data as Array<{ id: string; name: string; lan_egress?: string | null }>).filter((site) => lanEgressOf(site) === "preserve_source").map((site) => ({ id: site.id, name: site.name, on: true })));
+    });
+    return () => { live = false; };
+  }, [orgId]);
+  const translates = (nodes.find((n) => n.id === nodeId)?.max_policy_version ?? 0) >= 15;
   async function submit() {
     setBusy(true);
     setErr(null);
-    const { error } = await api.POST(
+    const { data: created, error } = await api.POST(
       "/api/v1/organizations/{orgId}/routed-lans",
       {
         params: { path: { orgId } },
@@ -707,11 +720,26 @@ function RouteLANModal({
         },
       },
     );
-    setBusy(false);
-    if (error)
+    if (error) {
+      setBusy(false);
       return setErr(apiErrorMessage(error, "Could not route the LAN.")); // verbatim typed refusal — no JS re-check
-    onClose();
+    }
+    const refused: string[] = [];
+    const egress = async (siteId: string, label: string) => {
+      try {
+        const r = await api.PUT("/api/v1/organizations/{orgId}/sites/{siteId}/lan-egress", { params: { path: { orgId, siteId } }, body: { lan_egress: "gateway_address" } });
+        if (r.error) refused.push(`${label} (${apiErrorMessage(r.error, "not changed")})`);
+      } catch {
+        refused.push(`${label} (the change may not have been saved)`);
+      }
+    };
+    const siteId = (created as { id?: string } | undefined)?.id;
+    if (translates && siteId) await egress(siteId, "the new network");
+    for (const peer of peers.filter((p) => p.on && p.id !== siteId)) await egress(peer.id, peer.name);
+    setBusy(false);
     onDone();
+    if (refused.length) return setErr(`The LAN is routed. Still on the original address: ${refused.join(", ")}. Change it under Advanced on that network.`);
+    onClose();
   }
   return (
     <Modal
@@ -755,6 +783,13 @@ function RouteLANModal({
           placeholder="e.g. Mumbai office"
         />
       </Field>
+      {translates && <p className="text-cell text-ink-tertiary">Traffic from other networks arrives as the gateway's own address, so nothing needs setting up in this network's cloud for it. Change it later under Advanced.</p>}
+      {peers.map((peer) => (
+        <label key={peer.id} className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={peer.on} disabled={busy} onChange={(e) => setPeers((all) => all.map((p) => p.id === peer.id ? { ...p, on: e.target.checked } : p))} />
+          <span>Also use the gateway address for {peer.name}, so the link works both ways without cloud routes</span>
+        </label>
+      ))}
       <ErrorText>{err}</ErrorText>
       </div>
     </Modal>

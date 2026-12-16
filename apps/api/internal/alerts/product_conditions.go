@@ -404,9 +404,46 @@ func (s *NodeProductHealthSource) snapshot(ctx context.Context, orgID uuid.UUID)
 
 func gatewaySiteEvents(orgID uuid.UUID, gatewayRows []sqlc.Node, siteNames map[uuid.UUID]string, health map[uuid.UUID]nodes.PolicyHealth, now time.Time) []Event {
 	var events []Event
-	seenSites := map[uuid.UUID]struct{}{}
+	offline := func(gateway sqlc.Node) bool {
+		return !gateway.LastSeenAt.Valid || now.Sub(gateway.LastSeenAt.Time) >= nodes.ReportFreshnessWindow
+	}
+	siteName := func(siteID uuid.UUID) string {
+		if name := siteNames[siteID]; name != "" {
+			return name
+		}
+		return siteID.String()[:8]
+	}
+	// SMOKE-FIX-1 F12: site_link_down is ORG-WIDE (the transit hub's liveness, nodes/service.go), so every
+	// site gateway carries it when one site's gateway stops. A site is only "without a gateway" when none of
+	// ITS gateways reports; a site whose own gateway is fine has a different problem: it cannot reach the
+	// others. The two are worded apart so a healthy network is never reported as down.
+	siteOrder := []uuid.UUID{}
+	online := map[uuid.UUID]bool{}
+	linkDown := map[uuid.UUID]nodes.PolicyDegradedKind{}
 	for _, gateway := range gatewayRows {
-		isOffline := !gateway.LastSeenAt.Valid || now.Sub(gateway.LastSeenAt.Time) >= nodes.ReportFreshnessWindow
+		if !gateway.SiteID.Valid {
+			continue
+		}
+		siteID := uuid.UUID(gateway.SiteID.Bytes)
+		if _, seen := online[siteID]; !seen {
+			siteOrder = append(siteOrder, siteID)
+			online[siteID] = false
+		}
+		if !offline(gateway) {
+			online[siteID] = true
+		}
+		if kind := health[gateway.ID].Kind; kind == nodes.KindSiteLinkDown || kind == nodes.KindSiteHubDown {
+			linkDown[siteID] = kind
+		}
+	}
+	var downSites []string
+	for _, siteID := range siteOrder {
+		if !online[siteID] {
+			downSites = append(downSites, siteName(siteID))
+		}
+	}
+	for _, gateway := range gatewayRows {
+		isOffline := offline(gateway)
 		if isOffline {
 			events = append(events, Event{
 				OrgID: orgID, Key: EventGatewayOffline, Severity: SeverityCritical,
@@ -418,21 +455,6 @@ func gatewaySiteEvents(orgID uuid.UUID, gatewayRows []sqlc.Node, siteNames map[u
 		}
 		gatewayHealth := health[gateway.ID]
 		if gateway.SiteID.Valid && (gatewayHealth.Kind == nodes.KindSiteLinkDown || gatewayHealth.Kind == nodes.KindSiteHubDown) {
-			siteID := uuid.UUID(gateway.SiteID.Bytes)
-			if _, seen := seenSites[siteID]; !seen {
-				seenSites[siteID] = struct{}{}
-				siteName := siteNames[siteID]
-				if siteName == "" {
-					siteName = siteID.String()[:8]
-				}
-				events = append(events, Event{
-					OrgID: orgID, Key: EventSiteLinkDown, Severity: SeverityCritical,
-					DedupKey: "site:" + siteID.String() + ":link-down",
-					Subject:  "Site " + siteName + " has no healthy gateway path",
-					Fields:   map[string]string{"site_id": siteID.String(), "site_name": siteName, "health_kind": string(gatewayHealth.Kind)},
-					Resource: &ResourceRef{Type: "site", ID: siteID.String(), Name: siteName},
-				})
-			}
 			continue
 		}
 		if isOffline || gatewayHealth.Kind == nodes.KindHealthy || gatewayHealth.Kind == nodes.KindConverging {
@@ -445,6 +467,44 @@ func gatewaySiteEvents(orgID uuid.UUID, gatewayRows []sqlc.Node, siteNames map[u
 			Fields:   map[string]string{"gateway_id": gateway.ID.String(), "gateway_name": gateway.Name, "health_kind": string(gatewayHealth.Kind)},
 			Resource: &ResourceRef{Type: "gateway", ID: gateway.ID.String(), Name: gateway.Name},
 		})
+	}
+	for _, siteID := range siteOrder {
+		kind, down := linkDown[siteID]
+		name := siteName(siteID)
+		fields := map[string]string{"site_id": siteID.String(), "site_name": name, "health_kind": string(kind)}
+		resource := &ResourceRef{Type: "site", ID: siteID.String(), Name: name}
+		if !down {
+			continue
+		}
+		if !online[siteID] {
+			// Every gateway of this site is silent: the site itself is cut off from the others.
+			fields["health_kind"] = "no_gateway_online"
+			events = append(events, Event{
+				OrgID: orgID, Key: EventSiteLinkDown, Severity: SeverityCritical,
+				DedupKey: "site:" + siteID.String() + ":link-down",
+				Subject:  "Site " + name + " has no gateway online",
+				Fields:   fields, Resource: resource,
+			})
+			continue
+		}
+		others := make([]string, 0, len(downSites))
+		for _, other := range downSites {
+			if other != name {
+				others = append(others, other)
+			}
+		}
+		event := Event{
+			OrgID: orgID, Key: EventSiteLinkDown, Severity: SeverityCritical,
+			DedupKey: "site:" + siteID.String() + ":remote-link-down",
+			Subject:  "Site " + name + " cannot reach other sites: the site-to-site link is down",
+			Fields:   fields, Resource: resource,
+		}
+		if len(others) > 0 {
+			// The cause is already raised, as critical, against the silent site; this side is a consequence.
+			event.Severity = SeverityWarning
+			event.Subject = "Site " + name + " cannot reach " + strings.Join(others, ", ") + ": no gateway is online there"
+		}
+		events = append(events, event)
 	}
 	return events
 }

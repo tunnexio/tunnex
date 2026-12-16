@@ -269,3 +269,11 @@ describe("K8L: two clusters exposing the same Service name stay distinguishable"
   });
 });
 
+// SMOKE-FIX-1 F7: the access scope sentence starts with a capital; a person's own label is never re-cased.
+describe("rule effect sentence case", () => {
+  it("capitalises the fixed phrase only", () => {
+    expect(ruleEffectSummary({ srcKind: "group", srcLabel: "Finance", dstKind: "resource", dstLabel: "Finance app" }).text)
+      .toBe("Every device of Finance will be able to reach Finance app on that resource's declared ports only.");
+    expect(ruleEffectSummary({ srcKind: "user", srcLabel: "asha@acme.com", dstKind: "resource", dstLabel: "x" }).text.startsWith("asha@acme.com")).toBe(true);
+  });
+});

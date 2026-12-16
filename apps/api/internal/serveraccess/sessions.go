@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"time"
 
@@ -340,14 +341,37 @@ func (s *Service) Complete(ctx context.Context, org, gateway, id uuid.UUID, seri
 		return deny("gateway_binding_mismatch")
 	}
 	if r.View.Kind != "check" {
+		if result != "ok" {
+			slog.Warn("server_access_gateway_result", "org_id", org.String(), "session_id", id.String(), "gateway_id", gateway.String(), "result", result)
+		}
 		reason := "gateway_closed"
 		if specific, valid := terminalwire.ResultReason(result); valid && specific != "" && result != "failed" {
 			reason = specific
 		}
-		if _, _, err := s.validate(ctx, org, r); err != nil {
+		// A session the browser side already ended fails validation as session_ended; the gateway's own
+		// result is still the truth about the server (SMOKE-FIX-1 F18), and it can only narrow access.
+		if _, _, err := s.validate(ctx, org, r); err != nil && r.View.Status != "ended" {
 			reason = authorityReason(err)
 		}
-		return s.end(ctx, org, id, r.View.UserId, reason)
+		if e := s.end(ctx, org, id, r.View.UserId, reason); e != nil {
+			return e
+		}
+		// SMOKE-FIX-1 F18: a terminal that could not reach or sign in to the server's listener proves the
+		// account is no longer ready. The console stopped saying "Connection checked" only when someone
+		// re-ran the check; now the failure itself withdraws it and shows the reason on the server.
+		if staleReadiness[reason] {
+			if _, e := s.pool.Exec(ctx, `UPDATE server_access_servers SET ready_accounts=array_remove(ready_accounts,$3),last_error=$4,checked_at=now() WHERE org_id=$1 AND id=$2 AND revision=$5`, org, r.View.ServerId, r.View.Account, reason, r.Revision); e != nil {
+				return e
+			}
+		}
+		// SMOKE-FIX-1 F16: the browser side usually ends first and records the neutral
+		// server_session_ended; a failure the gateway reports afterwards replaces it.
+		if reason != "gateway_closed" {
+			if _, e := s.pool.Exec(ctx, `UPDATE server_access_sessions SET reason=$3 WHERE org_id=$1 AND id=$2 AND status='ended' AND reason=$4`, org, id, reason, ServerSessionEnded); e != nil {
+				return e
+			}
+		}
+		return nil
 	}
 	_, _, e = s.validate(ctx, org, r)
 	if e != nil {
@@ -435,8 +459,46 @@ func (s *Service) end(ctx context.Context, org, id, actor uuid.UUID, reason stri
 	if e = tx.Commit(ctx); e != nil {
 		return e
 	}
+	logSessionEnded(org, id, server, gateway, reason)
 	s.closeLive(id)
 	return nil
+}
+
+// endedNormally are the reasons a person or a limit ended a session; every other reason means something
+// failed and is logged as a warning so an operator can find it without the audit log (SMOKE-FIX-1 F16).
+// staleReadiness are the gateway results that mean the account's earlier "Connection checked" no longer
+// holds (SMOKE-FIX-1 F18).
+var staleReadiness = map[string]bool{"ssh_unreachable": true, "ssh_authentication_failed": true, "ssh_host_key_mismatch": true}
+
+var endedNormally = map[string]bool{ServerSessionEnded: true, "terminal_closed": true, "editor_closed": true, "revoked": true, "session_expired": true, "idle_timeout": true, "parent_logout": true}
+
+func logSessionEnded(org, id, server, gateway uuid.UUID, reason string) {
+	attrs := []any{"org_id", org.String(), "session_id", id.String(), "server_id", server.String(), "gateway_id", gateway.String(), "reason", reason}
+	if endedNormally[reason] {
+		slog.Info("server_access_session_ended", attrs...)
+		return
+	}
+	slog.Warn("server_access_session_ended", attrs...)
+}
+
+// AttachFailed ends a session whose gateway channel was refused after the gateway had already been
+// connected (SMOKE-FIX-1 F16). Before this the refusal was dropped silently, the browser saw its socket
+// close, and the session was recorded as "The terminal was closed".
+func (s *Service) AttachFailed(org, id uuid.UUID, err error) {
+	reason := authorityReason(err)
+	slog.Warn("server_access_channel_refused", "org_id", org.String(), "session_id", id.String(), "reason", reason)
+	s.mu.Lock()
+	l := s.live[id]
+	s.mu.Unlock()
+	if l != nil {
+		l.reason.CompareAndSwap(nil, &reason)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var user uuid.UUID
+	if e := s.pool.QueryRow(ctx, `SELECT user_id FROM server_access_sessions WHERE org_id=$1 AND id=$2`, org, id).Scan(&user); e == nil {
+		_ = s.end(ctx, org, id, user, reason)
+	}
 }
 func (s *Service) closeLive(id uuid.UUID) {
 	s.mu.Lock()

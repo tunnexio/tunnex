@@ -20,6 +20,51 @@ MARKER = 'tunnex-browser-ssh-v1'
 BUNDLE = None  # Replaced only in the administrator-downloaded server bundle.
 ERROR_PREFIX = 'TUNNEX SSH SETUP ERROR '
 
+def unit_text():
+    """The dedicated listener's systemd unit (SMOKE-FIX-1 F18).
+
+    sshd refuses to start without /run/sshd. Ubuntu 24.04 socket-activates the system ssh, so nothing
+    creates /run/sshd at boot and the old unit failed on every reboot until systemd gave up. The unit now
+    creates the directory itself (install -d, never RuntimeDirectory=sshd, which would be removed under
+    ssh.service when this unit stops), waits for the network, and keeps retrying instead of giving up.
+    """
+    return f'''# {MARKER}
+[Unit]
+Description=Tunnex browser SSH listener
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd
+ExecStart=/usr/sbin/sshd -D -e -f {ROOT}/sshd.conf
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+'''
+
+def ensure_unit():
+    """Bring an existing Tunnex unit up to date and running (re-running setup is safe).
+
+    Only a unit carrying this helper's marker is rewritten. The listener is restarted only when the unit
+    changed or the listener is not running, so a re-run on a healthy server does not drop open sessions.
+    """
+    if not UNIT.exists() or not UNIT.read_text().startswith(f'# {MARKER}'):
+        raise SetupError('setup_foreign_setup', 'The tunnex-browser-sshd unit is not managed by this helper')
+    changed = UNIT.read_text() != unit_text()
+    if changed:
+        write(UNIT, unit_text())
+        run('systemctl', 'daemon-reload')
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', SERVICE]).returncode == 0
+    try:
+        run('systemctl', 'enable', SERVICE)
+        if changed or not active:
+            run('systemctl', 'reset-failed', SERVICE)
+            run('systemctl', 'restart', SERVICE)
+        run('systemctl', 'is-active', '--quiet', SERVICE)
+    except subprocess.CalledProcessError:
+        raise SetupError('setup_service_failed', 'The dedicated SSH service did not start: ' + SERVICE)
+
 class SetupError(ValueError):
     """A refusal with a fixed code (SA-UX-3). Only the code leaves the target, on one structured line."""
     def __init__(self, code, message):
@@ -293,6 +338,7 @@ def main():
                 if (m['org'], m['server'], m['port'], m['ca_fingerprint']) != (bundle['org_id'], bundle['server_id'], bundle['ssh_port'], bundle['ca_fingerprint']):
                     raise SetupError('setup_identity_differs', 'Bootstrap identity or trust differs from existing setup; inspect it first')
                 sync(m, accounts)
+                ensure_unit()
                 install_helper()
                 report(m)
                 setup_result(m)
@@ -333,16 +379,7 @@ def main():
                 run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(ROOT / 'host'))
                 Path('/run/sshd').mkdir(mode=0o755, exist_ok=True)
                 apply(m)
-                write(UNIT, f'''# {MARKER}
-[Unit]
-Description=Tunnex browser SSH listener
-After=network.target
-[Service]
-ExecStart=/usr/sbin/sshd -D -e -f {ROOT}/sshd.conf
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-''')
+                write(UNIT, unit_text())
                 run('systemctl', 'daemon-reload')
                 try:
                     run('systemctl', 'enable', '--now', SERVICE)

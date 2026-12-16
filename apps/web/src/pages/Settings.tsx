@@ -1411,8 +1411,8 @@ export function IdpSyncSection({
           Directory sync, {directoryLabel(provider)}
         </h2>
         <p className="mt-1 text-xs text-slate-500">
-          Syncing groups from {directoryLabel(provider)} is a Tunnex Enterprise
-          feature.
+          Syncing groups from {directoryLabel(provider)} is not included in your
+          current plan.
         </p>
       </Card>
     );

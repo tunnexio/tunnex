@@ -28,6 +28,23 @@ type WebhookSender struct {
 	opener  SecretOpener
 	mailer  mail.Mailer
 	timeout time.Duration
+	// console is the public console address for "Open in console" (SMOKE-FIX-1 F13); empty when the
+	// server address is local, so a mail never links to the recipient's own machine.
+	console string
+	server  string
+}
+
+// WithConsole sets the console address alert mails name and link to. linkable is false when the address
+// is local: the mail still names the server but carries no button.
+func (s *WebhookSender) WithConsole(base string, linkable bool) *WebhookSender {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if u, err := url.Parse(base); err == nil {
+		s.server = u.Hostname()
+	}
+	if linkable {
+		s.console = base
+	}
+	return s
 }
 
 type deliveryError struct{ code string }
@@ -113,10 +130,7 @@ func (s *WebhookSender) sendEmail(ctx context.Context, recipient string, payload
 	if s.mailer == nil {
 		return 0, stableDeliveryError("configuration")
 	}
-	message := alertText(payload)
-	if err := s.mailer.Send(ctx, mail.Message{
-		To: recipient, Subject: "Tunnex alert", Text: message,
-	}); err != nil {
+	if err := s.mailer.Send(ctx, alertEmail(recipient, payload, s.server, s.console)); err != nil {
 		return 0, stableDeliveryError(deliveryFailureCode(err, 0))
 	}
 	return 0, nil

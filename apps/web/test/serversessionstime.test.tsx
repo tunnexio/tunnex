@@ -101,3 +101,17 @@ describe("Server sessions stylesheet", () => {
     expect(time?.body.replace(/\s/g, "")).toContain("white-space:nowrap");
   });
 });
+
+// SMOKE-FIX-1 F16: an ended session says why in its row, and the row opens its details.
+describe("session end reason", () => {
+  it("shows the reason in the row and opens details from it", () => {
+    renderSessions([session("s-1", { reason: "gateway_channel_failed", ended_at: new Date().toISOString() })]);
+    expect(screen.getByTestId("session-reason").textContent).toContain("could not open the terminal connection back to Tunnex");
+    fireEvent.click(screen.getByRole("button", { name: /Session details for Target · ubuntu/ }));
+    expect(screen.getByText("Session details")).toBeTruthy();
+  });
+  it("shows no reason while a session is live", () => {
+    renderSessions([session("s-2", { status: "connected", reason: "" })]);
+    expect(screen.queryByTestId("session-reason")).toBeNull();
+  });
+});

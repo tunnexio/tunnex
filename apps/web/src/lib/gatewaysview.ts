@@ -369,3 +369,25 @@ export function transferConsequence(
     `will change, and what ${count === 1 ? "it" : "they"} can reach may widen or narrow.`
   );
 }
+
+/**
+ * SMOKE-FIX-1 F17: is this gateway's agent older than the control plane? A remote gateway started with
+ * `docker run` does not update itself, so without this nothing on the list said it had fallen behind.
+ * Only a clear older semantic version counts; an unreported or unparseable version is never called old.
+ */
+export function agentBehind(agentVersion: string | null | undefined, controlPlaneVersion: string | null | undefined): boolean {
+  const parse = (v: string | null | undefined) => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec((v ?? "").trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const agent = parse(agentVersion), cp = parse(controlPlaneVersion);
+  if (!agent || !cp) return false;
+  for (let i = 0; i < 3; i++) {
+    if (agent[i] !== cp[i]) return agent[i] < cp[i];
+  }
+  return false;
+}
+
+/** The action that updates a remote gateway, in words (SMOKE-FIX-1 F17). */
+export const GATEWAY_UPDATE_STEP =
+  "Re-create the gateway's container with the current image and the same tunnex_node_state volume; it keeps its enrollment. Gateways on the Tunnex server's own host update with the server.";

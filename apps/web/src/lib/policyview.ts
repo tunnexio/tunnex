@@ -55,7 +55,7 @@ export function modeEnableConfirm(ruleCount: number): ConfirmCopy {
     return {
       title: "Enable enforcing with NO allow rules?",
       body:
-        "You have no allow rules. Enabling Enforcing denies ALL traffic. including your own access. " +
+        "You have no allow rules. Enforcing blocks all traffic, including your own access, " +
         "until you add rules. Continue?",
       danger: true,
       confirmLabel: "Enable anyway",
@@ -64,7 +64,7 @@ export function modeEnableConfirm(ruleCount: number): ConfirmCopy {
   const n = `${ruleCount} allow rule${ruleCount === 1 ? "" : "s"}`;
   return {
     title: "Enable enforcing?",
-    body: `Enforcing denies all traffic except what your rules allow. you have ${n}. Continue?`,
+    body: `Enforcing blocks all traffic except what your rules allow. You have ${n}. Continue?`,
     danger: false,
     confirmLabel: "Enable enforcing",
   };
@@ -1583,10 +1583,10 @@ export function ruleEffectSummary(i: {
       : i.srcKind === "user"
         ? i.srcLabel
         : i.srcKind === "site"
-          ? `every host on site ${i.srcLabel}`
+          ? `Every host on site ${i.srcLabel}`
           : i.srcKind === "cidr"
-            ? `any host in ${i.srcLabel}`
-            : `every device of ${i.srcLabel}`;
+            ? `Any host in ${i.srcLabel}`
+            : `Every device of ${i.srcLabel}`;
 
   // ⛔ `wide` marks the port-unscoped destinations. It drives a warning, never a block.
   const wide = i.dstKind === "group" || i.dstKind === "site";

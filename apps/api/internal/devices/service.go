@@ -673,6 +673,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (CreateResult, err
 	if in.Name == "" {
 		return CreateResult{}, apierr.BadRequest("name_required", "a device name is required")
 	}
+	// SMOKE-FIX-1 F8: a desktop client names itself after the machine's hostname, which on many networks
+	// is a DHCP or cloud name ("tunnex-desktop-ip-192-168-1-33.us-west-2.compute.internal"). Only on that
+	// managed path is a machine-generated name replaced; a name a person typed is never rewritten.
+	if managedHumanKeyReplayEligible(in) {
+		in.Name = ReadableClientDeviceName(in.Name, in.Platform)
+	}
 	// Validate an ordinary managed-human client key before the recovery probe.
 	// Otherwise malformed input would reach the full-history query (and could
 	// even match malformed legacy data) instead of deterministically retaining

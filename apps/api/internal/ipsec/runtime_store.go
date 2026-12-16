@@ -336,7 +336,13 @@ func runtimeAudit(ctx context.Context, tx pgx.Tx, org uuid.UUID, actor *uuid.UUI
 	metadata, _ := json.Marshal(struct {
 		Revision int64 `json:"revision"`
 	}{revision})
-	_, e := tx.Exec(ctx, `INSERT INTO audit_logs(org_id,actor_user_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,'ipsec_connection',$4,$5)`, org, actor, action, id.String(), metadata)
+	// SMOKE-FIX-1 F5: a runtime report has no person behind it; name the gateway as the actor.
+	var system *string
+	if actor == nil {
+		gateway := "gateway"
+		system = &gateway
+	}
+	_, e := tx.Exec(ctx, `INSERT INTO audit_logs(org_id,actor_user_id,actor_system,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,'ipsec_connection',$5,$6)`, org, actor, system, action, id.String(), metadata)
 	if e != nil {
 		return ErrConnectionUnavailable
 	}

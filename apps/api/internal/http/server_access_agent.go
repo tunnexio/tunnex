@@ -113,6 +113,8 @@ func (a *AgentChannel) terminalAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e = a.serverAccess.Attach(r.Context(), node.OrgID, node.ID, id, node.CertSerial, wrapped); e != nil {
+			// SMOKE-FIX-1 F16: the refusal is logged and stored on the session, never dropped.
+			a.serverAccess.AttachFailed(node.OrgID, id, e)
 			return
 		}
 		a.serverAccess.WaitChannel(id)

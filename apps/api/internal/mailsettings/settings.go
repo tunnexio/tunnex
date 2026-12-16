@@ -163,9 +163,19 @@ func prepare(old delivery.Config, in Update) (delivery.Config, error) {
 	if in.Port < 1 || in.Port > 65535 || in.Port == 465 {
 		return cfg, invalid("Use a STARTTLS port, usually 587. Implicit TLS on port 465 is not supported.")
 	}
-	address, err := mail.ParseAddress(cfg.From)
-	if err != nil || address.Address != cfg.From || strings.ContainsAny(cfg.From, "\r\n") {
-		return cfg, invalid("Enter a sender email address without a display name.")
+	// SMOKE-FIX-1 F9: an empty sender sends from the SMTP username when that is an email address.
+	if cfg.From != "" {
+		address, err := mail.ParseAddress(cfg.From)
+		if err != nil || address.Address != cfg.From || strings.ContainsAny(cfg.From, "\r\n") {
+			return cfg, invalid("Enter a sender email address without a display name.")
+		}
+	}
+	sender := delivery.SenderAddress(cfg)
+	if sender == "" {
+		return cfg, invalid("Enter a sender email address, or use an SMTP username that is an email address.")
+	}
+	if problem := delivery.SenderDomainProblem(sender); problem != "" {
+		return cfg, invalid(problem)
 	}
 	return cfg, nil
 }
@@ -259,8 +269,10 @@ func (s *Service) Test(ctx context.Context, actor uuid.UUID, email string, in Up
 	}
 	testCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err = s.send(testCtx, cfg, delivery.Message{To: email, Subject: "Tunnex email delivery test", Text: "Your SMTP server accepted a test requested from Tunnex Server Settings. This test does not change your saved email settings."}); err != nil {
-		return apierr.New(502, "smtp_test_failed", "The SMTP server did not accept the test. Check the host, STARTTLS port, sender and credentials. Saved settings were not changed.")
+	if err = s.send(testCtx, cfg, delivery.SMTPTestMessage(email)); err != nil {
+		// SMOKE-FIX-1 F10: say which step was refused, never the server's own text.
+		category, code := delivery.ClassifyFailure(err)
+		return apierr.New(502, "smtp_test_failed", delivery.FailureMessage(category, code))
 	}
 	return nil
 }

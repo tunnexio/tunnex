@@ -50,6 +50,10 @@ describe("D-a4 mode-enable confirm = pure function of the rule COUNT", () => {
     expect(c.body).toContain("3 allow rules");
     expect(c.body).not.toMatch(/no allow rules/i);
   });
+  it("reads as proper sentences (SMOKE-FIX-1 F6)", () => {
+    expect(modeEnableConfirm(1).body).toBe("Enforcing blocks all traffic except what your rules allow. You have 1 allow rule. Continue?");
+    expect(modeEnableConfirm(0).body).toBe("You have no allow rules. Enforcing blocks all traffic, including your own access, until you add rules. Continue?");
+  });
   it("singular vs plural", () => {
     expect(modeEnableConfirm(1).body).toContain("1 allow rule");
     expect(modeEnableConfirm(1).body).not.toContain("1 allow rules");
@@ -57,7 +61,7 @@ describe("D-a4 mode-enable confirm = pure function of the rule COUNT", () => {
   it("ZERO rules → the STRONG danger gate naming self-lockout", () => {
     const c = modeEnableConfirm(0);
     expect(c.danger).toBe(true);
-    expect(c.body).toMatch(/denies ALL traffic/i);
+    expect(c.body).toMatch(/blocks all traffic/i);
     expect(c.body).toMatch(/your own access/i);
   });
   it("never computes a blast radius (no device names / counts of affected devices)", () => {

@@ -637,7 +637,7 @@ describe("Settings — wiring: edition gating (destination: `license`)", () => {
       for (const tab of screen.getAllByRole("tab")) {
         fireEvent.click(tab);
         sawConfigure += screen.queryAllByRole("button", { name: /^Configure$/ }).length;
-        sawEnterpriseCopy += screen.queryAllByText(/Tunnex Enterprise|Enterprise feature/i).length;
+        sawEnterpriseCopy += screen.queryAllByText(/not included in your\s+current plan/i).length;
         // ⛔ DIRECTORY SYNC STAYS ABSENT in Community.
         expect(screen.queryByRole("button", { name: /Sync now/i })).toBeNull();
         expect(screen.queryByText(/sign-in are not in this deployment's plan/i)).toBeNull();

@@ -12,6 +12,7 @@ import (
 	"github.com/tunnexio/tunnex/packages/apptransport/terminalwire"
 	"golang.org/x/crypto/ssh"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -48,16 +49,30 @@ func Run(ctx context.Context, client *control.Client) {
 				mu.Unlock()
 				go func(a terminalwire.Assignment) {
 					defer func() { mu.Lock(); delete(active, a.ID); mu.Unlock() }()
-					result := classifyResult(execute(ctx, client, a))
+					err := execute(ctx, client, a)
+					result := classifyResult(err)
+					if result != "ok" {
+						// SMOKE-FIX-1 F16: every session that ends leaves a line on the gateway, with the step
+						// that failed and never the target's address or credentials. A plain stream end
+						// ("failed") is also how a session the person closed ends, so it is informational.
+						level := slog.LevelWarn
+						if result == "failed" {
+							level = slog.LevelInfo
+						}
+						slog.Log(context.Background(), level, "server_access_session_ended", "session_id", a.ID, "kind", a.Kind, "result", result, "stage", failureStage(err))
+					}
 					report, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					defer cancel()
-					client.TerminalRPC(report, "POST", "sessions/"+a.ID+"/status", map[string]string{"result": result}, nil)
+					if client.TerminalRPC(report, "POST", "sessions/"+a.ID+"/status", map[string]string{"result": result}, nil) != nil && strings.HasPrefix(result, "gateway_") {
+						// A control plane older than this gateway does not know the gateway_* results yet.
+						client.TerminalRPC(report, "POST", "sessions/"+a.ID+"/status", map[string]string{"result": "failed"}, nil)
+					}
 				}(a)
 			}
 		}
 	}
 }
-func execute(parent context.Context, client *control.Client, a terminalwire.Assignment) error {
+func execute(parent context.Context, client *control.Client, a terminalwire.Assignment) (err error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	_, key, e := ed25519.GenerateKey(rand.Reader)
@@ -71,18 +86,25 @@ func execute(parent context.Context, client *control.Client, a terminalwire.Assi
 	}
 	var m terminalwire.Material
 	if e = client.TerminalRPC(ctx, "POST", "sessions/"+a.ID+"/material", map[string]string{"public_key": string(ssh.MarshalAuthorizedKey(signer.PublicKey()))}, &m); e != nil {
-		return e
+		return stageError{"gateway_material_refused", "material", e}
 	}
 	ip, e := netip.ParseAddr(m.IP)
 	if e != nil || !ip.IsPrivate() || ip.Zone() != "" || ip.IsLoopback() || ip.IsLinkLocalUnicast() || m.SessionID != a.ID || m.Kind != a.Kind || m.Port < 1 || m.Port > 65535 || m.Account == "root" {
-		return errors.New("invalid terminal material")
+		return stageError{"gateway_material_refused", "material", errors.New("invalid terminal material")}
 	}
 	if !m.LeaseUntil.After(time.Now()) || m.LeaseUntil.After(time.Now().Add(5*time.Second)) || m.LeaseUntil.After(m.ExpiresAt) {
-		return errors.New("invalid terminal lease")
+		// Usually a clock difference between this gateway and the control plane larger than the lease.
+		return stageError{"gateway_lease_invalid", "lease", errors.New("invalid terminal lease")}
 	}
 	if e = client.TerminalDestination(ctx, ip); e != nil {
-		return e
+		return stageError{"gateway_destination_refused", "destination", e}
 	}
+	var leaseLost atomic.Bool
+	defer func() {
+		if leaseLost.Load() && !errors.As(err, new(stageError)) {
+			err = stageError{"gateway_lease_invalid", "lease_renewal", errors.New("lease lost")}
+		}
+	}()
 	var deadline atomic.Int64
 	deadline.Store(m.LeaseUntil.UnixNano())
 	go func() {
@@ -94,6 +116,7 @@ func execute(parent context.Context, client *control.Client, a terminalwire.Assi
 				return
 			case <-ticker.C:
 				if time.Now().UnixNano() >= deadline.Load() {
+					leaseLost.Store(true)
 					cancel()
 					return
 				}
@@ -110,6 +133,7 @@ func execute(parent context.Context, client *control.Client, a terminalwire.Assi
 			case <-ticker.C:
 				var lease terminalwire.Lease
 				if client.TerminalRPC(ctx, "POST", "sessions/"+a.ID+"/lease", nil, &lease) != nil || !lease.Until.After(time.Now()) || lease.Until.After(time.Now().Add(5*time.Second)) || lease.Until.After(m.ExpiresAt) {
+					leaseLost.Store(true)
 					cancel()
 					return
 				}
@@ -157,7 +181,7 @@ func execute(parent context.Context, client *control.Client, a terminalwire.Assi
 	}
 	channel, e := client.TerminalChannel(ctx, a.ID)
 	if e != nil {
-		return e
+		return stageError{"gateway_channel_failed", "channel", e}
 	}
 	defer channel.Close()
 	go func() { <-ctx.Done(); channel.Close() }()
@@ -234,9 +258,36 @@ var _ io.Writer = (*outputWriter)(nil)
 var errHostKeyMismatch = errors.New("host key mismatch")
 var errPTY = errors.New("PTY refused")
 
+// stageError marks a failure in one of the gateway's own steps (SMOKE-FIX-1 F16). Before it, a refused
+// channel to the control plane was a *net.OpError and was reported as "the gateway could not reach the
+// server", sending the operator to the wrong firewall.
+type stageError struct {
+	result string
+	stage  string
+	err    error
+}
+
+func (e stageError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e stageError) Unwrap() error { return e.err }
+
+func failureStage(err error) string {
+	var staged stageError
+	if errors.As(err, &staged) {
+		return staged.stage
+	}
+	if err == nil {
+		return ""
+	}
+	return "ssh"
+}
+
 func classifyResult(err error) string {
 	if err == nil {
 		return "ok"
+	}
+	var staged stageError
+	if errors.As(err, &staged) {
+		return staged.result
 	}
 	if errors.Is(err, errHostKeyMismatch) {
 		return "ssh_host_key_mismatch"
