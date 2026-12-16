@@ -282,20 +282,26 @@ export function LicenceCard({
           {status.grace_ends_at
             ? ` and its grace period ends ${status.grace_ends_at.slice(0, 10)}`
             : ""}
-          . Nothing has stopped, everything keeps working until then.
+          . Everything running keeps working. New devices and AI agents can
+          still be added. New gateways follow the free Community limit of{" "}
+          {ceiling(status.gateway_ceiling)}, and directory sync no longer adds
+          people (it still removes them). Renew the licence to enrol more.
         </p>
       )}
+      {/* ⭐ LIC-UX-1: an expired licence is never worse than Community. Say what still works first. */}
       {status?.state === "lapsed" && (
         <p className="mt-3 text-explainer text-warn">
-          The grace period has ended, so this deployment is back to Community
-          limits. Gateways and organizations already running are unaffected,
-          only enrolling new ones is.
+          The grace period has ended, so this deployment is on Community.
+          Everything already running keeps working, including SSO sign-in. New
+          devices and AI agents can still be added, and new gateways follow the
+          free Community limit of {ceiling(status.gateway_ceiling)}. Directory
+          sync no longer adds people, and still removes them.
         </p>
       )}
       {status?.state === "unlicensed" && (
         <p className="mt-3 text-explainer text-ink-tertiary">
           No licence installed. This is the complete product on one gateway and
-          one organization.
+          one organization, including SSO sign-in.
         </p>
       )}
       {status?.clock_went_backwards && (

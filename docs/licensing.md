@@ -1,27 +1,30 @@
-# Tunnex licensing — what you get, and what happens if a licence lapses
+# Tunnex licensing — what you get, and what happens if a licence expires
 
-⚠ **STATUS: THIS DESCRIBES THE MODEL. THE LICENCE MECHANISM IS NOT BUILT YET** (S12.1). Today every
-deployment behaves as though fully licensed. This page exists so the behaviour is known *before* it ships —
-particularly [the SSO consequence](#if-your-licence-lapses-and-you-use-sso-read-this-first), which is the
-one an operator must not meet for the first time on the day it happens.
+One binary. A signed licence key decides the plan at runtime; no key means Community. Updated by LIC-UX-1
+([decisions](LIC-UX-1-decisions.md)): SSO sign-in is in every plan, and an expired licence is never worse
+than Community.
 
 ---
 
-## The two tiers
+## The plans
 
-| | Community | Enterprise |
-| --- | --- | --- |
-| **Gateways** | 1 | per band, below |
-| **Organizations** | 1 | unlimited |
-| **Users · devices · AI agents** | **unlimited** | **unlimited** |
+| | Community | Trial | Starter | Growth | Scale |
+| --- | --- | --- | --- | --- | --- |
+| **Gateways** | 1 | 2 | up to 5 | up to 20 | unlimited |
+| **Organizations** | 1 | 1 | unlimited | unlimited | unlimited |
+| **Users · devices · AI agents** | unlimited | unlimited | unlimited | unlimited | unlimited |
+| **SSO sign-in** (Google, Microsoft Entra ID, Okta, OpenID Connect) | yes | yes | yes | yes | yes |
+| **Directory sync** (Microsoft Entra ID, Google Workspace, Okta) | no | yes | yes | yes | yes |
 
 **Community is the whole product on one gateway** — WireGuard and OpenVPN, the desktop client and CLI,
 full-tunnel with kill-switch, the complete Zero Trust policy engine, device posture, device approval, AI
-agents, Kubernetes, local auth with MFA, Access Events, the audit log with a
-retain-Forever default and optional organization-admin retention controls, backup/restore.
+agents, Kubernetes, local auth with MFA, **SSO sign-in with accounts created on first sign-in**, Access
+Events, the audit log with a retain-Forever default and optional organization-admin retention controls,
+backup/restore.
 
-**Enterprise adds:** more gateways · more organizations · SSO (Google, Microsoft Entra) · IdP directory
-sync (Microsoft Entra) · support with an SLA.
+**Paid plans add:** more gateways · more organizations · directory sync · browser App Access · FQDN
+resources · Kubernetes cluster scopes · agent just-in-time access (Scale) · support with an SLA. The trial
+carries the Starter set with 2 gateways and 1 organization.
 
 ### Bands
 
@@ -34,17 +37,23 @@ sync (Microsoft Entra) · support with an SLA.
 **We do not count users or devices.** A 100-person company and a 1,000-person company on the same number of
 gateways pay the same. The bill is a function of how many places you run, not how many people you employ.
 
+**The gateway count is every gateway enrolled on the deployment, across all organizations.** A standby
+(failover) gateway is a gateway and counts. The limit applies when a gateway is **enrolled**, never to one
+already running.
+
 ---
 
-## What happens when a licence expires
+## What happens when a licence or trial expires
 
 **Nothing stops when your licence expires.** There is no cliff, and no moment at which your VPN goes down.
+And an expired licence is **never worse than having no licence at all**: you can always do at least what
+Community can.
 
 | | what changes |
 | --- | --- |
-| **On expiry** | Nothing. A warning appears in the console |
-| **For 90 days after** | Everything keeps working. You cannot **add** a gateway or an organization |
-| **After 90 days** | SSO stops. Directory sync stops **adding** members — see below |
+| **On expiry** | A notice appears in the console. Everything running keeps working. Directory sync stops **adding** members and keeps removing them — see below |
+| **For 90 days after** | Paid capabilities keep working. New devices and AI agents can still be added with no limit. New gateways follow the free Community limit: one can be enrolled only while fewer than 1 is enrolled |
+| **After 90 days** | The deployment runs on Community. SSO sign-in keeps working, including for people signing in for the first time |
 
 **Three things never happen, at any point:**
 
@@ -53,15 +62,20 @@ gateways pay the same. The bill is a function of how many places you run, not ho
 - **Running gateways are never stopped.** The limit applies when you **enrol** a gateway, never to one
   already running.
 
-So a customer on Starter with five gateways whose licence lapses **keeps all five**, along with
-site-to-site, cross-site DNS and gateway failover. They simply cannot add a sixth. **A fleet that is
-already built stays built.**
+So a customer on Starter with five gateways whose licence expires **keeps all five**, along with
+site-to-site, cross-site DNS and gateway failover. They can keep adding devices and AI agents. They cannot
+enrol a sixth gateway, because five is already above Community's one. **A fleet that is already built stays
+built.** A trial that expires with no gateway enrolled can still enrol one, exactly as Community can.
 
-### Directory sync after grace: additions stop, removals do not
+⚠ **Organizations:** during the 90-day grace an expired licence still allows creating organizations under its
+plan's limit; after the grace period the Community limit of one organization applies to new ones. Existing
+organizations are never removed.
 
-If you use Microsoft Entra directory sync, after the grace period **new members are no longer added from
-your directory** — but **removals are still applied.** Someone removed or disabled in your directory still
-loses access here.
+### Directory sync after expiry: additions stop, removals do not
+
+If you use directory sync, once the licence is no longer valid **new members are no longer added from your
+directory** — but **removals are still applied.** Someone removed or disabled in your directory still loses
+access here.
 
 This is deliberate. **A licence may stop granting access; it must never stop removing it.** Your deployment
 keeps contacting your directory for exactly this reason, and the console will say so.
@@ -69,50 +83,25 @@ keeps contacting your directory for exactly this reason, and the console will sa
 ⚠ **If you see "directory sync is partially licensed", that is not an error and nothing is broken.** Do not
 disconnect or re-enter the credential to "fix" it — doing so is what would stop the removals.
 
----
+### SSO after expiry
 
-## If your licence lapses and you use SSO, read this first
-
-⛔ **This is the one lapse consequence that creates work for every person in your organization on the same
-day. Plan for it before it happens.**
-
-**Users who have only ever signed in through SSO do not have a password.** When they were first seen, an
-account was created for them with no password set — there was never a reason for one. That is normal and
-correct while SSO is working.
-
-**When SSO stops at the end of the grace period, those users cannot sign in, because they have no password
-to sign in with.**
-
-**They are not locked out permanently.** Each can use **Forgot password** to set one, and it works
-regardless of whether they ever had a password before.
-
-**But:**
-
-> ⛔ **EVERY SSO-ONLY USER MUST COMPLETE A PASSWORD RESET, AND THEY WILL ALL NEED TO DO IT AT ONCE.**
-> **Password reset is delivered by email, so this only works if your deployment's email delivery is
-> working.**
-
-For a fifty-person organization, that is fifty password resets on one day, all depending on your SMTP
-configuration being correct at that moment.
-
-**What to do about it, in order of preference:**
-
-1. **Renew before the grace period ends.** This is the whole problem, avoided.
-2. **If you are letting it lapse deliberately**, verify email delivery works *first*, then ask people to set
-   a password **while SSO is still working** — they can do it any time from Forgot password, and it takes
-   the event off the critical day.
-3. **If it has already happened**, check email delivery before anything else. Every remedy depends on it.
-
-⚠ **Administrators are users too.** If every administrator in your organization is SSO-only, they are in
-this group as well — verify at least one administrator can sign in with a password before the grace period
-ends.
+**Nothing changes.** SSO sign-in is part of Community, so it keeps working after any expiry, including
+creating accounts for people who sign in for the first time. (Before LIC-UX-1 SSO stopped at the end of the
+grace period and every SSO-only user had to reset a password; that no longer happens.)
 
 ---
 
 ## Community forever is a supported way to use Tunnex
 
 **Staying on Community is not a degraded state and it is not a trial that ran out.** One gateway, unlimited
-users, unlimited devices, the full policy engine, indefinitely.
+users, unlimited devices, the full policy engine, SSO sign-in, indefinitely.
 
-The usual reason to move to Enterprise is a **second site** or wanting a **standby gateway** — not a feature
-you have been locked out of.
+The usual reason to move to a paid plan is a **second site**, a **standby gateway** or **directory sync** —
+not a feature you have been locked out of.
+
+⚠ ⛔ **THE COMPETITOR CLAIMS ARE UNVERIFIED AND MUST NOT BE PUBLISHED AS THEY STAND.** Source: Tailscale and
+Twingate public pricing pages, **read the week of 2026-08-06, not captured**. Vendor pricing changes without
+notice and a stale competitor claim in a sales deck is a correction someone else gets to make in public.
+**Before this appears in any outward-facing material: re-read both pages, record the date and the tier
+names, and keep a screenshot.** The *structural* claim — that they price per seat and we do not — is the
+durable half; the specific tiers are the perishable half.

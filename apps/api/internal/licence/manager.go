@@ -2,6 +2,7 @@ package licence
 
 import (
 	"crypto/ed25519"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -11,8 +12,8 @@ import (
 //
 // ⛔ AN ABSENT LICENCE IS COMMUNITY, NOT A REFUSAL (founder-ruled). A deployment that upgrades into this
 // code must not lose anything it can keep under Community: one gateway, one org, the complete Zero Trust
-// engine. What it loses is SSO, IdP sync, and the ability to enrol a SECOND gateway or org — and it must
-// SAY so rather than fail silently.
+// engine, SSO sign-in (LIC-UX-1). What it loses is IdP directory sync and the ability to enrol a SECOND
+// gateway or org — and it must SAY so rather than fail silently.
 //
 // ⭐ THE ZERO VALUE IS USABLE AND MEANS COMMUNITY. That is the fail-open default, and it exists in the same
 // commit as the reader on purpose: the moment a capability starts asking a real question there must never
@@ -37,6 +38,12 @@ type Manager struct {
 	storeErr error  // the store could not be read — the last good verdict is being served
 	rejected string // a key IS stored and does not verify — Community is being served on purpose
 	logger   *slog.Logger
+
+	// withheld is TEST-ONLY: features NewTestManagerWithout removes from whatever the tier grants, so a
+	// seam can still be proven to refuse after its feature moved into every tier (LIC-UX-1 moved SSO into
+	// Community, and no real tier lacks it any more). ⛔ Always nil in production: nothing outside
+	// testsupport.go writes it, and Install never touches it.
+	withheld map[Feature]bool
 }
 
 // State is where a deployment sits on the degradation ladder.
@@ -144,7 +151,31 @@ func (m *Manager) Evaluate(now time.Time) Status {
 // ⚠ NEVER `if edition == "enterprise"`. This reads the ONE map, so moving a feature between tiers stays a
 // one-line change.
 func (m *Manager) Has(f Feature, now time.Time) bool {
+	if m != nil && m.withheld[f] {
+		return false
+	}
 	return Has(m.Evaluate(now).Tier, f)
+}
+
+// EnrolmentTier is the tier whose LIMITS apply to anything newly created right now (LIC-UX-1).
+//
+// ⛔ WHILE THE KEY IS VALID, IT IS THE KEY'S TIER. ONCE IT HAS EXPIRED — IN GRACE OR LAPSED — IT IS
+// COMMUNITY. Never lower than Community, and never the expired tier.
+//
+// ⚠ THIS IS ONLY ABOUT ENROLMENT LIMITS, NOT FEATURES. During grace Evaluate still reports the paid tier and
+// every paid capability keeps working; what an expired key no longer buys is GROWTH beyond what anyone may
+// run forever with no key at all. That is docs/laws.md's create-time law applied to expiry: a temporary
+// grant must not keep producing permanent things after it has ended — and an expired licence must never
+// produce FEWER than no licence (before LIC-UX-1 it refused every device, agent and gateway, so a customer
+// who took a trial ended up worse off than one who never did).
+func (m *Manager) EnrolmentTier(now time.Time) Tier {
+	st := m.Evaluate(now)
+	switch st.State {
+	case StateExpired, StateLapsed:
+		return TierCommunity
+	default:
+		return st.Tier
+	}
 }
 
 // GatewayCeilingNow is the number of gateways this deployment may ENROL. nil means unlimited.
@@ -176,13 +207,14 @@ func (m *Manager) GatewayCeilingNow(now time.Time) *int {
 	m.mu.RLock()
 	c := m.claims
 	m.mu.RUnlock()
-	st := m.Evaluate(now)
-	// ⚠ ONLY WHILE THE LICENCE STILL GRANTS ITS TIER. Once lapsed, Evaluate falls to Community and the
-	// signed ceiling goes with it — a contract that has expired is not a contract.
-	if c != nil && c.Gateways != nil && st.Tier != TierCommunity {
+	tier := m.EnrolmentTier(now)
+	// ⚠ ONLY WHILE THE LICENCE IS VALID. Once it has expired (LIC-UX-1: in grace as well as lapsed) the
+	// enrolment tier is Community and the signed ceiling goes with it — a contract that has expired is not
+	// a contract.
+	if c != nil && c.Gateways != nil && tier != TierCommunity {
 		return c.Gateways
 	}
-	ceil, _ := GatewayCeilingFor(st.Tier)
+	ceil, _ := GatewayCeilingFor(tier)
 	return ceil
 }
 
@@ -192,36 +224,42 @@ func (m *Manager) OrgCeilingNow(now time.Time) *int {
 	return c
 }
 
-// AllowsNewPrincipals reports whether a new principal — a device, an agent, a gateway — may be enrolled.
+// AllowsNewPrincipals reports whether a new device or AI agent may be created. ⭐ ALWAYS YES (LIC-UX-1).
 //
-// ⛔ THIS IS THE GRACE LADDER'S TEETH, AND IT IS THE ONLY THING GRACE CHANGES.
+// ⛔ AN EXPIRED LICENCE IS NEVER WORSE THAN NO LICENCE. Community has no device or agent limit, so neither
+// does an expired or lapsed key. Until LIC-UX-1 this answered NO from the first second after expiry, and
+// a customer whose trial ended could not add a laptop that a keyless install could add freely.
 //
-//	valid    → yes
-//	expired  → NO. Everything already enrolled keeps working; nothing stops. What stops is GROWTH.
-//	lapsed   → NO.
+// ⚠ GATEWAYS ARE NOT ASKED HERE. They have a count, and after expiry that count is Community's ceiling —
+// see EnrolmentTier and nodes.checkGatewayCeiling. A blanket refusal beside the ceiling would make an
+// expired licence worse than Community again, which is the defect this replaced.
 //
-// ⚠ THAT IS THE WHOLE DISTINCTION THE MODEL RESTS ON: a limit that blocks a new principal blocks GROWTH,
-// and a limit that stops a running one blocks WORK. Grace refuses the first and never the second — a
-// running VPN never stops, and no human already connected is ever disconnected by a licence state.
+// The function is kept as the one named seam the device service asks, so a future ruling is one place.
 func (m *Manager) AllowsNewPrincipals(now time.Time) bool {
-	switch m.Evaluate(now).State {
-	case StateExpired, StateLapsed:
-		return false
-	default:
-		return true
-	}
+	_ = m.Evaluate(now) // the store read-through still runs, as it did when this answered per state
+	return true
 }
 
-// NewPrincipalRefusal is what an operator reads when grace has begun.
+// NewPrincipalRefusal is the expiry notice an operator reads when a NEW GATEWAY is refused because the
+// licence has expired and the deployment is at Community's gateway limit. The caller adds the count.
 //
-// ⭐ It says what still works before it says what does not, because the first thing an operator needs is
-// to know their fleet is fine.
+// ⭐ It says what still works before it says what changed, because the first thing an operator needs is to
+// know their fleet is fine — and, since LIC-UX-1, that devices and agents can still be added.
 func (m *Manager) NewPrincipalRefusal(now time.Time) string {
 	st := m.Evaluate(now)
 	when := ""
 	if !st.ExpiresAt.IsZero() {
 		when = " on " + st.ExpiresAt.Format("2 January 2006")
 	}
-	return "This licence expired" + when + ". Everything already enrolled keeps working and nothing has " +
-		"stopped, but new devices, agents and gateways cannot be enrolled until it is renewed."
+	n := 1
+	if c, _ := GatewayCeilingFor(TierCommunity); c != nil {
+		n = *c
+	}
+	unit := "gateways"
+	if n == 1 {
+		unit = "gateway"
+	}
+	return fmt.Sprintf("This licence expired%s. Everything already enrolled keeps working and nothing has "+
+		"stopped. New devices and AI agents can still be added. New gateways now follow the free Community "+
+		"limit of %d %s across the whole deployment. Renew the licence to enrol more.", when, n, unit)
 }

@@ -231,6 +231,24 @@ function SettingsWorkspace() {
 
   useEffect(() => { if (currentOrg && org?.id === currentOrg.id) setOrg(currentOrg); }, [currentOrg]);
 
+  // ⭐ LIC-UX-1: SSO SIGN-IN IS IN EVERY PLAN, COMMUNITY INCLUDED, so its surfaces follow the licence's
+  // `features` list ("sso") — not `meta.edition`, which reports "open" for Community and would keep SSO
+  // hidden from exactly the deployments that now have it. Directory sync keeps its own gate.
+  //
+  // ⚠ null while unknown (render nothing yet). A failed licence read shows the SSO surfaces: the server
+  // still decides, and a refusal there renders its own "not in your plan" card rather than hiding a feature
+  // the deployment almost certainly has.
+  const ssoLicence = useLicenceResource();
+  const [ssoIncluded, setSsoIncluded] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void (ssoLicence ? ssoLicence.read() : loadOne(() => api.GET("/api/v1/license"))).then((result) => {
+      if (cancelled) return;
+      setSsoIncluded(result.ok && Array.isArray(result.data.features) ? result.data.features.includes("sso") : true);
+    });
+    return () => { cancelled = true; };
+  }, [ssoLicence]);
+
   const appAccessRoles = useMemo(() => {
     const member = members?.find(row => row.user_id === myId && row.status === "active");
     if (!member || !HUMAN_ROLES.includes(member.role) || (member.roles !== undefined && (!Array.isArray(member.roles) || member.roles.some(role => !HUMAN_ROLES.includes(role))))) return [];
@@ -470,14 +488,14 @@ function SettingsWorkspace() {
               key={`link-${org.id}`}
               orgId={org.id}
               connectionsPanel={
-                members === null || meta === null
+                members === null || ssoIncluded === null
                   ? undefined
-                  : (isAdmin || can(myRoles, "mfa:view")) && meta.edition === "enterprise"
+                  : (isAdmin || can(myRoles, "mfa:view")) && ssoIncluded
               }
             />
           )}
 
-            {org && isAdmin && meta?.edition === "enterprise" && (
+            {org && isAdmin && ssoIncluded === true && (
               <><SsoSettings orgId={org.id} canEdit={emailVerified} publicBaseUrl={meta?.public_base_url} />
               <SsoConnections key={org.id} orgId={org.id} canEdit={emailVerified} publicBaseUrl={meta?.public_base_url} /></>
             )}
@@ -488,12 +506,13 @@ function SettingsWorkspace() {
                 <SettingValue>Read only</SettingValue>
               </SettingRow>
             )}
-            {org && !isAdmin && can(myRoles, "mfa:view") && meta?.edition === "enterprise" && (
+            {org && !isAdmin && can(myRoles, "mfa:view") && ssoIncluded === true && (
               <SsoConnections key={`view-${org.id}`} orgId={org.id} canEdit={false} publicBaseUrl={meta?.public_base_url} />
             )}
-            {/* SSO-UX-1 D21: without a licence, what was configured is still shown and can be turned
-                off or removed. It renders nothing where nothing was ever configured. */}
-            {org && isAdmin && meta && meta.edition !== "enterprise" && (
+            {/* SSO-UX-1 D21: without the SSO entitlement, what was configured is still shown and can be
+                turned off or removed. It renders nothing where nothing was ever configured. LIC-UX-1: every
+                plan includes SSO today, so this shows only if SSO is ever moved back to a paid plan. */}
+            {org && isAdmin && meta && ssoIncluded === false && (
               <UnlicensedSso
                 key={`unlicensed-${org.id}`}
                 orgId={org.id}
@@ -501,10 +520,10 @@ function SettingsWorkspace() {
                 publicBaseUrl={meta.public_base_url}
               />
             )}
-            {org && isAdmin && meta?.edition !== "enterprise" && (
+            {org && isAdmin && ssoIncluded === false && (
               <SettingRow
                 label="Single sign-on"
-                description="Google, Microsoft, Okta and OpenID Connect sign-in require an Enterprise plan."
+                description="Google, Microsoft, Okta and OpenID Connect sign-in are not in this deployment's plan."
               >
                 <SettingValue>Not in current plan</SettingValue>
               </SettingRow>
@@ -2341,8 +2360,8 @@ function SsoSettings({ orgId, canEdit, publicBaseUrl }: { orgId: string; canEdit
 }
 
 /**
- * SSO-UX-1 D21: company sign-in on a deployment whose licence does not cover it (`meta.edition` is not
- * "enterprise", which the server derives from the licence).
+ * SSO-UX-1 D21: company sign-in on a deployment whose licence does not cover it (the licence's `features`
+ * do not list "sso"). LIC-UX-1: every plan includes SSO today, so this is reached only if SSO moves back.
  *
  * A licence may stop granting; it must never stop an administrator from reducing who can sign in. So
  * what was configured is shown, with one notice, and can be turned off and removed. Nothing that adds
@@ -2814,8 +2833,8 @@ export function SsoProvider({
           <span className="text-xs text-slate-500">not in your plan</span>
         </div>
         <p className="mt-2 text-xs text-slate-400">
-          {providerName} SSO is a paid Tunnex capability and this deployment's
-          licence does not include it. Existing sign-ins are unaffected.
+          {providerName} SSO is not in this deployment's plan. Existing
+          sign-ins are unaffected.
         </p>
         {/* SSO-UX-1 D14: the page selects a section by `?section=`, as the rail does; `#licence` did nothing. */}
         <a

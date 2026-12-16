@@ -24,7 +24,11 @@ import (
 // `license:manage`, named per capability and deliberately not a reuse of `org:update` — an admin who can
 // rename an org must not thereby change the commercial entitlement of the whole box.
 
-func licenceStatusBody(st licence.Status, h licence.StoreHealth) api.LicenseStatus {
+// ⛔ `enrol` IS THE ENROLMENT TIER (licence.Manager.EnrolmentTier), AND THE GATEWAY CEILING COMES FROM IT, NOT
+// FROM st.Tier. During grace st.Tier is still the paid tier (features keep working) while enrolment already
+// follows Community (LIC-UX-1). Serving st.Tier's ceiling showed "20" to an expired Growth deployment that
+// the server would refuse at 1 — the UI-number-is-not-the-enforced-number defect the count below names.
+func licenceStatusBody(st licence.Status, enrol licence.Tier, h licence.StoreHealth) api.LicenseStatus {
 	feats := []string{}
 	for _, f := range licence.AllFeatures() {
 		if licence.Has(st.Tier, f) {
@@ -50,7 +54,7 @@ func licenceStatusBody(st licence.Status, h licence.StoreHealth) api.LicenseStat
 	if h.Detail != "" {
 		body.StoreDetail = &h.Detail
 	}
-	if c, _ := licence.GatewayCeilingFor(st.Tier); c != nil {
+	if c, _ := licence.GatewayCeilingFor(enrol); c != nil {
 		body.GatewayCeiling = c
 	}
 	if c, _ := licence.OrgCeilingFor(st.Tier); c != nil {
@@ -91,8 +95,9 @@ func (s apiServer) GetLicense(ctx context.Context, req api.GetLicenseRequestObje
 	if _, err := requireVerifiedUser(ctx); err != nil {
 		return nil, err
 	}
-	st := s.licence.Evaluate(time.Now())
-	body := licenceStatusBody(st, s.licence.StoreStatus())
+	now := time.Now()
+	st := s.licence.Evaluate(now)
+	body := licenceStatusBody(st, s.licence.EnrolmentTier(now), s.licence.StoreStatus())
 	// ⛔ THE NUMERATOR MUST COME FROM THE SAME PLACE THE CEILING IS ENFORCED. The nav badge built its
 	// fraction from the CURRENT ORG's gateway list over the DEPLOYMENT's ceiling — so a newly created
 	// organization showed "0 / 5" while the deployment was full and the next enrolment was already
@@ -150,7 +155,8 @@ func (s apiServer) InstallLicense(ctx context.Context, req api.InstallLicenseReq
 		return nil, apierr.BadRequest("license_rejected", licenceRefusal(res.Reason))
 	}
 
-	st := s.licence.Evaluate(time.Now())
+	now := time.Now()
+	st := s.licence.Evaluate(now)
 	// ⛔ AUDITED. Installing a licence changes what the whole deployment may do; it belongs in the record
 	// beside org deletion. The KEY ITSELF IS NEVER LOGGED — the licence id and tier identify it without
 	// putting a credential in an audit row.
@@ -166,7 +172,7 @@ func (s apiServer) InstallLicense(ctx context.Context, req api.InstallLicenseReq
 	}
 
 	return api.InstallLicense200JSONResponse{
-		Body:    licenceStatusBody(st, s.licence.StoreStatus()),
+		Body:    licenceStatusBody(st, s.licence.EnrolmentTier(now), s.licence.StoreStatus()),
 		Headers: api.InstallLicense200ResponseHeaders{XRequestId: middleware.GetReqID(ctx)},
 	}, nil
 }

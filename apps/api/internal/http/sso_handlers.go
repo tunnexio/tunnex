@@ -74,13 +74,9 @@ func editionRequired() error {
 // need support to get back in. That is the same shape as the IdP-sync ruling one section over: a licence
 // may stop GRANTING, it must never stop what people already depend on.
 //
-// ⚠ AND IT STILL ENFORCES, which is the part that is easy to doubt. A deployment with no licence cannot
-// configure SSO AT ALL, so there is no config for the login path to use and no one to log in — enforcement
-// is complete for every new deployment. What survives an expiry is only what was already paid for and set
-// up, which is the create-time rule this whole model rests on.
-//
-// ⚠ SURFACED AS A FORK, NOT SETTLED: the alternative reading of "gated capabilities stop" is that SSO
-// login stops too, at the cost of the lockout above. Recorded here so the choice is visible at the seam.
+// ⭐ LIC-UX-1: SSO IS IN EVERY TIER, COMMUNITY INCLUDED, SO TODAY THIS ALWAYS PASSES. The seam is kept,
+// keyed on FeatSSO, so moving SSO back to a paid tier is one line in licence.tierFeatures and every
+// surface below follows. Directory sync is a separate feature (FeatIdpSync) and stays paid.
 //
 // ⭐ SSO-UX-1 D21, THE SAME RULE APPLIED TO TURNING THINGS OFF. The gate is on what ADDS: saving or
 // changing a configuration or a connection, enabling, testing, claiming a domain. It is not on what

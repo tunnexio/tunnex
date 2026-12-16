@@ -16,6 +16,8 @@ import { useOrg } from "./useOrg";
 
 export type GatewayLicence = {
   tier: string;
+  /** LIC-UX-1: an expired or lapsed licence enrols gateways at Community's ceiling; the notice says so. */
+  state?: string;
   gateway_ceiling?: number | null;
   gateways_in_use?: number;
 };

@@ -180,9 +180,13 @@ LicenceCard copy.
   more organizations (Starter and up), and **directory sync** (Microsoft Entra ID, Google Workspace, Okta).
 - **When a licence or trial expires:** nothing stops. Every gateway, device and agent keeps working. You can
   still add devices and AI agents with no limit. New gateways follow the free Community limit: you can
-  enrol one only while fewer than 1 gateway is enrolled. Renew to enrol more.
+  enrol one only while fewer than 1 gateway is enrolled (counted across the whole deployment). Renew to
+  enrol more. Directory sync stops adding members from the day of expiry and keeps removing them (unchanged
+  behaviour, `idpsync.Service.mayProvision` needs a valid key).
+- **During the 90-day grace:** paid capabilities (App Access, FQDN resources, Kubernetes cluster scopes,
+  more organizations) keep working as before.
 - **After the 90-day grace:** the deployment runs on Community. SSO sign-in keeps working and still adds new
-  people. Directory sync stops adding members and keeps removing them.
+  people on first sign-in.
 - **A standby (failover) gateway counts as a gateway.** Do not claim otherwise.
 - Remove the "if your licence lapses and you use SSO, every SSO-only user must reset a password" warning:
   SSO no longer stops.

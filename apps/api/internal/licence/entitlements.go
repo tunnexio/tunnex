@@ -22,7 +22,9 @@ const (
 	FeatMultiGateway Feature = "multi_gateway"
 	// FeatMultiOrg — more than one organization.
 	FeatMultiOrg Feature = "multi_org"
-	// FeatSSO — SSO/OIDC login (Google, Microsoft Entra).
+	// FeatSSO — SSO/OIDC sign-in (Google, Microsoft Entra ID, Okta, generic OpenID Connect), including JIT
+	// account creation on first sign-in and domain auto-join. ⭐ IN EVERY TIER SINCE LIC-UX-1, Community
+	// included. Kept as a named feature so the seams that read it stay, and moving it back is one line.
 	FeatSSO Feature = "sso"
 	// FeatIdpSync — IdP directory sync. ⚠ Its DEPROVISION half is not gated: a licence may stop granting
 	// access, it must never stop removing it.
@@ -48,6 +50,9 @@ const (
 )
 
 // GatewayCeiling is the number of gateways a tier may ENROL. nil means unlimited.
+//
+// ⚠ AFTER A KEY EXPIRES (in grace or lapsed) THE ENROLMENT CEILING IS COMMUNITY'S, never the expired
+// tier's and never lower — see Manager.EnrolmentTier (LIC-UX-1).
 //
 // ⛔ CHECKED AT ENROLMENT ONLY. A running gateway is never stopped — which is why the trial ceiling is 2 and
 // not 20: a temporary grant of a create-time limit is a permanent grant of everything created under it
@@ -84,21 +89,25 @@ var orgCeiling = map[Tier]*int{
 // ⭐ THE MAP. Moving a feature between tiers is one line.
 //
 // ⚠ COMMUNITY IS DELIBERATELY GENEROUS AND THAT IS THE STRATEGY, NOT AN OVERSIGHT: the complete Zero Trust
-// engine, AI agents, Kubernetes, OpenVPN, posture, approval, MFA enforcement, Access Events and the
-// full-retention audit log are all free. The moat is Community's generosity, not Enterprise's length —
-// a thinner Community loses to NetBird, whose self-hosted edition is free with unlimited users.
+// engine, AI agents, Kubernetes, OpenVPN, posture, approval, MFA enforcement, Access Events, the
+// full-retention audit log and — since LIC-UX-1 — SSO sign-in are all free. The moat is Community's
+// generosity, not Enterprise's length — a thinner Community loses to NetBird, whose self-hosted edition is
+// free with unlimited users.
 var tierFeatures = map[Tier]map[Feature]bool{
-	TierCommunity: {},
-	// ⛔ THE TRIAL CARRIES SSO AND DIRECTORY SYNC (founder-ruled). A trial exists to answer "does this
-	// work for us", and for an enterprise buyer that question IS SSO. Without it the trial could not
-	// configure Google or Entra at all, so the one capability most likely to decide the purchase was the
-	// one thing the evaluation could not test.
+	// ⭐ SSO SIGN-IN IS COMMUNITY (LIC-UX-1, founder-approved): Google, Microsoft Entra ID, Okta and generic
+	// OpenID Connect, with JIT accounts and domain auto-join. DIRECTORY SYNC (FeatIdpSync) IS NOT — scheduled
+	// group and user sync stays a trial and paid capability. See docs/LIC-UX-1-decisions.md D3.
+	TierCommunity: {FeatSSO: true},
+	// ⛔ THE TRIAL CARRIES DIRECTORY SYNC (founder-ruled). A trial exists to answer "does this work for us",
+	// and for an enterprise buyer that question includes their directory. (It carried SSO for the same
+	// reason; SSO is now in every tier, so that part needs no argument.)
 	//
-	// ⚠ AND IT IS BOUNDED, BECAUSE THIS IS A CREATE-TIME GRANT. SSO LOGIN is deliberately never gated (a
-	// licence state must never lock a human out — see requireSSOAdmin), so handing the trial SSO would
-	// otherwise buy PERMANENT free SSO for anyone who takes one: the trial-band law, exactly. What stops
-	// at lapse is everything that ONBOARDS SOMEBODY NEW — JIT provisioning and domain-capture auto-join —
-	// so the free-forever surface is capped at the humans who already existed during the trial.
+	// ⚠ AND THE REST OF THE TRIAL IS BOUNDED, BECAUSE IT IS A CREATE-TIME GRANT (docs/laws.md, the trial-band
+	// law): whatever is created under it survives it. Its gateway band is 2 for that reason, and directory
+	// sync stops ADDING people the moment the trial is no longer valid (idpsync.Service.mayProvision) while
+	// it never stops removing them. ⚠ The old reasoning here — "SSO admission (JIT, domain auto-join) lapses
+	// with the trial so free SSO is capped" — no longer applies: SSO is free, so nothing about it needs
+	// capping.
 	TierTrial:   {FeatAppAccess: true, FeatMultiGateway: true, FeatSSO: true, FeatIdpSync: true, FeatFQDNResources: true, FeatK8sClusterScopes: true},
 	TierStarter: {FeatAppAccess: true, FeatMultiGateway: true, FeatMultiOrg: true, FeatSSO: true, FeatIdpSync: true, FeatFQDNResources: true, FeatK8sClusterScopes: true},
 	TierGrowth:  {FeatAppAccess: true, FeatMultiGateway: true, FeatMultiOrg: true, FeatSSO: true, FeatIdpSync: true, FeatFQDNResources: true, FeatK8sClusterScopes: true},
