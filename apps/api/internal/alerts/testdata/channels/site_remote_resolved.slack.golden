@@ -57,18 +57,18 @@
     {
       "text": {
         "emoji": false,
-        "text": "Site Pune can reach other sites again",
+        "text": "Site Pune can reach Mumbai again",
         "type": "plain_text"
       },
       "type": "header"
     },
     {
       "text": {
-        "text": "The site-to-site link from this site is up again. No action is needed.",
+        "text": "The site-to-site link to Mumbai is up again. No action is needed.",
         "type": "mrkdwn"
       },
       "type": "section"
     }
   ],
-  "text": "[Resolved] Site Pune can reach other sites again · Acme"
+  "text": "[Resolved] Site Pune can reach Mumbai again · Acme"
 }

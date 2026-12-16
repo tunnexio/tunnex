@@ -204,10 +204,41 @@ func TestGatewaySiteEventsNeverReportAHealthySiteAsDown(t *testing.T) {
 		t.Fatalf("missing Network B down: %#v", events)
 	}
 	e, ok := bySubject["Site Network A cannot reach Network B: no gateway is online there"]
-	if !ok || e.Severity != SeverityWarning || e.Key != EventSiteLinkDown || e.DedupKey != "site:"+siteA.String()+":remote-link-down" {
+	if !ok || e.Severity != SeverityWarning || e.Key != EventSiteLinkDown || e.DedupKey != "site:"+siteA.String()+":remote-link-down" || e.Fields["unreachable_sites"] != "Network B" {
 		t.Fatalf("missing Network A link consequence: %#v", events)
 	}
 	if len(events) != 3 {
 		t.Fatalf("events = %d, want 3: %#v", len(events), events)
+	}
+}
+
+// ALERT-UX-2 D6 (live on v0.1.67): the link verdict arrived while gw-b was still inside its offline window,
+// so no site was known to be down and healthy Network A was raised as CRITICAL. A site whose own gateway
+// reports is a consequence: always a warning, named once the silent site is known.
+func TestSiteLinkBeforeTheSilentGatewayIsOfflineIsAWarning(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 15, 45, 0, 0, time.UTC)
+	orgID, siteA, siteB := uuid.New(), uuid.New(), uuid.New()
+	gwA, gwB := uuid.New(), uuid.New()
+	rows := []sqlc.Node{
+		{ID: gwA, OrgID: orgID, Name: "gw-a", Status: "active", SiteID: pgtype.UUID{Bytes: siteA, Valid: true}, LastSeenAt: pgtype.Timestamptz{Time: now, Valid: true}},
+		// Silent for 45 s: the handshake stall is already seen, the 60 s offline window not yet crossed.
+		{ID: gwB, OrgID: orgID, Name: "gw-b", Status: "active", SiteID: pgtype.UUID{Bytes: siteB, Valid: true}, LastSeenAt: pgtype.Timestamptz{Time: now.Add(-45 * time.Second), Valid: true}},
+	}
+	health := map[uuid.UUID]nodes.PolicyHealth{
+		gwA: {Degraded: true, Kind: nodes.KindSiteLinkDown},
+		gwB: {Degraded: true, Kind: nodes.KindSiteLinkDown},
+	}
+	events := gatewaySiteEvents(orgID, rows, map[uuid.UUID]string{siteA: "Network A", siteB: "Network B"}, health, now)
+	if len(events) != 2 {
+		t.Fatalf("events = %#v", events)
+	}
+	for _, e := range events {
+		if e.Key != EventSiteLinkDown || e.Severity != SeverityWarning || e.Subject == "" {
+			t.Fatalf("a site whose own gateway reports was raised as %s: %q", e.Severity, e.Subject)
+		}
+		if _, named := e.Fields["unreachable_sites"]; named {
+			t.Fatalf("no site is known to be down yet: %#v", e.Fields)
+		}
 	}
 }

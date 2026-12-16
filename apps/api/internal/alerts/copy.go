@@ -141,9 +141,20 @@ var siteNoGatewayCopy = conditionCopy{
 	word: "Down",
 }
 
+// siteCannotReachCopy is the remote side of site.link_down when the unreachable sites are known
+// (ALERT-UX-2 D6): the title names them, in both states.
+var siteCannotReachCopy = conditionCopy{
+	title: "Site {name} cannot reach {sites}", sentence: "No gateway of {sites} is online, so traffic between the sites stops. This site's own gateway is fine.",
+	resolvedTitle: "Site {name} can reach {sites} again", resolvedSentence: "The site-to-site link to {sites} is up again.",
+	word: "Down",
+}
+
 func copyFor(event Event) (conditionCopy, bool) {
 	if event.Key == EventSiteLinkDown && (event.Fields["health_kind"] == "no_gateway_online" || strings.HasSuffix(event.DedupKey, ":link-down")) {
 		return siteNoGatewayCopy, true
+	}
+	if event.Key == EventSiteLinkDown && strings.TrimSpace(event.Fields["unreachable_sites"]) != "" {
+		return siteCannotReachCopy, true
 	}
 	c, ok := conditionCatalogue[event.Key]
 	return c, ok
@@ -183,6 +194,12 @@ func buildAlertView(payload []byte, server, console string) alertView {
 	view.ConsoleURL = consoleLink(console, resolved)
 	if event.ObservedAt != nil {
 		view.Since = event.ObservedAt.UTC()
+	}
+	// The database outage is published only at recovery; its firing message is "since" the outage began.
+	if !resolved && event.Key == EventDatabaseUnreachable {
+		if from, err := time.Parse(time.RFC3339, event.Fields["unreachable_from"]); err == nil {
+			view.Since = from.UTC()
+		}
 	}
 	if resolved {
 		if c, ok := copyFor(event); ok {
@@ -225,8 +242,11 @@ func conditionWords(event Event) (string, string) {
 		if strings.Contains(title, "{slot}") && slot == "" {
 			return ""
 		}
-		return strings.NewReplacer("{name}", name, "{slot}", slot).Replace(title)
+		sites := strings.TrimSpace(event.Fields["unreachable_sites"])
+		return strings.NewReplacer("{name}", name, "{slot}", slot, "{sites}", sites).Replace(title)
 	}
+	sites := strings.NewReplacer("{sites}", strings.TrimSpace(event.Fields["unreachable_sites"]))
+	c.sentence, c.resolvedSentence = sites.Replace(c.sentence), sites.Replace(c.resolvedSentence)
 	if event.State != EventStateResolved {
 		title, sentence := fill(c.title), c.sentence
 		if sentence == "" {

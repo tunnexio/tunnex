@@ -1,0 +1,18 @@
+Subject: [Warning] Site Pune cannot reach Mumbai · cp.acme.com
+
+Site Pune cannot reach Mumbai
+
+Warning
+Tunnex raised this alert.
+No gateway of Mumbai is online, so traffic between the sites stops. This site's own gateway is fine.
+
+Status: Warning
+Since: 2026-12-16 23:58 UTC
+Resource: Site Pune
+Organization: Acme
+Server: cp.acme.com
+
+Open in console:
+https://cp.acme.com/alerts
+
+You receive this because an alert routing policy in Tunnex sends this alert to this address.

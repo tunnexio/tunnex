@@ -21,13 +21,13 @@
           },
           {
             "size": "Large",
-            "text": "Site Pune can reach other sites again",
+            "text": "Site Pune can reach Mumbai again",
             "type": "TextBlock",
             "weight": "Bolder",
             "wrap": true
           },
           {
-            "text": "The site-to-site link from this site is up again. No action is needed.",
+            "text": "The site-to-site link to Mumbai is up again. No action is needed.",
             "type": "TextBlock",
             "wrap": true
           },

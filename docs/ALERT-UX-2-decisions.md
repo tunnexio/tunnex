@@ -48,7 +48,7 @@ Duration, Resource, Organization, Server, and "Open in console" to the alert his
 - Keys whose end does not prove a fix use honest wording: `agent.access_expiring` ("Expiry warning closed
   … the access was extended, renewed or has ended"), `agent.rotation_failed`, `gateway.policy_degraded`
   (also ends when the gateway goes offline, which raises its own alert), `device.posture_blocked`.
-- `site.link_down` has two shapes: `health_kind = no_gateway_online` ("Site X has no gateway online" →
+- `site.link_down` has two shapes (see D6 for the named variant): `health_kind = no_gateway_online` ("Site X has no gateway online" →
   "Site X has a gateway online again") and the remote side, dedup suffix `:remote-link-down` ("Site X
   cannot reach other sites" → "Site X can reach other sites again").
 - One-off signals with an end time (`agent.mcp_approval_pending`, `ai.budget_threshold`,
@@ -140,6 +140,33 @@ points at the recipient's machine, a remote image is an open-tracking pixel in t
 images are blocked by default in Outlook and corporate gateways). The part is written with
 `Content-Type: image/png`, `Content-Disposition: inline` (no filename) and `Content-ID: <tunnex-logo>`.
 Applies to every product mail, not only alerts.
+
+## D6 A healthy site raised as critical when another site's gateway stops (live on v0.1.67)
+
+**Root cause.** With only gw-b stopped, healthy Network A got "Site Network A cannot reach other sites:
+the site-to-site link is down" at **critical**. `gatewaySiteEvents` (product_conditions.go) names the
+other site, as a warning, only when that site is already "down" (no gateway inside the 60 s
+`ReportFreshnessWindow`). The site-link verdict comes from the WireGuard rx-stall evidence
+(`rxStallWindow` 35 s, 2 reports, nodes/failover.go), which can arrive a scan **before** gw-b crosses its
+offline window. On that first scan no site is down, so the remote side took the critical "other sites"
+branch. Notifications are sent once per condition (cooldown per dedup key), so the later, correct warning
+never reached anyone. SMOKE-FIX-1 F12 had kept "critical" for that branch.
+
+**Decision.** A site whose own gateway reports is always a consequence: `site.link_down` with dedup
+`site:<id>:remote-link-down` is always a **warning**. The critical alerts sit with the cause: gw-b's
+`gateway.offline` and Network B's "has no gateway online". When the unreachable sites are known the
+producer stores them in the field `unreachable_sites`. The title then names them in both states: "Site
+Network A cannot reach Network B" and, once resolved, "Site Network A can reach Network B again" ("The
+site-to-site link to Network B is up again."). The title is the one in the latest stored occurrence, so a
+resolution names the site even when the first notice could not.
+
+**Trade-off.** A transit failure where every gateway still reports (a tunnel or NAT fault) now raises
+only warnings, one per site. A time-based escalation (still down after N minutes with no site down →
+critical) needs the condition's age in the producer and is left for later.
+
+**Tests.** The F12 test also asserts `unreachable_sites = Network B`. A new test has gw-b silent for 45 s
+(link stall seen, offline window not yet crossed): both sites are warnings and name no site. Goldens:
+`site_remote_trigger` and `site_remote_resolved` on every channel.
 
 ## Tests
 

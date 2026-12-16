@@ -2,11 +2,11 @@
   "allowed_mentions": {
     "parse": []
   },
-  "content": "\\[Resolved\\] Site Pune can reach other sites again",
+  "content": "\\[Resolved\\] Site Pune can reach Mumbai again",
   "embeds": [
     {
       "color": 1226602,
-      "description": "The site-to-site link from this site is up again. No action is needed.",
+      "description": "The site-to-site link to Mumbai is up again. No action is needed.",
       "fields": [
         {
           "inline": true,
@@ -38,7 +38,7 @@
         "text": "Tunnex · cp.acme.com"
       },
       "timestamp": "2026-12-17T01:03:00Z",
-      "title": "Site Pune can reach other sites again",
+      "title": "Site Pune can reach Mumbai again",
       "url": "https://cp.acme.com/alerts?view=history"
     }
   ]

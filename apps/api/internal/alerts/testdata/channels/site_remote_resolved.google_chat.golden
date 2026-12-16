@@ -4,14 +4,14 @@
       "card": {
         "header": {
           "subtitle": "Resolved · Acme",
-          "title": "Site Pune can reach other sites again"
+          "title": "Site Pune can reach Mumbai again"
         },
         "sections": [
           {
             "widgets": [
               {
                 "textParagraph": {
-                  "text": "The site-to-site link from this site is up again. No action is needed."
+                  "text": "The site-to-site link to Mumbai is up again. No action is needed."
                 }
               },
               {
@@ -65,5 +65,5 @@
       "cardId": "tunnex-alert"
     }
   ],
-  "fallbackText": "[Resolved] Site Pune can reach other sites again"
+  "fallbackText": "[Resolved] Site Pune can reach Mumbai again"
 }

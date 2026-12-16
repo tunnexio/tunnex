@@ -17,7 +17,7 @@ var updateRenderGolden = flag.Bool("update", false, "rewrite the alert channel g
 
 // ALERT-UX-2 D2: a key without words for both of its states cannot ship.
 func TestEveryConditionKeyHasTriggerAndResolvedText(t *testing.T) {
-	copies := map[string]conditionCopy{"site.link_down/no_gateway_online": siteNoGatewayCopy}
+	copies := map[string]conditionCopy{"site.link_down/no_gateway_online": siteNoGatewayCopy, "site.link_down/cannot_reach": siteCannotReachCopy}
 	for _, key := range Keys() {
 		c, ok := conditionCatalogue[key]
 		if !ok {
@@ -93,9 +93,14 @@ func renderCases() []renderCase {
 	siteResolved.State, siteResolved.Subject = EventStateResolved, "Resolved: Site Mumbai has no gateway online"
 	siteResolved.ObservedAt, siteResolved.FirstObservedAt = goldenTime("2026-12-17T01:03:00Z"), goldenTime("2026-12-16T23:58:00Z")
 
+	remoteTrigger := Event{OrgID: org, Key: EventSiteLinkDown, Severity: SeverityWarning, State: EventStateFiring,
+		DedupKey: "site:88bb:remote-link-down", Subject: "Site Pune cannot reach Mumbai: no gateway is online there",
+		Fields:   map[string]string{"site_id": "88bb", "site_name": "Pune", "health_kind": "site_link_down", "unreachable_sites": "Mumbai"},
+		Resource: &ResourceRef{Type: "site", ID: "88bb", Name: "Pune"}, OrgName: "Acme",
+		ObservedAt: goldenTime("2026-12-16T23:58:00Z")}
 	remote := Event{OrgID: org, Key: EventSiteLinkDown, Severity: SeverityWarning, State: EventStateResolved,
 		DedupKey: "site:88bb:remote-link-down", Subject: "Resolved: Site Pune cannot reach Mumbai: no gateway is online there",
-		Fields:   map[string]string{"site_id": "88bb", "site_name": "Pune", "health_kind": "site_link_down"},
+		Fields:   map[string]string{"site_id": "88bb", "site_name": "Pune", "health_kind": "site_link_down", "unreachable_sites": "Mumbai"},
 		Resource: &ResourceRef{Type: "site", ID: "88bb", Name: "Pune"}, OrgName: "Acme",
 		ObservedAt: goldenTime("2026-12-17T01:03:00Z"), FirstObservedAt: goldenTime("2026-12-16T23:58:00Z")}
 
@@ -109,6 +114,7 @@ func renderCases() []renderCase {
 		{"gateway_offline_resolved", gatewayResolved},
 		{"site_no_gateway_trigger", site},
 		{"site_no_gateway_resolved", siteResolved},
+		{"site_remote_trigger", remoteTrigger},
 		{"site_remote_resolved", remote},
 		{"backup_overdue_closed", backupNeutral},
 	}
