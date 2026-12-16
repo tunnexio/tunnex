@@ -208,7 +208,7 @@ export default function GatewaysPage() {
 
       {state.kind === "ready" && state.licence?.gateway_ceiling != null && ceilingReached && <CeilingUpgrade
         kind="gateway" compact used={state.licence.gateways_in_use ?? state.nodes.length} ceiling={state.licence.gateway_ceiling}
-        message={ceilingSentence(state.licence.gateways_in_use ?? state.nodes.length, state.licence.gateway_ceiling, state.licence.tier)}
+        message={ceilingSentence(state.licence.gateways_in_use ?? state.nodes.length, state.licence.gateway_ceiling, state.licence.tier, state.licence.state)}
       />}
       {state.kind === "loading" && <div className="gw-inventory-state"><Loading label="Loading gateways…" /></div>}
       {state.kind === "error" && <LoadRetry error={state.error ?? "Could not load gateways."} onRetry={reload} />}

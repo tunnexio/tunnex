@@ -196,11 +196,14 @@ func (s *Service) checkOrgCeiling(ctx context.Context) error {
 }
 
 // effectiveTier resolves the entitlement tier. ⚠ nil manager => Community, the fail-open default.
+// ⛔ LIC-UX-1: IT IS THE ENROLMENT TIER — Community once the key has expired (in grace as well as lapsed).
+// An organization created under an expired licence is permanent, so nothing beyond Community's limits is
+// newly created after expiry. Existing organizations are never touched.
 func (s *Service) effectiveTier() licence.Tier {
 	if s.licence == nil {
 		return licence.TierCommunity
 	}
-	return s.licence.Evaluate(time.Now()).Tier
+	return s.licence.EnrolmentTier(time.Now())
 }
 
 // orgRefusal is the message an operator reads. Extracted so the wording is testable without a database.

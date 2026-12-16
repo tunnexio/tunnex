@@ -17,12 +17,16 @@ import (
 // These run the real handlers and the real service against the database, on the one binary, with the
 // licence taken away after the deployment was configured.
 
-// ssoUX1Unlicensed are the two states that are not "licensed": no licence at all, and one long expired.
+// ssoUX1Unlicensed are two deployments whose entitlement does not include SSO.
+//
+// ⚠ LIC-UX-1 PUT SSO IN EVERY TIER, Community included, so no real licence state lacks it any more. The D21
+// seam is kept (moving SSO back must stay one line), so it is proven with the feature WITHHELD: once with
+// no key, once with a long-lapsed one.
 func ssoUX1Unlicensed(t *testing.T) map[string]*licence.Manager {
 	t.Helper()
 	states := map[string]*licence.Manager{
-		"no licence":     {},
-		"lapsed licence": licence.NewTestManager("starter", time.Now().Add(-400*24*time.Hour)),
+		"no licence":     licence.NewTestManagerWithout("", time.Now().Add(time.Hour), licence.FeatSSO),
+		"lapsed licence": licence.NewTestManagerWithout("starter", time.Now().Add(-400*24*time.Hour), licence.FeatSSO),
 	}
 	for name, m := range states {
 		if (apiServer{licence: m}).requireSSOAdmin() == nil {

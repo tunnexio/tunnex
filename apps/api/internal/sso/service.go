@@ -77,8 +77,10 @@ func (s *Service) WithLicence(m *licence.Manager) *Service { s.licence = m; retu
 //
 // ⭐ WHAT IT GATES IS ADMISSION: minting a local account for an identity we have never seen (JIT), and
 // auto-joining a captured domain. Both CREATE something; neither is something an existing person already
-// depends on. That line is what makes the trial's SSO grant bounded rather than permanent — a lapsed
-// trial keeps the humans it had and stops collecting new ones.
+// depends on.
+//
+// ⭐ LIC-UX-1: SSO, JIT and domain auto-join are Community, so this answers yes in every tier and after
+// any lapse. It is kept, keyed on FeatSSO, so moving SSO back to a paid tier stays a one-line change.
 func (s *Service) mayOnboard() bool {
 	return s.licence == nil || s.licence.Has(licence.FeatSSO, time.Now())
 }

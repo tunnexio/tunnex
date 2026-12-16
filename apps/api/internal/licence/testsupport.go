@@ -16,3 +16,20 @@ func NewTestManager(tier string, expires time.Time) *Manager {
 	m.claims = &Claims{Version: 1, Tier: tier, Band: tier, ExpiresAt: expires.Unix()}
 	return m
 }
+
+// NewTestManagerWithout is NewTestManager with some features WITHHELD, whatever the tier grants.
+//
+// ⚠ IT EXISTS FOR SEAMS WHOSE FEATURE NO REAL TIER LACKS ANY MORE. LIC-UX-1 moved SSO into Community, so
+// every tier now has it — but the refusal seams (requireSSOAdmin, mayOnboard, and SSO-UX-1 D21's "a lapsed
+// deployment can still turn sign-in off") are kept so moving SSO back stays a one-line change. A seam that
+// cannot be exercised is a seam nobody knows still works; this keeps it provable.
+//
+// ⛔ Same rule as NewTestManager: no signature, so it can never widen production — and it can only NARROW.
+func NewTestManagerWithout(tier string, expires time.Time, withheld ...Feature) *Manager {
+	m := NewTestManager(tier, expires)
+	m.withheld = map[Feature]bool{}
+	for _, f := range withheld {
+		m.withheld[f] = true
+	}
+	return m
+}

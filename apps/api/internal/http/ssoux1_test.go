@@ -123,7 +123,7 @@ func TestSSOUX1SetSsoConfigGatesAreUnchanged(t *testing.T) {
 		}
 	}
 	stub := &ssoUX1Stub{}
-	s := apiServer{sso: stub, licence: &licence.Manager{}}
+	s := apiServer{sso: stub, licence: licence.NewTestManagerWithout("", time.Now().Add(time.Hour), licence.FeatSSO)}
 	_, err := s.SetSsoConfig(principalWithRole(org, rbac.RoleOwner), api.SetSsoConfigRequestObject{OrgId: org, Provider: "google", Body: body})
 	if !hasCode(err, 403, "edition_required") || stub.setConfigs != 0 {
 		t.Fatalf("unlicensed: want 403 edition_required and no save, got %v", err)

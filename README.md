@@ -134,7 +134,7 @@ The **API is the control plane**; it never touches WireGuard directly. A **`tunn
 
 ## Editions
 
-Open-core. The multi-tenant schema lives in core; the open build limits org creation. Enterprise features (SSO, Zero Trust policies, Kubernetes operator) sit behind an `internal/enterprise/**` boundary.
+One binary; a signed licence key decides the plan at runtime (`apps/api/internal/licence`). Community (no key) is the whole product on one gateway and one organization, including the Zero Trust engine, Kubernetes and SSO sign-in. Paid plans add more gateways and organizations and directory sync. See [docs/licensing.md](docs/licensing.md).
 
 ## Development
 

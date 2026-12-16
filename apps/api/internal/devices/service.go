@@ -693,9 +693,10 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (CreateResult, err
 			return CreateResult{Device: recovered, PendingApproval: recovered.Status == "pending"}, nil
 		}
 	}
-	// ⛔ THE GRACE LADDER (S12.1 slice 7). A device is a principal; enrolling one is GROWTH, and growth is
-	// what an expired licence stops. Every device already issued keeps its tunnel, and no connected user is
-	// ever disconnected — the check is here, at creation, and nowhere near the data plane.
+	// ⛔ THE LICENCE SEAM FOR NEW DEVICES (S12.1 slice 7, reversed by LIC-UX-1). It refused every device
+	// from the first second after a licence expired — worse than Community, which has no device or agent
+	// limit. AllowsNewPrincipals now answers yes in every state; the call stays as the one named seam, here
+	// at creation and nowhere near the data plane.
 	// D14o recovery runs immediately above this gate because replaying an already-issued
 	// UUID is not growth. A zero-history request still reaches this exact gate before
 	// any server key generation or create mutation.
@@ -1869,8 +1870,9 @@ func audit(ctx context.Context, q *sqlc.Queries, orgID uuid.UUID, actor *uuid.UU
 	return err
 }
 
-// checkNewPrincipalAllowed is the grace gate, extracted so it is provable without a database — the
-// wording and the status code are the parts an operator meets.
+// checkNewPrincipalAllowed is the licence seam for a new device or AI agent, extracted so it is provable
+// without a database. ⭐ Since LIC-UX-1 it never refuses because a licence expired: an expired licence is
+// never worse than Community, and Community has no device or agent limit.
 func (s *Service) checkNewPrincipalAllowed() error {
 	if s.licence == nil || s.licence.AllowsNewPrincipals(time.Now()) {
 		return nil

@@ -1,43 +1,79 @@
 package nodes
 
 import (
-	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/licence"
 )
 
-// ⛔ THE GATE PROVEN WHERE IT FIRES, NOT WHERE IT WAS WRITTEN. licence's own tests prove the ladder
-// computes the right state; this proves the enrolment path ASKS. The two are independent failures and the
-// second one is the one that ships an unenforced licence.
-func TestEnrolmentGateFollowsTheLadder(t *testing.T) {
-	exp := time.Now().Add(-time.Hour)
+// ⛔ LIC-UX-1 — AN EXPIRED OR LAPSED LICENCE ENROLS GATEWAYS LIKE COMMUNITY, NEVER WORSE.
+//
+// Until LIC-UX-1 an expired key refused every new gateway and agent node outright (`licence_expired`), so
+// a deployment whose trial ended could enrol nothing, while a keyless Community install could enrol one.
+// The ceiling check is now the only gate, and it reads the ENROLMENT tier: the licensed tier while the key
+// is valid, Community once it is expired or lapsed. licence's own tests prove the tier; this proves the
+// enrolment path asks for it.
+func TestEnrolmentFollowsCommunityAfterExpiry(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name string
+		svc  *Service
+		want licence.Tier
+	}{
+		{"no manager", &Service{}, licence.TierCommunity},
+		{"valid growth", &Service{licence: licence.NewTestManager("growth", now.Add(time.Hour))}, licence.TierGrowth},
+		{"expired growth", &Service{licence: licence.NewTestManager("growth", now.Add(-time.Hour))}, licence.TierCommunity},
+		{"lapsed growth", &Service{licence: licence.NewTestManager("growth", now.Add(-licence.GracePeriod-time.Hour))}, licence.TierCommunity},
+		{"expired trial", &Service{licence: licence.NewTestManager("trial", now.Add(-time.Hour))}, licence.TierCommunity},
+	} {
+		if got := tc.svc.effectiveTier(now); got != tc.want {
+			t.Errorf("%s: enrolment tier = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
 
-	if (&Service{}).checkNewPrincipalAllowed() != nil {
-		t.Fatal("⛔ an unwired manager refused an enrolment — every open-source deployment just lost the " +
-			"ability to enrol a gateway")
+// ⛔ THE OLD BLANKET REFUSAL IS GONE FROM EVERY ENROLMENT PATH. A second gate beside the ceiling would make
+// an expired licence worse than Community again, and the paths that mint join tokens are three files apart.
+func TestNoBlanketExpiryRefusalOnEnrolment(t *testing.T) {
+	for _, file := range []string{"service.go", "lifecycle_claim.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{`"licence_expired"`, "checkNewPrincipalAllowed()", "AllowsNewPrincipals("} {
+			for i, line := range strings.Split(string(src), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "//") {
+					continue
+				}
+				if strings.Contains(line, banned) {
+					t.Errorf("⛔ %s:%d still has %s — an expired licence would refuse what Community allows", file, i+1, banned)
+				}
+			}
+		}
 	}
-	if (&Service{licence: licence.NewTestManager("growth", time.Now().Add(time.Hour))}).checkNewPrincipalAllowed() != nil {
-		t.Fatal("a valid licence refused an enrolment")
-	}
+}
 
-	err := (&Service{licence: licence.NewTestManager("growth", exp)}).checkNewPrincipalAllowed()
-	if err == nil {
-		t.Fatal("⛔ AN EXPIRED LICENCE ENROLLED A NEW GATEWAY. Growth is the one thing grace stops")
+// ⭐ THE EXPIRED REFUSAL SAYS WHAT STILL WORKS, THE NEW LIMIT, THE COUNT, AND THAT THE TOKEN SURVIVES.
+func TestExpiredCeilingRefusalIsLegible(t *testing.T) {
+	s := &Service{licence: licence.NewTestManager("growth", time.Now().Add(-time.Hour))}
+	msg := s.expiredCeilingRefusal(time.Now(), 1)
+	for _, want := range []string{
+		"keeps working", "New devices and AI agents can still be added",
+		"free Community limit of 1 gateway", "1 is already enrolled", "still valid", "Renew",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the expired refusal never says %q:\n%s", want, msg)
+		}
 	}
-	var ae *apierr.Error
-	if !errors.As(err, &ae) {
-		t.Fatalf("the refusal is not an API error, so the agent sees a 500: %v", err)
+	if strings.Contains(msg, "growth") {
+		t.Errorf("the expired refusal names the expired band, whose ceiling no longer applies:\n%s", msg)
 	}
-	if ae.Status != 403 || ae.Code != "licence_expired" {
-		t.Errorf("refusal = %d/%s, want 403/licence_expired", ae.Status, ae.Code)
-	}
-	// ⭐ The agent operator reads this in a log with no UI around it.
-	if !strings.Contains(ae.Message, "keeps working") {
-		t.Errorf("the refusal does not say the existing fleet is unaffected: %s", ae.Message)
+	if many := s.expiredCeilingRefusal(time.Now(), 20); !strings.Contains(many, "20 are already enrolled") {
+		t.Errorf("plural count reads wrong:\n%s", many)
 	}
 }
 

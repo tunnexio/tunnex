@@ -351,8 +351,15 @@ type EnrollResult struct {
 //
 // > ## ⛔ **ONE SIGNED KEY, ONE DEPLOYMENT, ONE COUNT.** A ceiling scoped more narrowly than the thing
 // > ## that grants it is not a ceiling.
+//
+// ⛔ LIC-UX-1: AFTER A LICENCE EXPIRES THIS IS THE ONLY GATE ON A NEW GATEWAY, AT COMMUNITY'S CEILING.
+// effectiveTier reads the ENROLMENT tier, which is Community once the key has expired (in grace or
+// lapsed). There used to be a second, blanket refusal (`licence_expired`) that stopped every enrolment from
+// the first second after expiry — so an expired trial could enrol nothing while a keyless install could
+// enrol one. An expired licence must never be worse than no licence.
 func (s *Service) checkGatewayCeiling(ctx context.Context, q *sqlc.Queries) error {
-	tier := s.effectiveTier(time.Now())
+	now := time.Now()
+	tier := s.effectiveTier(now)
 	ceiling, _ := licence.GatewayCeilingFor(tier)
 	if ceiling == nil {
 		return nil // unlimited
@@ -366,15 +373,42 @@ func (s *Service) checkGatewayCeiling(ctx context.Context, q *sqlc.Queries) erro
 	}
 	// ⭐ THE MESSAGE IS THE FEATURE. It names the band, the ceiling, what is already enrolled, and what to
 	// do — because this refusal is correct behaviour that looks like a broken install if it only says no.
+	// ⚠ AN EXPIRED KEY GETS THE EXPIRY SENTENCE, not "the community band": the operator paid for a band,
+	// and must be told why its number no longer applies and that devices and agents still can be added.
+	if s.licenceExpired(now) {
+		return apierr.New(403, "gateway_limit_reached", s.expiredCeilingRefusal(now, live))
+	}
 	return apierr.New(403, "gateway_limit_reached", s.ceilingRefusal(tier, *ceiling, live))
 }
 
-// effectiveTier resolves the entitlement tier. ⚠ nil manager => Community, the fail-open default.
+// effectiveTier resolves the tier whose ENROLMENT limits apply (licence.Manager.EnrolmentTier): the
+// licensed tier while the key is valid, Community once it has expired. ⚠ nil manager => Community, the
+// fail-open default.
 func (s *Service) effectiveTier(now time.Time) licence.Tier {
 	if s.licence == nil {
 		return licence.TierCommunity
 	}
-	return s.licence.Evaluate(now).Tier
+	return s.licence.EnrolmentTier(now)
+}
+
+// licenceExpired reports whether a key is installed and past its expiry (in grace or lapsed).
+func (s *Service) licenceExpired(now time.Time) bool {
+	if s.licence == nil {
+		return false
+	}
+	st := s.licence.Evaluate(now).State
+	return st == licence.StateExpired || st == licence.StateLapsed
+}
+
+// expiredCeilingRefusal is the gateway refusal once a licence has expired: the licence's own notice (what
+// still works, the Community limit, renew), then the count and the token promise the band refusal makes.
+func (s *Service) expiredCeilingRefusal(now time.Time, live int64) string {
+	verb := "are"
+	if live == 1 {
+		verb = "is"
+	}
+	return fmt.Sprintf("%s %d %s already enrolled. Your join token is still valid, retry with it once "+
+		"there is room.", s.licence.NewPrincipalRefusal(now), live, verb)
 }
 
 // ceilingRefusal is the message an operator actually reads. ⭐ Extracted so it is testable without a
@@ -408,33 +442,12 @@ func (s *Service) ceilingRefusal(tier licence.Tier, ceiling int, live int64) str
 		tier, ceiling, unit, live, verb)
 }
 
-// checkNewPrincipalAllowed refuses to bring a NEW gateway or agent into existence once the licence has
-// expired. ⚠ nil manager => allowed, the fail-open default.
-func (s *Service) checkNewPrincipalAllowed() error {
-	if s.licence == nil || s.licence.AllowsNewPrincipals(time.Now()) {
-		return nil
-	}
-	return apierr.New(403, "licence_expired", s.licence.NewPrincipalRefusal(time.Now()))
-}
-
 func (s *Service) Enroll(ctx context.Context, rawToken, csrPEM, nodeName, agentVersion string) (EnrollResult, error) {
 	var res EnrollResult
-	// ⛔ THE GRACE LADDER (S12.1 slice 7) — AND IT RUNS BEFORE THE TOKEN IS CONSUMED, DELIBERATELY.
-	//
-	// After a licence expires, everything enrolled keeps working and nothing stops; what stops is GROWTH.
-	// This is that refusal for gateways and agents.
-	//
-	// ⚠ THE ORDERING IS THE CARE HERE. `ConsumeJoinToken` is single-use, so a refusal AFTER it destroys the
-	// token — and a licence-state refusal is one the operator FIXES and retries. Burning their token for
-	// being a day past expiry would mean renewing the licence still leaves them unable to enrol until they
-	// mint a fresh one. A licence check needs no org, so it costs nothing to ask first.
-	//
-	// ⚠ The band ceiling below still runs inside the tx and still burns the token, because it CANNOT be
-	// asked first: the ceiling is per-org and the org is only known once the token is read. Recorded as a
-	// known asymmetry rather than pretended away.
-	if e := s.checkNewPrincipalAllowed(); e != nil {
-		return res, e
-	}
+	// ⛔ NO BLANKET EXPIRY REFUSAL HERE ANY MORE (LIC-UX-1). It used to refuse every gateway and agent node
+	// from the first second after expiry, which made an expired licence worse than no licence. After
+	// expiry the gateway ceiling below applies at COMMUNITY'S number, and that is the only licence gate on
+	// enrolment. It runs before ConsumeJoinToken, so a refusal never burns the operator's token.
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		// ⛔ PEEK, VALIDATE, THEN CONSUME — AND THE ORDER IS THE FIX.
 		//

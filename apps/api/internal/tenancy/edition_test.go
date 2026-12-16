@@ -107,4 +107,13 @@ func TestOrgLimitByLicence(t *testing.T) {
 		t.Error("⛔ a licence lapsed past its full grace period still created organizations past the " +
 			"Community band")
 	}
+
+	// ── LIC-UX-1: an EXPIRED key (still inside grace) also creates at Community's limit ───────────────
+	// Organizations created under an expired licence are permanent, so nothing beyond Community's limits is
+	// newly created after expiry. Same code the web's CreateOrg funnel branches on.
+	expired := (&Service{q: sqlc.New(tx)}).WithLicence(licence.NewTestManager("starter", time.Now().Add(-time.Hour)))
+	_, err = expired.CreateOrganization(ctx, creator, "Licence E", "licence-test-e")
+	if !errors.As(err, &apiErr) || apiErr.Code != "org_limit_reached" || apiErr.Status != 403 {
+		t.Fatalf("⛔ an expired Starter key created an organization past Community's limit: %v", err)
+	}
 }

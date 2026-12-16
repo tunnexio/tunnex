@@ -27,8 +27,12 @@ func TestZeroTrustIsCommunity(t *testing.T) {
 				"NetBird's free self-hosted edition.", f)
 		}
 	}
-	if licence.Has(licence.TierCommunity, licence.FeatSSO) {
-		t.Error("SSO must NOT be Community — it is one of the four paid gates")
+	// ⭐ LIC-UX-1: SSO sign-in moved to Community; directory sync did not.
+	if !licence.Has(licence.TierCommunity, licence.FeatSSO) {
+		t.Error("SSO sign-in must be Community since LIC-UX-1")
+	}
+	if licence.Has(licence.TierCommunity, licence.FeatIdpSync) {
+		t.Error("directory sync must NOT be Community — it stays a paid capability")
 	}
 }
 

@@ -148,7 +148,19 @@ export function ceilingSentence(
   used: number,
   ceiling: number,
   tier: string,
+  state?: string,
 ): string {
+  // ⭐ LIC-UX-1: AN EXPIRED OR LAPSED LICENCE ENROLS LIKE COMMUNITY, AND THE SENTENCE MUST SAY WHY. The tier
+  // still reads "growth" during grace, but its band no longer applies to new gateways; naming it beside a
+  // ceiling of 1 would read as a bug. Say what still works first, then the free limit, then renew.
+  if (state === "expired" || state === "lapsed") {
+    return (
+      `This licence has expired. Everything already enrolled keeps working, and new devices and AI agents ` +
+      `can still be added. New gateways follow the free Community limit of ${ceiling} ` +
+      `${ceiling === 1 ? "gateway" : "gateways"}, and ${used} ${used === 1 ? "is" : "are"} enrolled. ` +
+      `Renew the licence to enrol more.`
+    );
+  }
   if (used > ceiling) {
     const over = used - ceiling;
     return (

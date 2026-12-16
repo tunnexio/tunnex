@@ -42,9 +42,16 @@ func TestSSOPortIsWiredAndGatedByLicence(t *testing.T) {
 	if NewSSOPort(nil, nil, nil, "", nil, slog.Default()) == nil {
 		t.Fatal("the SSO port must be wired in the single binary")
 	}
-	// ⛔ Community configures nothing.
-	if (apiServer{licence: &licence.Manager{}}).requireSSOAdmin() == nil {
-		t.Error("⛔ SSO IS FREE — an unlicensed deployment can configure an IdP")
+	// ⭐ LIC-UX-1: Community configures SSO — a deployment with no key, and one whose licence lapsed.
+	if (apiServer{licence: &licence.Manager{}}).requireSSOAdmin() != nil {
+		t.Error("a Community deployment was refused SSO configuration — SSO sign-in is free since LIC-UX-1")
+	}
+	if (apiServer{licence: licence.NewTestManager("starter", time.Now().Add(-licence.GracePeriod-time.Hour))}).requireSSOAdmin() != nil {
+		t.Error("a lapsed licence was refused SSO configuration — after a lapse the deployment is Community, which has SSO")
+	}
+	// ⛔ AND THE SEAM STILL REFUSES WHEN THE FEATURE IS ABSENT, so moving SSO back stays one line.
+	if (apiServer{licence: licence.NewTestManagerWithout("", time.Now().Add(time.Hour), licence.FeatSSO)}).requireSSOAdmin() == nil {
+		t.Error("⛔ requireSSOAdmin passed without the SSO feature — the seam no longer reads FeatSSO")
 	}
 	if (apiServer{licence: licence.NewTestManager("starter", time.Now().Add(time.Hour))}).requireSSOAdmin() != nil {
 		t.Error("a valid Starter licence was refused SSO configuration")

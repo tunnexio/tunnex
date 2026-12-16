@@ -248,9 +248,6 @@ func (s *Service) RemintLifecycleClaim(ctx context.Context, actor LifecycleActor
 			if input.ExpectedGeneration != 0 {
 				return apierr.Conflict("lifecycle_claim_cas_failed", "lifecycle claim is absent; expected_generation must be 0")
 			}
-			if gateErr := s.checkNewPrincipalAllowed(); gateErr != nil {
-				return gateErr
-			}
 			if gateErr := s.checkGatewayCeiling(ctx, q); gateErr != nil {
 				return gateErr
 			}
@@ -358,9 +355,6 @@ func (s *Service) RemintLifecycleClaim(ctx context.Context, actor LifecycleActor
 		}
 		if operationErr != nil && !errors.Is(operationErr, pgx.ErrNoRows) {
 			return operationErr
-		}
-		if gateErr := s.checkNewPrincipalAllowed(); gateErr != nil {
-			return gateErr
 		}
 		if gateErr := s.checkGatewayCeiling(ctx, q); gateErr != nil {
 			return gateErr

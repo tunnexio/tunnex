@@ -25,9 +25,9 @@ type ssoAdapter struct {
 
 // NewSSOPort builds the enterprise SSO port. Present only in the enterprise
 // build; the open build's stub returns nil (see sso_wire_open.go).
-// ⚠ THE LICENCE MANAGER IS A PARAMETER, NOT A LOOKUP. SSO onboarding (JIT provisioning) stops when the
-// entitlement lapses — see sso.Service.mayOnboard — and a service that reached for a package-level manager
-// would be untestable at exactly the boundary that matters.
+// ⚠ THE LICENCE MANAGER IS A PARAMETER, NOT A LOOKUP. SSO onboarding (JIT provisioning) asks the
+// entitlement — see sso.Service.mayOnboard; every tier has it since LIC-UX-1 — and a service that reached
+// for a package-level manager would be untestable at exactly the boundary that matters.
 func NewSSOPort(pool *pgxpool.Pool, sealer *crypto.Sealer, rdb *redis.Client, baseURL string, lic *licence.Manager, logger *slog.Logger) ssoPort {
 	configs := sso.NewConfigService(pool, sealer)
 	flows := sso.NewFlowStore(rdb, 10*time.Minute)
