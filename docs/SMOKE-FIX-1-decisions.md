@@ -309,6 +309,45 @@ sides still failing (F16), so the agent version was not that symptom's cause.
 
 **Tests.** Web unit test for the version comparison and badge.
 
+## F18 Browser SSH listener dead after a reboot (root cause of the demo Server Access failure)
+
+**Root cause.** Demo sessions ended with `ssh_unreachable`. The automatic-setup unit written by
+`packages/apptransport/bootstrap/helper.py` (init path, `write(UNIT, …)`) ran `sshd -D -f …` with only
+`After=network.target` and `Restart=on-failure`. sshd refuses to start without `/run/sshd`; on Ubuntu 24.04
+the system ssh is socket-activated, so nothing creates `/run/sshd` at boot. Setup created it once by hand
+(`Path('/run/sshd').mkdir`), so the listener worked until the first reboot, then failed, hit the start
+limit and stayed down, while the console kept showing the account as "Connection checked" from the
+last check (the check does test the registered listener port, `server_access_servers.ssh_port`; its
+result was simply stale). A re-run of setup on an already-set-up server (`ROOT.exists()` branch) never
+touched the unit, so re-running did not fix it either.
+
+**Decision.**
+- One unit text (`unit_text()`): `Wants=`/`After=network-online.target`, `StartLimitIntervalSec=0`,
+  `ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd`, `Restart=on-failure`, `RestartSec=5`. Not
+  `RuntimeDirectory=sshd`: systemd would delete `/run/sshd` under the system `ssh.service` whenever this
+  unit stops. Nothing is loosened (the unit had no sandboxing directives before; sshd's own config is
+  unchanged).
+- Re-running setup is safe and repairs old servers: `ensure_unit()` rewrites only a unit carrying the
+  helper's marker (anything else is refused as `setup_foreign_setup`), reloads systemd, and restarts the
+  listener only when the unit changed or the listener is not running, so a healthy server's open sessions
+  are not dropped. Accounts and keys are kept.
+- A terminal whose gateway reports `ssh_unreachable`, `ssh_authentication_failed` or
+  `ssh_host_key_mismatch` withdraws that account's "Connection checked" and stores the code as the
+  server's `last_error`, so the console shows the problem without waiting for someone to re-run a check.
+  This applies even when the browser side ended the session first (the gateway's report can only narrow
+  access, never widen it).
+- Words: `ssh_unreachable` reads "Could not reach the server's Tunnex SSH listener." with the next step:
+  check `systemctl status tunnex-browser-sshd`; if it is not running, prepare setup again and run the
+  new command (re-running is safe); otherwise open the listener port. The server panel adds that the
+  listener uses its own port, not 22, and that listeners set up before this release could stop after a
+  reboot on Ubuntu 24.04.
+
+**Tests.** Go golden for the unit text (`bootstrap/testdata/tunnex-browser-sshd.service.golden`), a guard
+that the unit is written from one place and that re-runs refresh it, a guard that the console's
+downloadable helper equals the gateway's; DB-backed: an `ssh_unreachable` report withdraws readiness and
+replaces the neutral session reason. `ensure_unit()` behaviour (refresh, no restart when healthy, restart
+when dead, foreign unit refused) was exercised with stubs during the story. Web: the new wording.
+
 ---
 
 ## What product docs (tunnex-web) must change
@@ -323,3 +362,5 @@ sides still failing (F16), so the agent version was not that symptom's cause.
 - Gateways: how to update a remote gateway (re-create with the current image, keep the state volume);
   the Update available badge.
 - Devices: desktop default names; rename is not available yet.
+- Server Access: the listener runs on its own port; after upgrading, re-run setup on servers set up
+  before this release (safe, keeps accounts) so the listener survives reboots.

@@ -34,7 +34,7 @@ const reasons: Record<string, Reason> = {
   authority_unavailable: { text: "Tunnex could not confirm access for this session, so it was closed.", next: "Connect again." },
   // Gateway → server results (account checks, sessions, setup)
   ssh_connection_failed: { text: "The SSH connection to the server failed.", next: "Check that the server is running and try again." },
-  ssh_unreachable: { text: "The gateway could not reach the server.", next: "Allow TCP from the gateway to the server's SSH port in the server's firewall or cloud security rules, then run the check again." },
+  ssh_unreachable: { text: "Could not reach the server's Tunnex SSH listener.", next: "On the server, run sudo systemctl status tunnex-browser-sshd. If the listener is not running, prepare setup again on this server and run the new command: re-running is safe, keeps the existing setup and accounts, updates the listener service and starts it. If it is running, allow TCP from the gateway to the listener's port in the server's firewall or cloud security rules. Then check the connection again." },
   ssh_authentication_failed: { text: "The server refused the SSH sign-in for this account.", next: "Run SSH setup or account sync again so the server trusts Tunnex certificates for this account." },
   ssh_host_key_mismatch: { text: "The server's SSH host key did not match the one Tunnex verified.", next: "Confirm the server was not replaced, then run SSH setup again." },
   ssh_host_key_unverified: { text: "The server's SSH host key could not be verified against the one-time authorization. Nothing was saved.", next: "Prepare setup again. If the server uses a non-default SSH host key, use Advanced: verify the host key independently." },

@@ -1,0 +1,13 @@
+# tunnex-browser-ssh-v1
+[Unit]
+Description=Tunnex browser SSH listener
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStartPre=/usr/bin/install -d -m 0755 /run/sshd
+ExecStart=/usr/sbin/sshd -D -e -f /etc/tunnex-browser-ssh/sshd.conf
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

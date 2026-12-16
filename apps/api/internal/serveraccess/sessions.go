@@ -348,11 +348,21 @@ func (s *Service) Complete(ctx context.Context, org, gateway, id uuid.UUID, seri
 		if specific, valid := terminalwire.ResultReason(result); valid && specific != "" && result != "failed" {
 			reason = specific
 		}
-		if _, _, err := s.validate(ctx, org, r); err != nil {
+		// A session the browser side already ended fails validation as session_ended; the gateway's own
+		// result is still the truth about the server (SMOKE-FIX-1 F18), and it can only narrow access.
+		if _, _, err := s.validate(ctx, org, r); err != nil && r.View.Status != "ended" {
 			reason = authorityReason(err)
 		}
 		if e := s.end(ctx, org, id, r.View.UserId, reason); e != nil {
 			return e
+		}
+		// SMOKE-FIX-1 F18: a terminal that could not reach or sign in to the server's listener proves the
+		// account is no longer ready. The console stopped saying "Connection checked" only when someone
+		// re-ran the check; now the failure itself withdraws it and shows the reason on the server.
+		if staleReadiness[reason] {
+			if _, e := s.pool.Exec(ctx, `UPDATE server_access_servers SET ready_accounts=array_remove(ready_accounts,$3),last_error=$4,checked_at=now() WHERE org_id=$1 AND id=$2 AND revision=$5`, org, r.View.ServerId, r.View.Account, reason, r.Revision); e != nil {
+				return e
+			}
 		}
 		// SMOKE-FIX-1 F16: the browser side usually ends first and records the neutral
 		// server_session_ended; a failure the gateway reports afterwards replaces it.
@@ -456,6 +466,10 @@ func (s *Service) end(ctx context.Context, org, id, actor uuid.UUID, reason stri
 
 // endedNormally are the reasons a person or a limit ended a session; every other reason means something
 // failed and is logged as a warning so an operator can find it without the audit log (SMOKE-FIX-1 F16).
+// staleReadiness are the gateway results that mean the account's earlier "Connection checked" no longer
+// holds (SMOKE-FIX-1 F18).
+var staleReadiness = map[string]bool{"ssh_unreachable": true, "ssh_authentication_failed": true, "ssh_host_key_mismatch": true}
+
 var endedNormally = map[string]bool{ServerSessionEnded: true, "terminal_closed": true, "editor_closed": true, "revoked": true, "session_expired": true, "idle_timeout": true, "parent_logout": true}
 
 func logSessionEnded(org, id, server, gateway uuid.UUID, reason string) {
