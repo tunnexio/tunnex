@@ -529,16 +529,10 @@ function SettingsWorkspace() {
               </SettingRow>
             )}
 
-            {org && (isAdmin || can(myRoles, "mfa:view")) && meta?.edition === "enterprise" && (
+            {/* LIC-UX-1: org-wide MFA enforcement is in every plan — the server unlocks it in every build
+                (NewMfaEnforceEdition) — so the console no longer hides it behind /meta's edition. */}
+            {org && (isAdmin || can(myRoles, "mfa:view")) && (
               <OrgMfaEnforce orgId={org.id} canEdit={emailVerified && isAdmin} />
-            )}
-            {org && isAdmin && meta?.edition !== "enterprise" && (
-              <SettingRow
-                label="Require two-factor authentication"
-                description="Organization-wide enforcement requires an Enterprise plan."
-              >
-                <SettingValue>Not in current plan</SettingValue>
-              </SettingRow>
             )}
 
             {/* Directory sync renders OUTSIDE the `isAdmin` gate, on purpose but NOT because of a
@@ -962,7 +956,7 @@ function DangerZone({
   );
 }
 
-// OrgMfaEnforce — org-level MFA mandate (enterprise, S7.5.5). Unlock-then-opt-in: default OFF; on
+// OrgMfaEnforce — org-level MFA mandate (every plan since LIC-UX-1; S7.5.5). Unlock-then-opt-in: default OFF; on
 // toggle, unenrolled password users are prompted to enroll at their next sign-in (never locked out).
 function OrgMfaEnforce({
   orgId,

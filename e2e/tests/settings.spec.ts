@@ -33,7 +33,7 @@ import {
 // (enterprise edition, self-detected via /meta) + the blocking Go httptest
 // TestGetSsoConfigPayloadCarriesNoSecret (make test-editions).
 
-test("owner sees org settings; SSO sign-in is in every plan, org-wide MFA enforcement is not", async ({
+test("owner sees org settings; SSO sign-in and org-wide MFA enforcement are in every plan", async ({
   page,
 }) => {
   await login(page, OWNER);
@@ -59,9 +59,9 @@ test("owner sees org settings; SSO sign-in is in every plan, org-wide MFA enforc
       "Google, Microsoft, Okta and OpenID Connect sign-in are not in this deployment's plan.",
     ),
   ).toHaveCount(0);
-  await expect(
-    page.getByText("Organization-wide enforcement requires an Enterprise plan."),
-  ).toBeVisible();
+  // Org-wide two-factor enforcement is in every plan as well: the real toggle, not an upsell row.
+  await expect(page.getByText("Organization-wide enforcement requires an Enterprise plan.")).toHaveCount(0);
+  await expect(page.getByText("Require two-factor authentication").first()).toBeVisible();
 });
 
 test("a plain member cannot manage settings", async ({ page }) => {
