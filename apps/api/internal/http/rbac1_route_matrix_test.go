@@ -145,6 +145,7 @@ var rbac1WalkAllowed = map[string]map[string]rbac.Permission{
 		"RevokeNode":                        rbac.PermGatewayManage,
 		"RotateIPsecPSKs":                   rbac.PermIPsecManage,
 		"RouteLAN":                          rbac.PermSiteManage,
+		"CheckRouteLANRange":                rbac.PermSiteManage,
 		"SetCrossGatewayClientsEnabled":     rbac.PermGatewayManage,
 		"SetDeviceApproval":                 rbac.PermDeviceApprovalManage,
 		"SetFQDNResolverContextConfig":      rbac.PermFQDNResourceManage,

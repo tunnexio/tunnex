@@ -58,7 +58,8 @@ func pfx(s string) netip.Prefix { return netip.MustParsePrefix(s) }
 func p32(v int32) *int32 { return &v }
 
 // TestRegisterClusterRejectsOverlap: a VIP range overlapping the device pool OR an approved site subnet
-// is refused with the TYPED class in the teaching message (never silently accepted — ambiguous routing).
+// is refused with what it collides with, in plain words (SMOKE-FIX-2 D5: no internal class names) — never
+// silently accepted (ambiguous routing).
 func TestRegisterClusterRejectsOverlap(t *testing.T) {
 	pool := testPool(t)
 	svc := NewService(pool)
@@ -70,12 +71,12 @@ func TestRegisterClusterRejectsOverlap(t *testing.T) {
 	}
 
 	// Overlaps the device pool.
-	if _, err := svc.RegisterCluster(ctx, org, site, "c-pool", pfx("10.99.0.0/25"), pfx("10.96.0.0/12"), "k8s.acme.com", uuid.Nil, uuid.Nil, "", ""); err == nil || !strings.Contains(err.Error(), "pool") {
-		t.Fatalf("want a pool-class overlap refusal, got %v", err)
+	if _, err := svc.RegisterCluster(ctx, org, site, "c-pool", pfx("10.99.0.0/25"), pfx("10.96.0.0/12"), "k8s.acme.com", uuid.Nil, uuid.Nil, "", ""); err == nil || !strings.Contains(err.Error(), "the address range Tunnex gives to connected devices") {
+		t.Fatalf("want a device-address overlap refusal in plain words, got %v", err)
 	}
 	// Overlaps the approved site subnet.
-	if _, err := svc.RegisterCluster(ctx, org, site, "c-site", pfx("10.20.0.128/25"), pfx("10.96.0.0/12"), "k8s.acme.com", uuid.Nil, uuid.Nil, "", ""); err == nil || !strings.Contains(err.Error(), "site_subnet") {
-		t.Fatalf("want a site_subnet-class overlap refusal, got %v", err)
+	if _, err := svc.RegisterCluster(ctx, org, site, "c-site", pfx("10.20.0.128/25"), pfx("10.96.0.0/12"), "k8s.acme.com", uuid.Nil, uuid.Nil, "", ""); err == nil || !strings.Contains(err.Error(), "10.20.0.0/24, the range of another network") || strings.Contains(err.Error(), "site_subnet") {
+		t.Fatalf("want a network overlap refusal in plain words (no internal class name), got %v", err)
 	}
 	// A disjoint range is accepted.
 	if _, err := svc.RegisterCluster(ctx, org, site, "c-ok", pfx("100.64.0.0/16"), pfx("10.96.0.0/12"), "k8s.acme.com", uuid.Nil, uuid.Nil, "", ""); err != nil {

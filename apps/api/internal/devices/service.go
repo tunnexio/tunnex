@@ -1449,7 +1449,7 @@ func (s *Service) ResizePool(ctx context.Context, actor, orgID uuid.UUID, newCID
 			return e
 		}
 		if ov, ok := subnetguard.Check(newP, ranges.WithoutPool()); !ok {
-			return apierr.BadRequest("illegal_resize", "the new pool overlaps "+string(ov.Class)+" "+ov.With.String()+"; resize refused")
+			return apierr.BadRequest("illegal_resize", "The new device address range overlaps "+subnetguard.Describe(ov, "")+". Choose a range that does not overlap.")
 		}
 		// SINGLE read: the same device rows feed both the orphan check and the 409
 		// objects, so the check and the build can't drift (no phantom orphan, no

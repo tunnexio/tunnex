@@ -101,17 +101,28 @@ func admissibleRange(cidr netip.Prefix) error {
 func (s *Service) RegisterSite(ctx context.Context, actor, orgID uuid.UUID, name string) (sqlc.Site, error) {
 	var site sqlc.Site
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
-		created, err := q.CreateSite(ctx, sqlc.CreateSiteParams{OrgID: orgID, Name: name})
-		if err != nil {
-			return err
-		}
-		site = created
-		return s.auditSite(ctx, q, orgID, actor, site.ID, "site.created", map[string]any{"name": site.Name})
+		var err error
+		site, err = s.registerSiteTx(ctx, q, actor, orgID, name)
+		return err
 	})
+	if err != nil {
+		return sqlc.Site{}, err
+	}
+	return site, nil
+}
+
+// registerSiteTx is RegisterSite's body bound to the caller's transaction (SMOKE-FIX-2 D1: RouteLAN runs
+// the same four steps in ONE transaction). A duplicate name is mapped here, because the caller's tx is
+// aborted by the unique violation and must not continue.
+func (s *Service) registerSiteTx(ctx context.Context, q *sqlc.Queries, actor, orgID uuid.UUID, name string) (sqlc.Site, error) {
+	site, err := q.CreateSite(ctx, sqlc.CreateSiteParams{OrgID: orgID, Name: name})
 	if pgerr.IsUnique(err) {
-		return sqlc.Site{}, apierr.Conflict("site_name_taken", "a site with that name already exists in this organization")
+		return sqlc.Site{}, apierr.Conflict("site_name_taken", "a network with that name already exists in this organization")
 	}
 	if err != nil {
+		return sqlc.Site{}, err
+	}
+	if err := s.auditSite(ctx, q, orgID, actor, site.ID, "site.created", map[string]any{"name": site.Name}); err != nil {
 		return sqlc.Site{}, err
 	}
 	return site, nil
@@ -143,19 +154,28 @@ func (s *Service) AddSubnet(ctx context.Context, actor, orgID, siteID uuid.UUID,
 	}
 	var sub sqlc.SiteSubnet
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
-		added, err := q.AddSiteSubnet(ctx, sqlc.AddSiteSubnetParams{SiteID: siteID, Cidr: cidr.Masked()})
-		if err != nil {
-			return err
-		}
-		sub = added
-		return s.audit(ctx, q, orgID, actor, sub.ID, "site.subnet_advertised", map[string]any{
-			"cidr": sub.Cidr.String(), "site_id": siteID.String(),
-		})
+		var err error
+		sub, err = s.addSubnetTx(ctx, q, actor, orgID, siteID, cidr)
+		return err
 	})
 	if pgerr.IsUnique(err) {
 		return sqlc.SiteSubnet{}, apierr.Conflict("subnet_exists", "that subnet is already on the site")
 	}
 	if err != nil {
+		return sqlc.SiteSubnet{}, err
+	}
+	return sub, nil
+}
+
+// addSubnetTx is AddSubnet's insert + audit bound to the caller's transaction (SMOKE-FIX-2 D1).
+func (s *Service) addSubnetTx(ctx context.Context, q *sqlc.Queries, actor, orgID, siteID uuid.UUID, cidr netip.Prefix) (sqlc.SiteSubnet, error) {
+	sub, err := q.AddSiteSubnet(ctx, sqlc.AddSiteSubnetParams{SiteID: siteID, Cidr: cidr.Masked()})
+	if err != nil {
+		return sqlc.SiteSubnet{}, err
+	}
+	if err := s.audit(ctx, q, orgID, actor, sub.ID, "site.subnet_advertised", map[string]any{
+		"cidr": sub.Cidr.String(), "site_id": siteID.String(),
+	}); err != nil {
 		return sqlc.SiteSubnet{}, err
 	}
 	return sub, nil
@@ -412,6 +432,7 @@ func (s *Service) ApproveSubnet(ctx context.Context, actor, orgID, subnetID uuid
 	var refusal *subnetguard.Overlap
 	var inadmissible error
 	var inadmissibleCIDR string
+	var candidate netip.Prefix
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		if e := q.LockDeviceKey(ctx, orgID.String()); e != nil {
 			return e
@@ -427,46 +448,15 @@ func (s *Service) ApproveSubnet(ctx context.Context, actor, orgID, subnetID uuid
 			}
 			return e
 		}
-		if sub.Status == "approved" {
-			return nil // idempotent no-op
-		}
-		// SSI-1: a range advertised before the admissibility gate existed may still be pending. It is
-		// refused here, typed, and stays pending for the operator to remove; nothing is approved.
-		if e := admissibleRange(sub.Cidr); e != nil {
-			inadmissible = e
-			inadmissibleCIDR = sub.Cidr.String()
-			return nil
-		}
-		// M6: serialize the disjointness read against every other range-writing seam (ResizePool +
-		// k8s.RegisterCluster) with the SAME org advisory lock. Without it, a subnet-approval racing a
-		// cluster registration (or a pool resize) could both pass the READ-COMMITTED check on a set that
-		// excludes the other's uncommitted range, committing an overlap the unique index can't catch.
-		// The candidate must be disjoint from the org's approved subnets + the pool. The candidate is
-		// PENDING, so it is NOT in the approved-only list — pass the WHOLE approved set to the validator.
-		// (A prior `a.Cidr != sub.Cidr` filter here was a BYPASS wearing a convenience costume: it
-		// exempted the exact-duplicate-CIDR collision — the ONE class the org-wide check most needs,
-		// since site_subnets uniqueness is per-SITE, not per-org, so two sites CAN advertise the same
-		// CIDR. Its stated purpose — exclude the candidate from its own list — was already satisfied
-		// structurally. See the validator-input-filtering law in docs/S8.1-decisions.md.)
-		// The whole input set (approved subnets + pool + the org's cluster VIP ranges) is assembled by the
-		// shared collector — S10.3 F2: a new range class joins EVERY seam, and no caller can silently omit
-		// one. The candidate is PENDING, so it is not in the approved-only list (no self-collision needed).
-		ranges, e := subnetguard.Collect(ctx, subnetsrc.Source{Q: q}, orgID)
+		candidate = sub.Cidr
+		ov, bad, e := s.approveSubnetTx(ctx, q, actor, orgID, sub.ID, sub.Cidr, sub.Status)
 		if e != nil {
 			return e
 		}
-		if ov, ok := subnetguard.Check(sub.Cidr, ranges); !ok {
-			refusal = &ov // signal refusal; the tx COMMITS as a no-op, the audit + error happen OUTSIDE
-			return nil
-		}
-		if e := q.VersionProviderRangeOrganization(ctx, orgID); e != nil {
-			return e
-		}
-		if _, e := q.ApproveSiteSubnet(ctx, subnetID); e != nil {
-			return e
-		}
-		if e := s.audit(ctx, q, orgID, actor, subnetID, "site.subnet_approved", map[string]any{"cidr": sub.Cidr.String()}); e != nil {
-			return e
+		// A refusal COMMITS as a no-op; the audit + typed error happen OUTSIDE (they must survive it).
+		refusal = ov
+		if bad != nil {
+			inadmissible, inadmissibleCIDR = bad, sub.Cidr.String()
 		}
 		return nil
 	})
@@ -488,13 +478,93 @@ func (s *Service) ApproveSubnet(ctx context.Context, actor, orgID, subnetID uuid
 		// AUDIT the refusal in its own committed op (it must survive the refusal), then return typed.
 		_ = s.audit(ctx, s.q, orgID, actor, subnetID, "site.subnet_approval_refused",
 			map[string]any{"overlap_class": string(refusal.Class), "overlaps": refusal.With.String()})
-		// S8.5 rider — teaching text on the ONE validator's refusal (rendered verbatim per convention): the
-		// solo-admin who hits a range collision on the one-screen affordance gets a next step, not a dead end.
-		return apierr.Conflict("subnet_not_disjoint",
-			"this subnet overlaps the "+string(refusal.Class)+" range "+refusal.With.String()+"; approval refused. "+
-				"Both sides use overlapping addresses, options: renumber one LAN to a non-overlapping range, or subnet-mapping (roadmap).")
+		_, owner := s.rangeOwner(ctx, orgID, *refusal)
+		return overlapRefusal(candidate, *refusal, owner)
 	}
 	return nil
+}
+
+// approveSubnetTx is the approval body bound to the caller's transaction, which must already hold
+// LockDeviceKey + LockProviderRangeOrganization (in that order). It returns the overlap that refused the
+// candidate, or the admissibility refusal, without writing anything in either case; on success it
+// approves and audits in the tx. Shared by ApproveSubnet and RouteLAN (SMOKE-FIX-2 D1), so the short
+// path's approval is the long path's approval.
+func (s *Service) approveSubnetTx(ctx context.Context, q *sqlc.Queries, actor, orgID, subnetID uuid.UUID, cidr netip.Prefix, status string) (*subnetguard.Overlap, error, error) {
+	if status == "approved" {
+		return nil, nil, nil // idempotent no-op
+	}
+	// SSI-1: a range advertised before the admissibility gate existed may still be pending. It is
+	// refused here, typed, and stays pending for the operator to remove; nothing is approved.
+	if e := admissibleRange(cidr); e != nil {
+		return nil, e, nil
+	}
+	// M6: the disjointness read is serialized against every other range-writing seam (ResizePool +
+	// k8s.RegisterCluster) by the org advisory locks the caller holds. Without them, a subnet-approval
+	// racing a cluster registration (or a pool resize) could both pass the READ-COMMITTED check on a set
+	// that excludes the other's uncommitted range, committing an overlap the unique index can't catch.
+	// The candidate is PENDING, so it is NOT in the approved-only list — the WHOLE approved set goes to the
+	// validator. (A prior `a.Cidr != sub.Cidr` filter here was a BYPASS wearing a convenience costume: it
+	// exempted the exact-duplicate-CIDR collision — the ONE class the org-wide check most needs, since
+	// site_subnets uniqueness is per-SITE, not per-org, so two sites CAN advertise the same CIDR. See the
+	// validator-input-filtering law in docs/S8.1-decisions.md.) The whole input set (approved subnets +
+	// pool + the org's cluster VIP ranges + IPsec reservations) is assembled by the shared collector —
+	// S10.3 F2: a new range class joins EVERY seam, and no caller can silently omit one.
+	ranges, e := subnetguard.Collect(ctx, subnetsrc.Source{Q: q}, orgID)
+	if e != nil {
+		return nil, nil, e
+	}
+	if ov, ok := subnetguard.Check(cidr, ranges); !ok {
+		return &ov, nil, nil
+	}
+	if e := q.VersionProviderRangeOrganization(ctx, orgID); e != nil {
+		return nil, nil, e
+	}
+	if _, e := q.ApproveSiteSubnet(ctx, subnetID); e != nil {
+		return nil, nil, e
+	}
+	return nil, nil, s.audit(ctx, q, orgID, actor, subnetID, "site.subnet_approved", map[string]any{"cidr": cidr.String()})
+}
+
+// rangeOwner names the network that owns an overlapping APPROVED range, so a refusal can say "Network B"
+// instead of a class name (SMOKE-FIX-2 D5). It reads outside any transaction: a failed read must not
+// abort the caller's tx, and an unresolved owner only makes the sentence less specific, never wrong.
+func (s *Service) rangeOwner(ctx context.Context, orgID uuid.UUID, ov subnetguard.Overlap) (uuid.UUID, string) {
+	if ov.Class != subnetguard.ClassSiteSubnet {
+		return uuid.Nil, ""
+	}
+	subs, err := s.q.ListSiteSubnetsForOrg(ctx, orgID)
+	if err != nil {
+		return uuid.Nil, ""
+	}
+	for _, ss := range subs {
+		if ss.Cidr.Masked() != ov.With.Masked() {
+			continue
+		}
+		site, err := s.q.GetSite(ctx, sqlc.GetSiteParams{ID: ss.SiteID, OrgID: orgID})
+		if err != nil {
+			return uuid.Nil, ""
+		}
+		return site.ID, site.Name
+	}
+	return uuid.Nil, ""
+}
+
+// overlapRefusal is the ONE refusal sentence for a range the disjointness validator refused (SMOKE-FIX-2
+// D5). The code stays `subnet_not_disjoint`; the text is for people: it names the network (or what else
+// owns the addresses) and the range, and says what to do. No internal class names, no roadmap.
+func overlapRefusal(cidr netip.Prefix, ov subnetguard.Overlap, owner string) error {
+	c := cidr.Masked().String()
+	if ov.Class == subnetguard.ClassSiteSubnet && ov.With.Masked() == cidr.Masked() {
+		if owner == "" {
+			return apierr.Conflict("subnet_not_disjoint", c+" is already the range of another network. Choose a different range.")
+		}
+		return apierr.Conflict("subnet_not_disjoint", c+" is already the range of the network "+owner+". Choose a different range.")
+	}
+	tail := "Choose a range that does not overlap."
+	if ov.Class == subnetguard.ClassSiteSubnet && owner != "" {
+		tail = "Choose a range that does not overlap, or change the range of " + owner + " first."
+	}
+	return apierr.Conflict("subnet_not_disjoint", c+" overlaps "+subnetguard.Describe(ov, owner)+". "+tail)
 }
 
 // RemoveSubnet un-advertises a site subnet (WF-5). Correcting a mis-advertised subnet no longer needs a

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -159,8 +160,8 @@ func routedRangesWithResolverHosts(ranges []string, forwards []sitessvc.DNSForwa
 
 // RouteLAN POST /organizations/{orgId}/routed-lans — the S8.5 D1 one-screen affordance: route a LAN
 // through a gateway in one call (register-site + bind + advertise + approve, byte-identical to the long
-// path). site:manage (all-editions core, D11). A range collision returns the typed refusal (site+bind+
-// pending persist). name is optional.
+// path). site:manage (all-editions core, D11). All or nothing (SMOKE-FIX-2 D1): a range collision returns
+// the typed refusal and writes nothing. name is optional.
 func (s apiServer) RouteLAN(ctx context.Context, req api.RouteLANRequestObject) (api.RouteLANResponseObject, error) {
 	if _, err := authorize(ctx, req.OrgId, rbac.PermSiteManage); err != nil {
 		return nil, err
@@ -178,16 +179,62 @@ func (s apiServer) RouteLAN(ctx context.Context, req api.RouteLANRequestObject) 
 	}
 	p, _ := authctx.PrincipalFrom(ctx)
 	site, _, err := s.sites.RouteLAN(ctx, p.UserID, req.OrgId, req.Body.NodeId, name, cidr)
-	// SSI-6: converge even on a refusal. An overlap refusal still leaves the gateway BOUND to a site, which
-	// is a hub-set membership change exactly like an explicit bind; skipping it left an organization set
-	// up through this path with no persisted hub set at all.
-	if site.ID != uuid.Nil {
-		s.siteTopologyChanged(ctx, req.OrgId, "route_lan")
+	if err != nil {
+		// SMOKE-FIX-2 D1: a refusal rolls the whole call back (no site, no binding, no pending range), so
+		// the hub set has not changed and there is nothing to converge. (SSI-6 converged on refusal because
+		// a refusal used to leave the gateway bound to a half-built site.)
+		return nil, err
 	}
+	// SSI-6: a new or resumed network changes hub-set membership exactly like an explicit bind.
+	s.siteTopologyChanged(ctx, req.OrgId, "route_lan")
+	return api.RouteLAN201JSONResponse{Body: toAPISite(site), Headers: api.RouteLAN201ResponseHeaders{XRequestId: reqID(ctx)}}, nil
+}
+
+// CheckRouteLANRange POST /organizations/{orgId}/routed-lans/check — SMOKE-FIX-2 D2: the console's step-2
+// range check. The same validator as RouteLAN, read-only (no write, no audit). site:manage, the same
+// permission as the create it previews.
+func (s apiServer) CheckRouteLANRange(ctx context.Context, req api.CheckRouteLANRangeRequestObject) (api.CheckRouteLANRangeResponseObject, error) {
+	if _, err := authorize(ctx, req.OrgId, rbac.PermSiteManage); err != nil {
+		return nil, err
+	}
+	if req.Body == nil {
+		return nil, apierr.BadRequest("invalid_request", "cidr is required")
+	}
+	cidr, err := netip.ParsePrefix(strings.TrimSpace(req.Body.Cidr))
+	if err != nil || !cidr.Addr().Is4() {
+		return nil, apierr.BadRequest("invalid_cidr", "Enter the range as an IPv4 CIDR, for example 10.20.0.0/24.")
+	}
+	var nodeID *uuid.UUID
+	if req.Body.NodeId != nil {
+		id := uuid.UUID(*req.Body.NodeId)
+		nodeID = &id
+	}
+	res, err := s.sites.CheckRange(ctx, req.OrgId, nodeID, cidr)
 	if err != nil {
 		return nil, err
 	}
-	return api.RouteLAN201JSONResponse{Body: toAPISite(site), Headers: api.RouteLAN201ResponseHeaders{XRequestId: reqID(ctx)}}, nil
+	body := api.RouteLANCheck{Ok: res.OK}
+	if res.Code != "" {
+		body.Code = &res.Code
+	}
+	if res.Message != "" {
+		body.Message = &res.Message
+	}
+	if c := res.Conflict; c != nil {
+		conflict := api.RouteLANCheckConflict{Kind: c.Kind, SameRange: c.SameRange}
+		if c.Range != "" {
+			conflict.Range = &c.Range
+		}
+		if c.NetworkID != uuid.Nil {
+			id := c.NetworkID
+			conflict.NetworkId = &id
+		}
+		if c.NetworkName != "" {
+			conflict.NetworkName = &c.NetworkName
+		}
+		body.Conflict = &conflict
+	}
+	return api.CheckRouteLANRange200JSONResponse{Body: body, Headers: api.CheckRouteLANRange200ResponseHeaders{XRequestId: reqID(ctx)}}, nil
 }
 
 func (s apiServer) RegisterSite(ctx context.Context, req api.RegisterSiteRequestObject) (api.RegisterSiteResponseObject, error) {

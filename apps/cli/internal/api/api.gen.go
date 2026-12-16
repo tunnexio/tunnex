@@ -9324,6 +9324,44 @@ type RestoreDevicesResult struct {
 	Restored int `json:"restored"`
 }
 
+// RouteLANCheck defines model for RouteLANCheck.
+type RouteLANCheck struct {
+	// Code The refusal code when ok is false (subnet_not_disjoint, or an admissibility code).
+	Code     *string                `json:"code,omitempty"`
+	Conflict *RouteLANCheckConflict `json:"conflict,omitempty"`
+
+	// Message A plain sentence for people, naming what the range collides with.
+	Message *string `json:"message,omitempty"`
+
+	// Ok True when the range may be used.
+	Ok bool `json:"ok"`
+}
+
+// RouteLANCheckConflict defines model for RouteLANCheckConflict.
+type RouteLANCheckConflict struct {
+	// Kind What owns the overlapping addresses — network, device_addresses, kubernetes, cloud_vpn, reserved or unknown.
+	Kind string `json:"kind"`
+
+	// NetworkId The network that owns the range (kind network).
+	NetworkId   *openapi_types.UUID `json:"network_id,omitempty"`
+	NetworkName *string             `json:"network_name,omitempty"`
+
+	// Range The existing range the candidate overlaps.
+	Range *string `json:"range,omitempty"`
+
+	// SameRange The candidate is exactly this network's range (not a partial overlap).
+	SameRange bool `json:"same_range"`
+}
+
+// RouteLANCheckRequest defines model for RouteLANCheckRequest.
+type RouteLANCheckRequest struct {
+	// Cidr The candidate range (IPv4 CIDR).
+	Cidr string `json:"cidr"`
+
+	// NodeId Optional gateway the range would be routed through.
+	NodeId *openapi_types.UUID `json:"node_id,omitempty"`
+}
+
 // RouteLANRequest defines model for RouteLANRequest.
 type RouteLANRequest struct {
 	// Cidr The LAN CIDR to route (IPv4). Validated disjoint from the org's other subnets + pool.
@@ -12345,6 +12383,9 @@ type UpdateResourceJSONRequestBody = ResourceRequest
 // RouteLANJSONRequestBody defines body for RouteLAN for application/json ContentType.
 type RouteLANJSONRequestBody = RouteLANRequest
 
+// CheckRouteLANRangeJSONRequestBody defines body for CheckRouteLANRange for application/json ContentType.
+type CheckRouteLANRangeJSONRequestBody = RouteLANCheckRequest
+
 // PublishSandboxTemplateJSONRequestBody defines body for PublishSandboxTemplate for application/json ContentType.
 type PublishSandboxTemplateJSONRequestBody = SandboxPublicationUpdate
 
@@ -14362,6 +14403,11 @@ type ClientInterface interface {
 	RouteLANWithBody(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	RouteLAN(ctx context.Context, orgId openapi_types.UUID, body RouteLANJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CheckRouteLANRangeWithBody request with any body
+	CheckRouteLANRangeWithBody(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CheckRouteLANRange(ctx context.Context, orgId openapi_types.UUID, body CheckRouteLANRangeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListRoutedRanges request
 	ListRoutedRanges(ctx context.Context, orgId openapi_types.UUID, params *ListRoutedRangesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22555,6 +22601,30 @@ func (c *Client) RouteLANWithBody(ctx context.Context, orgId openapi_types.UUID,
 
 func (c *Client) RouteLAN(ctx context.Context, orgId openapi_types.UUID, body RouteLANJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRouteLANRequest(c.Server, orgId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CheckRouteLANRangeWithBody(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCheckRouteLANRangeRequestWithBody(c.Server, orgId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CheckRouteLANRange(ctx context.Context, orgId openapi_types.UUID, body CheckRouteLANRangeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCheckRouteLANRangeRequest(c.Server, orgId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -46552,6 +46622,53 @@ func NewRouteLANRequestWithBody(server string, orgId openapi_types.UUID, content
 	return req, nil
 }
 
+// NewCheckRouteLANRangeRequest calls the generic CheckRouteLANRange builder with application/json body
+func NewCheckRouteLANRangeRequest(server string, orgId openapi_types.UUID, body CheckRouteLANRangeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCheckRouteLANRangeRequestWithBody(server, orgId, "application/json", bodyReader)
+}
+
+// NewCheckRouteLANRangeRequestWithBody generates requests for CheckRouteLANRange with any type of body
+func NewCheckRouteLANRangeRequestWithBody(server string, orgId openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/routed-lans/check", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListRoutedRangesRequest generates requests for ListRoutedRanges
 func NewListRoutedRangesRequest(server string, orgId openapi_types.UUID, params *ListRoutedRangesParams) (*http.Request, error) {
 	var err error
@@ -53282,6 +53399,11 @@ type ClientWithResponsesInterface interface {
 	RouteLANWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RouteLANResponse, error)
 
 	RouteLANWithResponse(ctx context.Context, orgId openapi_types.UUID, body RouteLANJSONRequestBody, reqEditors ...RequestEditorFn) (*RouteLANResponse, error)
+
+	// CheckRouteLANRangeWithBodyWithResponse request with any body
+	CheckRouteLANRangeWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CheckRouteLANRangeResponse, error)
+
+	CheckRouteLANRangeWithResponse(ctx context.Context, orgId openapi_types.UUID, body CheckRouteLANRangeJSONRequestBody, reqEditors ...RequestEditorFn) (*CheckRouteLANRangeResponse, error)
 
 	// ListRoutedRangesWithResponse request
 	ListRoutedRangesWithResponse(ctx context.Context, orgId openapi_types.UUID, params *ListRoutedRangesParams, reqEditors ...RequestEditorFn) (*ListRoutedRangesResponse, error)
@@ -63790,6 +63912,29 @@ func (r RouteLANResponse) StatusCode() int {
 	return 0
 }
 
+type CheckRouteLANRangeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *RouteLANCheck
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r CheckRouteLANRangeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CheckRouteLANRangeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type ListRoutedRangesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -71904,6 +72049,23 @@ func (c *ClientWithResponses) RouteLANWithResponse(ctx context.Context, orgId op
 		return nil, err
 	}
 	return ParseRouteLANResponse(rsp)
+}
+
+// CheckRouteLANRangeWithBodyWithResponse request with arbitrary body returning *CheckRouteLANRangeResponse
+func (c *ClientWithResponses) CheckRouteLANRangeWithBodyWithResponse(ctx context.Context, orgId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CheckRouteLANRangeResponse, error) {
+	rsp, err := c.CheckRouteLANRangeWithBody(ctx, orgId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCheckRouteLANRangeResponse(rsp)
+}
+
+func (c *ClientWithResponses) CheckRouteLANRangeWithResponse(ctx context.Context, orgId openapi_types.UUID, body CheckRouteLANRangeJSONRequestBody, reqEditors ...RequestEditorFn) (*CheckRouteLANRangeResponse, error) {
+	rsp, err := c.CheckRouteLANRange(ctx, orgId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCheckRouteLANRangeResponse(rsp)
 }
 
 // ListRoutedRangesWithResponse request returning *ListRoutedRangesResponse
@@ -87501,6 +87663,39 @@ func ParseRouteLANResponse(rsp *http.Response) (*RouteLANResponse, error) {
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCheckRouteLANRangeResponse parses an HTTP response from a CheckRouteLANRangeWithResponse call
+func ParseCheckRouteLANRangeResponse(rsp *http.Response) (*CheckRouteLANRangeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CheckRouteLANRangeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RouteLANCheck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error

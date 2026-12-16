@@ -312,8 +312,8 @@ func (s *Service) registerCluster(ctx context.Context, orgID, siteID, connectorN
 		}
 		if ov, ok := subnetguard.Check(vipRange, ranges); !ok {
 			return apierr.BadRequest("vip_range_overlap",
-				"the VIP range "+vipRange.String()+" overlaps "+string(ov.Class)+" "+ov.With.String()+
-					"; choose a range disjoint from your device pool, your site subnets, and other clusters' VIP ranges")
+				"The service address range "+vipRange.String()+" overlaps "+subnetguard.Describe(ov, "")+
+					". Choose a range that does not overlap your device addresses, your networks or other clusters.")
 		}
 		// Reserve the DNS VIP (the range's first allocatable, .2 — .1 is conventionally a gateway) so a
 		// Service can never be handed it; the gateway answers DNS on it (fail-closed on the wire). The range

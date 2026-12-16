@@ -12,6 +12,8 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/db/sqlc"
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/k8sapiaccess"
+	"github.com/tunnexio/tunnex/apps/api/internal/subnetguard"
+	"github.com/tunnexio/tunnex/apps/api/internal/subnetsrc"
 )
 
 // ListRoutedRanges returns the org's DECLARED routed LAN ranges for split-tunnel device AllowedIPs
@@ -170,94 +172,219 @@ func (s *Service) ListRoutedForwards(ctx context.Context, orgID uuid.UUID, range
 }
 
 // RouteLAN is the S8.5 D1 ONE-SCREEN affordance's backend: it routes a LAN CIDR through a gateway in a
-// single call by COMPOSING the four existing service methods — RegisterSite → BindNode → AddSubnet →
-// ApproveSubnet. It is deliberately a COMPOSITE OF THE SAME CODE, not a new bespoke flow: so the DB state
-// (site row, node.site_id, the approved subnet) AND the audit trail (the FOUR constituent events, by
-// construction) are BYTE-IDENTICAL to an admin performing the four steps by hand — the short path is
-// exactly as auditable as the long one, and never emits a single composite event. If the disjointness
-// validator REFUSES the approval (the range collides), the site + bind + PENDING subnet persist — again
-// byte-identical to the long path's advertise-then-refused state — and the typed refusal (with its S8.5
-// teaching text) is returned. name is optional: blank derives a sensible default from the CIDR.
+// single call by COMPOSING the same four steps as the long path — register site → bind gateway →
+// advertise → approve — through the SAME tx-bound helpers RegisterSite/BindNode/AddSubnet/ApproveSubnet
+// use, so the DB state AND the audit trail (the four constituent events, never a composite) are
+// BYTE-IDENTICAL to an admin performing the four steps by hand.
+//
+// SMOKE-FIX-2 D1: ALL OR NOTHING. The four steps run in ONE transaction. Before, each step committed on
+// its own and a disjointness refusal left a site, a bound gateway and a pending range behind (the S8.5 #2
+// "resume target"): the operator saw an error AND a network they never created. Now a refusal rolls the
+// whole call back, the refusal is audited outside the tx (it must survive), and the typed
+// `subnet_not_disjoint` is returned with a plain sentence naming the network that owns the range.
+//
+// A gateway already in a network RESUMES that network: the existing site and every pending range on it
+// are left exactly as they are (RouteLAN never deletes existing state); a same-CIDR resume reuses the
+// existing row. name is optional: blank derives a sensible default from the CIDR.
 func (s *Service) RouteLAN(ctx context.Context, actor, orgID, nodeID uuid.UUID, name string, cidr netip.Prefix) (sqlc.Site, sqlc.SiteSubnet, error) {
-	// SSI-1: an inadmissible range is refused before ANY row is written. This is deliberately unlike an
-	// overlap refusal (which persists site+bind+pending as the resume target): an overlap can be cured by
-	// changing the other side, a public or over-wide range never can, so there is nothing to resume.
+	// SSI-1: an inadmissible range is refused before ANY row is written.
 	if err := admissibleRange(cidr); err != nil {
 		return sqlc.Site{}, sqlc.SiteSubnet{}, err
 	}
 	if err := s.requireGatewayCarrier(ctx, orgID, nodeID); err != nil {
 		return sqlc.Site{}, sqlc.SiteSubnet{}, err
 	}
-	// RETRY-SAFE by RESUME, not re-create (S8.5 #2). If this gateway already carries a half-built site from
-	// a prior attempt (a refusal left it site+bound+pending), advance THAT site — never register a second
-	// (which, with the old unconditional BindNode, silently re-homed the gateway and orphaned the first
-	// site). GetNodeSiteBinding tells us the gateway's current binding.
-	cur, err := s.q.GetNodeSiteBinding(ctx, sqlc.GetNodeSiteBindingParams{ID: nodeID, OrgID: orgID})
-	if err == pgx.ErrNoRows {
-		return sqlc.Site{}, sqlc.SiteSubnet{}, apierr.NotFound("node_or_site_not_found", "no such node in this organization")
+	if name == "" {
+		name = "LAN " + cidr.Masked().String()
 	}
-	if err != nil {
-		return sqlc.Site{}, sqlc.SiteSubnet{}, err
-	}
-
-	var site sqlc.Site
-	if cur.Valid {
-		// RESUME the gateway's existing site — advertise THIS CIDR and mutate NOTHING else. A prior pending
-		// subnet (a long-path advertisement awaiting review, or the abandoned CIDR of a failed attempt) is
-		// SOMEONE'S awaited work, not residue to sweep — RouteLAN never hard-deletes existing site state
-		// (the pre-fold invariant; deleting it silently is a data-loss class). If the resume leaves two
-		// pendings, that is the true state: two advertisements await review, both visible + approvable via
-		// the normal surfaces. The only guard is additive (below): a same-CIDR resume reuses, never dups.
-		site, err = s.GetSite(ctx, orgID, cur.Bytes)
-		if err != nil {
-			return sqlc.Site{}, sqlc.SiteSubnet{}, err
+	var (
+		site    sqlc.Site
+		sub     sqlc.SiteSubnet
+		resumed bool
+		refusal *subnetguard.Overlap
+	)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		// The same advisory locks, in the same order, as ApproveSubnet: taken FIRST so the whole composite
+		// is serialized against every other range-writing seam, and no new lock order exists.
+		if e := q.LockDeviceKey(ctx, orgID.String()); e != nil {
+			return e
 		}
-	} else {
-		// FRESH: register + bind. name is optional; blank derives a sensible default from the CIDR.
-		if name == "" {
-			name = "LAN " + cidr.Masked().String()
+		if _, e := q.LockProviderRangeOrganization(ctx, orgID); e != nil {
+			return e
 		}
-		site, err = s.RegisterSite(ctx, actor, orgID, name)
-		if err != nil {
-			return sqlc.Site{}, sqlc.SiteSubnet{}, err
+		cur, e := q.GetNodeSiteBinding(ctx, sqlc.GetNodeSiteBindingParams{ID: nodeID, OrgID: orgID})
+		if e == pgx.ErrNoRows {
+			return apierr.NotFound("node_or_site_not_found", "no such node in this organization")
 		}
-		if err := s.BindNode(ctx, actor, orgID, site.ID, nodeID); err != nil {
-			// SSI-1 (finding F11): the site was created a moment ago for THIS call and nothing references
-			// it yet. Leaving it would make the operator's retry fail with site_name_taken on a site they
-			// never saw. Remove it; the bind error is still what the caller gets.
-			if _, derr := s.q.DeleteSite(ctx, sqlc.DeleteSiteParams{ID: site.ID, OrgID: orgID}); derr != nil {
-				return site, sqlc.SiteSubnet{}, errors.Join(err, derr)
-			}
-			return sqlc.Site{}, sqlc.SiteSubnet{}, err
+		if e != nil {
+			return e
 		}
-	}
-
-	// Advertise + approve the target CIDR. A same-CIDR resume finds the surviving pending subnet (subnet_exists)
-	// and approves THAT rather than erroring — idempotent.
-	sub, err := s.AddSubnet(ctx, actor, orgID, site.ID, cidr)
-	if err != nil {
-		var ae *apierr.Error
-		if errors.As(err, &ae) && ae.Code == "subnet_exists" {
-			existing, e := s.q.ListSiteSubnets(ctx, site.ID)
+		if cur.Valid {
+			resumed = true
+			site, e = q.GetSite(ctx, sqlc.GetSiteParams{ID: cur.Bytes, OrgID: orgID})
 			if e != nil {
-				return site, sqlc.SiteSubnet{}, e
-			}
-			found := false
-			for _, ss := range existing {
-				if ss.Cidr.Masked() == cidr.Masked() {
-					sub, found = ss, true
-					break
-				}
-			}
-			if !found {
-				return site, sqlc.SiteSubnet{}, err
+				return apierr.NotFound("site_not_found", "no such site in this organization")
 			}
 		} else {
-			return site, sqlc.SiteSubnet{}, err
+			if site, e = s.registerSiteTx(ctx, q, actor, orgID, name); e != nil {
+				return e
+			}
+			changed, e := s.bindNode(ctx, q, orgID, site.ID, nodeID)
+			if e != nil {
+				return e
+			}
+			if changed {
+				if e := s.auditSite(ctx, q, orgID, actor, site.ID, "site.gateway_bound", map[string]any{"node_id": nodeID.String()}); e != nil {
+					return e
+				}
+			}
 		}
+		// Advertise. A same-CIDR resume reuses the existing row; the read comes BEFORE the insert because a
+		// unique violation inside this single tx would abort it.
+		existing, e := q.ListSiteSubnets(ctx, site.ID)
+		if e != nil {
+			return e
+		}
+		found := false
+		for _, ss := range existing {
+			if ss.Cidr.Masked() == cidr.Masked() {
+				sub, found = ss, true
+				break
+			}
+		}
+		if !found {
+			if sub, e = s.addSubnetTx(ctx, q, actor, orgID, site.ID, cidr); e != nil {
+				return e
+			}
+		}
+		ov, bad, e := s.approveSubnetTx(ctx, q, actor, orgID, sub.ID, sub.Cidr, sub.Status)
+		if e != nil {
+			return e
+		}
+		if bad != nil {
+			return bad // unreachable after the gate above; still rolls back, never half-commits
+		}
+		if ov != nil {
+			refusal = ov
+			return errRouteRefused // roll back EVERYTHING this call wrote
+		}
+		return nil
+	})
+	if refusal != nil {
+		// The refusal is audited outside the rolled-back tx, against a target that still exists: the
+		// gateway's existing network on resume, otherwise the gateway itself (no site was kept).
+		meta := map[string]any{"cidr": cidr.Masked().String(), "overlap_class": string(refusal.Class), "overlaps": refusal.With.String(), "network_name": name}
+		if resumed {
+			meta["network_name"] = site.Name
+			_ = s.auditSite(ctx, s.q, orgID, actor, site.ID, "site.subnet_approval_refused", meta)
+		} else {
+			_ = s.auditTarget(ctx, s.q, orgID, actor, "node", nodeID.String(), "site.subnet_approval_refused", meta)
+		}
+		_, owner := s.rangeOwner(ctx, orgID, *refusal)
+		return sqlc.Site{}, sqlc.SiteSubnet{}, overlapRefusal(cidr, *refusal, owner)
 	}
-	if err := s.ApproveSubnet(ctx, actor, orgID, sub.ID); err != nil {
-		return site, sub, err // refusal: site+bind+pending persist (byte-identical to advertise-then-refused)
+	if err != nil {
+		return sqlc.Site{}, sqlc.SiteSubnet{}, subnetsrc.ProviderConflict(err)
 	}
 	return site, sub, nil
+}
+
+// errRouteRefused is RouteLAN's internal rollback signal for a disjointness refusal; it never leaves the
+// package (the caller receives the typed subnet_not_disjoint instead).
+var errRouteRefused = errors.New("route refused by the disjointness validator")
+
+// RangeConflict is what a candidate range collided with, for the console's step-2 check (SMOKE-FIX-2 D2).
+type RangeConflict struct {
+	// Kind: network | device_addresses | kubernetes | cloud_vpn | reserved | unknown.
+	Kind        string
+	Range       string
+	NetworkID   uuid.UUID // set when Kind is network and the owner was resolved
+	NetworkName string
+	// SameRange: the candidate IS the network's range (not a partial overlap) — the console then offers
+	// to add the gateway to that network instead of creating a second one.
+	SameRange bool
+}
+
+// RangeCheck is the read-only answer to "may this range become a network's range?".
+type RangeCheck struct {
+	OK       bool
+	Code     string
+	Message  string
+	Conflict *RangeConflict
+}
+
+// CheckRange answers, WITHOUT writing anything, whether RouteLAN would accept cidr for the gateway
+// nodeID (optional). It is the SAME validator RouteLAN and ApproveSubnet run — admissibility, then
+// subnetguard.Collect + Check over every range class — so the console never re-implements disjointness.
+// A gateway already in a network that already has exactly this range approved is OK (creating would be a
+// no-op resume). The answer is advisory: the create re-checks under the org locks and is atomic.
+func (s *Service) CheckRange(ctx context.Context, orgID uuid.UUID, nodeID *uuid.UUID, cidr netip.Prefix) (RangeCheck, error) {
+	if err := admissibleRange(cidr); err != nil {
+		var ae *apierr.Error
+		if errors.As(err, &ae) {
+			return RangeCheck{Code: ae.Code, Message: ae.Message}, nil
+		}
+		return RangeCheck{}, err
+	}
+	var own uuid.UUID
+	if nodeID != nil {
+		cur, err := s.q.GetNodeSiteBinding(ctx, sqlc.GetNodeSiteBindingParams{ID: *nodeID, OrgID: orgID})
+		if err == pgx.ErrNoRows {
+			return RangeCheck{}, apierr.NotFound("node_or_site_not_found", "no such node in this organization")
+		}
+		if err != nil {
+			return RangeCheck{}, err
+		}
+		if cur.Valid {
+			own = cur.Bytes
+		}
+	}
+	if own != uuid.Nil {
+		subs, err := s.q.ListSiteSubnets(ctx, own)
+		if err != nil {
+			return RangeCheck{}, err
+		}
+		for _, ss := range subs {
+			if ss.Status == "approved" && ss.Cidr.Masked() == cidr.Masked() {
+				return RangeCheck{OK: true}, nil
+			}
+		}
+	}
+	ranges, err := subnetguard.Collect(ctx, subnetsrc.Source{Q: s.q}, orgID)
+	if err != nil {
+		return RangeCheck{}, err
+	}
+	ov, ok := subnetguard.Check(cidr, ranges)
+	if ok {
+		return RangeCheck{OK: true}, nil
+	}
+	ownerID, owner := s.rangeOwner(ctx, orgID, ov)
+	conflict := &RangeConflict{Kind: rangeKind(ov.Class), NetworkID: ownerID, NetworkName: owner}
+	if ov.With.IsValid() {
+		conflict.Range = ov.With.Masked().String()
+	}
+	conflict.SameRange = ov.Class == subnetguard.ClassSiteSubnet && ov.With.Masked() == cidr.Masked()
+	msg := "This range could not be checked."
+	var ae *apierr.Error
+	if errors.As(overlapRefusal(cidr, ov, owner), &ae) {
+		msg = ae.Message
+	}
+	return RangeCheck{Code: "subnet_not_disjoint", Message: msg, Conflict: conflict}, nil
+}
+
+func rangeKind(c subnetguard.OverlapClass) string {
+	switch c {
+	case subnetguard.ClassSiteSubnet:
+		return "network"
+	case subnetguard.ClassPool:
+		return "device_addresses"
+	case subnetguard.ClassVIPRange:
+		return "kubernetes"
+	case subnetguard.ClassIPsecRemote, subnetguard.ClassIPsecInside, subnetguard.ClassIPsecUnderlay:
+		return "cloud_vpn"
+	case subnetguard.ClassReserved:
+		return "reserved"
+	default:
+		return "unknown"
+	}
 }
