@@ -1,0 +1,45 @@
+{
+  "allowed_mentions": {
+    "parse": []
+  },
+  "content": "\\[Critical\\] Site Mumbai has no gateway online",
+  "embeds": [
+    {
+      "color": 14232864,
+      "description": "Every gateway of the site is silent, so the site is cut off from the other sites.",
+      "fields": [
+        {
+          "inline": true,
+          "name": "Status",
+          "value": "Critical"
+        },
+        {
+          "inline": true,
+          "name": "Since",
+          "value": "2026-12-16 23:58 UTC"
+        },
+        {
+          "inline": true,
+          "name": "Resource",
+          "value": "Site Mumbai"
+        },
+        {
+          "inline": true,
+          "name": "Organization",
+          "value": "Acme"
+        },
+        {
+          "inline": true,
+          "name": "Server",
+          "value": "cp.acme.com"
+        }
+      ],
+      "footer": {
+        "text": "Tunnex · cp.acme.com"
+      },
+      "timestamp": "2026-12-16T23:58:00Z",
+      "title": "Site Mumbai has no gateway online",
+      "url": "https://cp.acme.com/alerts"
+    }
+  ]
+}

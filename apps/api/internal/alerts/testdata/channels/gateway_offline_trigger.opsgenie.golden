@@ -1,0 +1,17 @@
+POST https://api.opsgenie.com/v2/alerts
+{
+  "alias": "gateway:9f1c:offline",
+  "description": "The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back.\n\nStatus: Critical\nSince: 2026-12-16 19:12 UTC\nResource: Gateway gw-b\nOrganization: Acme\nServer: cp.acme.com\n\nOpen in console: https://cp.acme.com/alerts",
+  "details": {
+    "Details": "The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back.",
+    "Organization": "Acme",
+    "Resource": "Gateway gw-b",
+    "Server": "cp.acme.com",
+    "Since": "2026-12-16 19:12 UTC",
+    "Status": "Critical"
+  },
+  "entity": "Gateway gw-b",
+  "message": "Gateway gw-b is offline",
+  "priority": "P1",
+  "source": "tunnex"
+}

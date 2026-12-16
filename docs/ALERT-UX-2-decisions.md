@@ -88,19 +88,24 @@ sentences) are escaped for the target format; no signal key, resource ID, dedup 
 any visible text. Colours: critical red `#D92D20`, warning amber `#F79009`, information blue `#2E90FA`,
 resolved green `#12B76A`.
 
-- **Slack** (incoming webhook): `text` fallback ("[Critical] Gateway gw-b is offline · Acme") plus one
-  `attachments[]` entry with `color` and `blocks`: header (plain_text, ≤150 chars), section with the
-  sentence (mrkdwn, ≤3000) and fields (≤10, each ≤2000), context (server, time), actions with an "Open in
-  console" button only when the console is linkable. The colour bar only exists for blocks inside an
-  attachment, hence that shape. mrkdwn values escape `& < >` (so `<!everyone>` cannot be formed) and
-  break `* _ ~ \`` with a zero-width space so a name cannot restyle the message.
+- **Slack** (incoming webhook): top-level `blocks` carry the header (plain_text, ≤150 chars) and the
+  sentence (mrkdwn section, ≤3000); one `attachments[]` entry with `color` carries the facts section
+  (≤10 fields, each ≤2000), the context line (Tunnex · server) and the "Open in console" button, only when
+  the console is linkable. The colour bar exists only for blocks inside an attachment; keeping the header
+  outside it means the top-level `text` ("[Critical] Gateway gw-b is offline · Acme") is only the
+  notification fallback and the title is not printed twice. mrkdwn values escape `& < >` (so
+  `<!everyone>` cannot be formed) and get a zero-width space after `* _ ~ \`` so a name cannot restyle
+  the message.
 - **Discord**: `content` is the short title line (≤2000), one `embeds[]` with title (≤256), description
   (≤4096), integer `color`, inline fields (≤25, value ≤1024), `url` only when linkable, `timestamp`
   (ISO 8601), footer "Tunnex · <server>"; total kept under 6000. `allowed_mentions: {"parse": []}` is what
-  stops `@everyone`/`@here`/role pings; markdown characters are backslash-escaped as well.
+  stops `@everyone`/`@here`/role pings; `\ * _ ~ \` | < [ ]` are backslash-escaped everywhere (no
+  mention syntax, no masked links) and `- # >` at the start of a value.
 - **Microsoft Teams**: message with one Adaptive Card 1.4: coloured status TextBlock, title, sentence,
   FactSet, `Action.OpenUrl` only when linkable. `wrap` is the boolean `true` (it was the string "true").
-  Markdown characters are backslash-escaped and `{{` is broken so a name cannot invoke a card function.
+  Markdown characters (`* _ [ ] \``) get a zero-width space after them, a leading list/heading marker gets
+  one before it, and `{{` is broken so a name cannot invoke a card function. Backslash escapes are not
+  used: Teams does not reliably honour them and would then show the backslashes.
 - **Google Chat**: `cardsV2` with `cardId`, header (title, subtitle = organization), one section of
   `decoratedText` widgets (top label + HTML-escaped text) and a `buttonList` "Open in console" only when
   linkable. The fallback is the top-level `fallbackText` (used for notifications) rather than `text`,
@@ -112,12 +117,15 @@ resolved green `#12B76A`.
 - **Opsgenie**: `message` = plain title (truncated to 130), `description` = sentence plus the fields as
   lines (≤15000), `details` map of strings, `alias`, `priority`, `source: tunnex`. The close request is
   unchanged (same alias URL); its `note` is the resolved title and sentence.
+- **Email** (D1 view as well): a coloured status dot and word ("Critical", green "Resolved") above the
+  heading; the fact rows are Status, Since / Duration, Resource, Organization, Server ("Severity" is now
+  "Status"). The dot is a character, not a sized box, so Outlook shows it.
 - **Generic webhook**: the body is still exactly the stored event JSON, byte for byte. No `title`/`text`
   fields are added: receivers that build their own messages keep a stable contract, and the only change is
   the additive `first_observed_at` from D3.
 
-Long values are cut at a rune boundary with "…" to respect each limit; a cut never breaks an escape
-sequence because escaping happens after truncation of the raw value.
+Long values are cut at a rune boundary with "…" to respect each limit: the longest raw prefix whose
+escaped form fits is kept, so a cut never splits an escape sequence.
 
 ## D5 Email logo listed as an attachment
 

@@ -1,0 +1,28 @@
+POST https://events.pagerduty.com/v2/enqueue
+{
+  "client": "Tunnex",
+  "client_url": "https://cp.acme.com/alerts",
+  "dedup_key": "site:77aa:link-down",
+  "event_action": "trigger",
+  "links": [
+    {
+      "href": "https://cp.acme.com/alerts",
+      "text": "Open in console"
+    }
+  ],
+  "payload": {
+    "custom_details": {
+      "Details": "Every gateway of the site is silent, so the site is cut off from the other sites.",
+      "Organization": "Acme",
+      "Resource": "Site Mumbai",
+      "Server": "cp.acme.com",
+      "Since": "2026-12-16 23:58 UTC",
+      "Status": "Critical"
+    },
+    "severity": "critical",
+    "source": "cp.acme.com",
+    "summary": "Site Mumbai has no gateway online · Acme",
+    "timestamp": "2026-12-16T23:58:00Z"
+  },
+  "routing_key": "SECRET-KEY"
+}

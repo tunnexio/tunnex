@@ -1,0 +1,74 @@
+{
+  "attachments": [
+    {
+      "blocks": [
+        {
+          "fields": [
+            {
+              "text": "*Status*\nCritical",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Since*\n2026-12-16 19:12 UTC",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Resource*\nGateway gw-b",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Organization*\nAcme",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Server*\ncp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "section"
+        },
+        {
+          "elements": [
+            {
+              "text": "Tunnex · cp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "context"
+        },
+        {
+          "elements": [
+            {
+              "text": {
+                "text": "Open in console",
+                "type": "plain_text"
+              },
+              "type": "button",
+              "url": "https://cp.acme.com/alerts"
+            }
+          ],
+          "type": "actions"
+        }
+      ],
+      "color": "#D92D20"
+    }
+  ],
+  "blocks": [
+    {
+      "text": {
+        "emoji": false,
+        "text": "Gateway gw-b is offline",
+        "type": "plain_text"
+      },
+      "type": "header"
+    },
+    {
+      "text": {
+        "text": "The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back.",
+        "type": "mrkdwn"
+      },
+      "type": "section"
+    }
+  ],
+  "text": "[Critical] Gateway gw-b is offline · Acme"
+}

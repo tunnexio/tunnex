@@ -1,0 +1,5 @@
+POST https://api.opsgenie.com/v2/alerts/site:77aa:link-down/close?identifierType=alias
+{
+  "note": "Site Mumbai has a gateway online again. At least one gateway of the site is reporting again. No action is needed.",
+  "source": "tunnex"
+}

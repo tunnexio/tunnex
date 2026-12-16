@@ -1,0 +1,69 @@
+{
+  "cardsV2": [
+    {
+      "card": {
+        "header": {
+          "subtitle": "Critical · Acme",
+          "title": "Gateway gw-b is offline"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back."
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "\u003cfont color=\"#D92D20\"\u003e●\u003c/font\u003e Critical",
+                  "topLabel": "Status"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "2026-12-16 19:12 UTC",
+                  "topLabel": "Since"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Gateway gw-b",
+                  "topLabel": "Resource"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Acme",
+                  "topLabel": "Organization"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "cp.acme.com",
+                  "topLabel": "Server"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://cp.acme.com/alerts"
+                        }
+                      },
+                      "text": "Open in console"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "cardId": "tunnex-alert"
+    }
+  ],
+  "fallbackText": "[Critical] Gateway gw-b is offline"
+}

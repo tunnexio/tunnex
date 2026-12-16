@@ -203,12 +203,16 @@ func TestLogoTravelsWithTheMessageAndIsNeverFetched(t *testing.T) {
 	if !strings.Contains(raw, "multipart/related") {
 		t.Fatal("an HTML message must be multipart/related so the logo can ride with it")
 	}
-	if !strings.Contains(raw, "Content-Id: tunnex-logo") {
+	if !strings.Contains(raw, "Content-Id: <tunnex-logo>") {
 		t.Fatal("the image part's Content-ID must match the src the HTML refers to — a mismatch is a broken " +
 			"image with no error anywhere")
 	}
-	if !strings.Contains(raw, "Content-Disposition: inline") {
+	if !strings.Contains(raw, "Content-Disposition: inline\r\n") {
 		t.Fatal("the logo must be offered as inline, not as an attachment")
+	}
+	// ALERT-UX-2 D5: a named part is listed as "1 attachment" by some clients.
+	if strings.Contains(raw, "filename=") || strings.Contains(raw, `name="tunnex-logo.png"`) {
+		t.Fatal("the logo part must carry no file name")
 	}
 	if !strings.Contains(raw, "Content-Transfer-Encoding: base64") {
 		t.Fatal("binary must be base64 on the wire")

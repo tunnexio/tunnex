@@ -1,0 +1,18 @@
+Subject: [Critical] Site Mumbai has no gateway online · cp.acme.com
+
+Site Mumbai has no gateway online
+
+Critical
+Tunnex raised this alert.
+Every gateway of the site is silent, so the site is cut off from the other sites.
+
+Status: Critical
+Since: 2026-12-16 23:58 UTC
+Resource: Site Mumbai
+Organization: Acme
+Server: cp.acme.com
+
+Open in console:
+https://cp.acme.com/alerts
+
+You receive this because an alert routing policy in Tunnex sends this alert to this address.

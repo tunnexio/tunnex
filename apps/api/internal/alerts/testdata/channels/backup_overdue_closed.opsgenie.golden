@@ -1,0 +1,5 @@
+POST https://api.opsgenie.com/v2/alerts/deployment:backup:overdue/close?identifierType=alias
+{
+  "note": "Overdue backup alert closed. No longer reported: scheduled backups are off. No action is needed.",
+  "source": "tunnex"
+}

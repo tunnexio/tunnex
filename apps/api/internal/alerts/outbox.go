@@ -217,7 +217,7 @@ func (s *PostgresOutbox) ListFiringOccurrences(ctx context.Context, orgID uuid.U
 		keyValues[i] = string(key)
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT event_key,dedup_key,resource_type,resource_id,resource_name,severity,subject,fields
+		SELECT event_key,dedup_key,resource_type,resource_id,resource_name,severity,subject,fields,first_observed_at
 		FROM alert_occurrences
 		WHERE org_id=$1 AND state='firing' AND event_key=ANY($2::text[])
 		ORDER BY event_key,dedup_key`, orgID, keyValues)
@@ -230,9 +230,14 @@ func (s *PostgresOutbox) ListFiringOccurrences(ctx context.Context, orgID uuid.U
 		var event Event
 		var resourceType, resourceID, resourceName string
 		var fields []byte
+		var firstObserved time.Time
 		if err := rows.Scan(&event.Key, &event.DedupKey, &resourceType, &resourceID, &resourceName,
-			&event.Severity, &event.Subject, &fields); err != nil {
+			&event.Severity, &event.Subject, &fields, &firstObserved); err != nil {
 			return nil, err
+		}
+		if !firstObserved.IsZero() {
+			first := firstObserved.UTC()
+			event.FirstObservedAt = &first
 		}
 		event.OrgID = orgID
 		event.State = EventStateFiring

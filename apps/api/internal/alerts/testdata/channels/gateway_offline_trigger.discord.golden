@@ -1,0 +1,45 @@
+{
+  "allowed_mentions": {
+    "parse": []
+  },
+  "content": "\\[Critical\\] Gateway gw-b is offline",
+  "embeds": [
+    {
+      "color": 14232864,
+      "description": "The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back.",
+      "fields": [
+        {
+          "inline": true,
+          "name": "Status",
+          "value": "Critical"
+        },
+        {
+          "inline": true,
+          "name": "Since",
+          "value": "2026-12-16 19:12 UTC"
+        },
+        {
+          "inline": true,
+          "name": "Resource",
+          "value": "Gateway gw-b"
+        },
+        {
+          "inline": true,
+          "name": "Organization",
+          "value": "Acme"
+        },
+        {
+          "inline": true,
+          "name": "Server",
+          "value": "cp.acme.com"
+        }
+      ],
+      "footer": {
+        "text": "Tunnex · cp.acme.com"
+      },
+      "timestamp": "2026-12-16T19:12:05Z",
+      "title": "Gateway gw-b is offline",
+      "url": "https://cp.acme.com/alerts"
+    }
+  ]
+}

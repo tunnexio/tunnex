@@ -124,6 +124,10 @@ type Event struct {
 	// organization and since when without a second read. Additive for webhook receivers.
 	OrgName    string     `json:"org_name,omitempty"`
 	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	// FirstObservedAt is when the alert centre first observed a condition that is now resolving
+	// (ALERT-UX-2 D3), read from its occurrence. With ObservedAt it is the duration a resolved message
+	// shows. Omitted when unknown. Additive for webhook receivers.
+	FirstObservedAt *time.Time `json:"first_observed_at,omitempty"`
 }
 
 func (e Event) normalized() Event {

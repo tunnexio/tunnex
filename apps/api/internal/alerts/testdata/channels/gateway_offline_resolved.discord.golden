@@ -1,0 +1,45 @@
+{
+  "allowed_mentions": {
+    "parse": []
+  },
+  "content": "\\[Resolved\\] Gateway gw-b is back online",
+  "embeds": [
+    {
+      "color": 1226602,
+      "description": "The gateway is reporting to the control plane again. No action is needed.",
+      "fields": [
+        {
+          "inline": true,
+          "name": "Status",
+          "value": "Resolved (was Critical)"
+        },
+        {
+          "inline": true,
+          "name": "Duration",
+          "value": "Offline 19:12 → 19:13 UTC (1 min)"
+        },
+        {
+          "inline": true,
+          "name": "Resource",
+          "value": "Gateway gw-b"
+        },
+        {
+          "inline": true,
+          "name": "Organization",
+          "value": "Acme"
+        },
+        {
+          "inline": true,
+          "name": "Server",
+          "value": "cp.acme.com"
+        }
+      ],
+      "footer": {
+        "text": "Tunnex · cp.acme.com"
+      },
+      "timestamp": "2026-12-16T19:13:40Z",
+      "title": "Gateway gw-b is back online",
+      "url": "https://cp.acme.com/alerts?view=history"
+    }
+  ]
+}

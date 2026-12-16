@@ -1,0 +1,69 @@
+{
+  "cardsV2": [
+    {
+      "card": {
+        "header": {
+          "subtitle": "Resolved · Acme",
+          "title": "Overdue backup alert closed"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "No longer reported: scheduled backups are off. No action is needed."
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "\u003cfont color=\"#12B76A\"\u003e●\u003c/font\u003e Resolved (was Critical)",
+                  "topLabel": "Status"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Overdue 2026-12-15 07:30 → 2026-12-17 08:00 UTC (2 d)",
+                  "topLabel": "Duration"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Backups",
+                  "topLabel": "Resource"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Acme",
+                  "topLabel": "Organization"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "cp.acme.com",
+                  "topLabel": "Server"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://cp.acme.com/alerts?view=history"
+                        }
+                      },
+                      "text": "Open in console"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "cardId": "tunnex-alert"
+    }
+  ],
+  "fallbackText": "[Resolved] Overdue backup alert closed"
+}

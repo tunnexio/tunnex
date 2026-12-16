@@ -1,0 +1,17 @@
+Subject: [Resolved] Overdue backup alert closed · cp.acme.com
+
+Overdue backup alert closed
+
+Resolved
+No longer reported: scheduled backups are off. No action is needed.
+
+Status: Resolved (was Critical)
+Duration: Overdue 2026-12-15 07:30 → 2026-12-17 08:00 UTC (2 d)
+Resource: Backups
+Organization: Acme
+Server: cp.acme.com
+
+Open in console:
+https://cp.acme.com/alerts?view=history
+
+You receive this because an alert routing policy in Tunnex sends this alert to this address.

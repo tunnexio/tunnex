@@ -1,0 +1,74 @@
+{
+  "attachments": [
+    {
+      "blocks": [
+        {
+          "fields": [
+            {
+              "text": "*Status*\nCritical",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Since*\n2026-12-16 23:58 UTC",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Resource*\nSite Mumbai",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Organization*\nAcme",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Server*\ncp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "section"
+        },
+        {
+          "elements": [
+            {
+              "text": "Tunnex · cp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "context"
+        },
+        {
+          "elements": [
+            {
+              "text": {
+                "text": "Open in console",
+                "type": "plain_text"
+              },
+              "type": "button",
+              "url": "https://cp.acme.com/alerts"
+            }
+          ],
+          "type": "actions"
+        }
+      ],
+      "color": "#D92D20"
+    }
+  ],
+  "blocks": [
+    {
+      "text": {
+        "emoji": false,
+        "text": "Site Mumbai has no gateway online",
+        "type": "plain_text"
+      },
+      "type": "header"
+    },
+    {
+      "text": {
+        "text": "Every gateway of the site is silent, so the site is cut off from the other sites.",
+        "type": "mrkdwn"
+      },
+      "type": "section"
+    }
+  ],
+  "text": "[Critical] Site Mumbai has no gateway online · Acme"
+}

@@ -1,0 +1,5 @@
+POST https://api.opsgenie.com/v2/alerts/gateway:9f1c:offline/close?identifierType=alias
+{
+  "note": "Gateway gw-b is back online. The gateway is reporting to the control plane again. No action is needed.",
+  "source": "tunnex"
+}
