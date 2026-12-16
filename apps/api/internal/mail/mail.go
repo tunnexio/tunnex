@@ -208,7 +208,7 @@ func (m *SMTPMailer) Kind() string { return "smtp" }
 
 func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	addr := m.cfg.Host + ":" + m.cfg.Port
-	from, err := canonicalAddress(m.cfg.From)
+	from, err := canonicalAddress(SenderAddress(m.cfg))
 	if err != nil {
 		return fmt.Errorf("invalid SMTP_FROM: %w", err)
 	}

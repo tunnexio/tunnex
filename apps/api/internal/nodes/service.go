@@ -548,7 +548,7 @@ func (s *Service) Enroll(ctx context.Context, rawToken, csrPEM, nodeName, agentV
 		res = EnrollResult{NodeID: node.ID.String(), CertPEM: iss.CertPEM, CAPEM: string(s.ca.CertPEM())}
 		// Same keyed fingerprint as the node.token_issued row — issue and redeem
 		// correlate in the audit stream without the raw token appearing anywhere.
-		return audit(ctx, q, tok.OrgID, nil, "node.enrolled", "node", node.ID.String(),
+		return auditAttributed(ctx, q, tok.OrgID, uuid.Nil, AuditSystemGateway, "", "node.enrolled", "node", node.ID.String(),
 			map[string]any{"name": nodeName, "agent_version": agentVersion, "token_fingerprint": s.sealer.Fingerprint([]byte(rawToken))})
 	})
 	if err != nil {
@@ -1676,7 +1676,7 @@ func (s *Service) ReconcileHubSet(ctx context.Context, orgID uuid.UUID) (HubSet,
 		}
 		out = HubSet{OrgID: row.OrgID, Configured: row.Configured, Demoted: row.Demoted, Generation: row.Generation}
 		if !sameOrder(prev.Configured, out.Configured) {
-			return audit(ctx, q, orgID, nil, auditHubMembership, "org", orgID.String(), map[string]any{
+			return auditAttributed(ctx, q, orgID, uuid.Nil, AuditSystemSiteRouting, "", auditHubMembership, "org", orgID.String(), map[string]any{
 				"configured": idsToStrings(out.Configured), "generation": out.Generation,
 			})
 		}
@@ -3557,6 +3557,13 @@ func newToken() (raw string, hash []byte, err error) {
 }
 
 func hashToken(raw string) []byte { h := sha256.Sum256([]byte(raw)); return h[:] }
+
+// SMOKE-FIX-1 F5: the system actors named on rows no person started. A nil actor with no system name
+// rendered as "no recorded actor" on every fresh install (gateway enrolment, hub-set recompute).
+const (
+	AuditSystemGateway     = "gateway"
+	AuditSystemSiteRouting = "site-routing"
+)
 
 func audit(ctx context.Context, q *sqlc.Queries, orgID uuid.UUID, actor *uuid.UUID, action, targetType, targetID string, meta map[string]any) error {
 	actorID := uuid.Nil

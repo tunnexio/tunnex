@@ -1,0 +1,36 @@
+Subject: Your Tunnex administrator credential
+
+--- text ---
+Your Tunnex deployment has created its first administrator account.
+
+Sign in with:
+Email: admin@acme.com
+Password: ONE-TIME-PASSWORD
+
+This password is one-time. Tunnex will require you to choose a new password immediately after sign-in.
+If you did not just install Tunnex, contact the person who manages this server.
+
+--- html ---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Tunnex administrator credential</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0A0A0A;color:#EDEDEB;">
+<span style="display:none;font-size:1px;color:#0A0A0A;max-height:0;max-width:0;opacity:0;overflow:hidden;">Your one-time first-run password.</span>
+<div style="max-width:560px;margin:0 auto;padding:40px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <div style="background-color:#141414;border:1px solid #2E2E2E;border-radius:12px;padding:32px 28px;color:#EDEDEB;font-size:15px;line-height:1.6;">
+    <div style="padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid #2E2E2E;text-align:center;">
+      <img src="cid:tunnex-logo" alt="Tunnex" width="176" height="22" style="display:block;border:0;margin:0 auto;outline:none;">
+    </div>
+<p style="margin:0 0 16px;color:#EDEDEB;font-size:15px;line-height:1.6;">Your Tunnex deployment has created its first administrator account.</p><p style="margin:0 0 16px;color:#EDEDEB;font-size:15px;line-height:1.6;"><strong>Email:</strong> admin@acme.com<br><strong>Password:</strong> ONE-TIME-PASSWORD</p><p style="margin:0 0 16px;color:#EDEDEB;font-size:15px;line-height:1.6;">This password is one-time. Tunnex will require you to choose a new password immediately after sign-in.</p><p style="margin:16px 0 0;color:#A9A9A6;font-size:13px;line-height:1.5;">If you did not just install Tunnex, contact the person who manages this server.</p>
+  </div>
+  <p style="color:#A9A9A6;font-size:12px;line-height:1.6;padding-top:20px;margin:0;text-align:center;">
+    Tunnex · Connect everything. Trust nothing.<br>
+    Questions? Reply to this email or write to <a href="mailto:support@tunnex.io" style="color:#A9A9A6;text-decoration:underline;">support@tunnex.io</a>.
+  </p>
+</div>
+</body>
+</html>

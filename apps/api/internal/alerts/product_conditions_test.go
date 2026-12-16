@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,5 +171,43 @@ func TestKubernetesEventsDoNotCallFreshInventoryStale(t *testing.T) {
 	events := kubernetesEvents(orgID, clusters, nil, map[uuid.UUID]nodes.PolicyHealth{connectorID: {Kind: nodes.KindHealthy}}, map[uuid.UUID]time.Time{clusterID: now.Add(time.Minute)}, now)
 	if len(events) != 0 {
 		t.Fatalf("events=%#v, want no false condition", events)
+	}
+}
+
+// SMOKE-FIX-1 F12: with gw-b stopped, Network A (gw-a healthy) must never read as down. The org-wide link
+// verdict marks both gateways site_link_down; only B has no gateway online.
+func TestGatewaySiteEventsNeverReportAHealthySiteAsDown(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 15, 45, 0, 0, time.UTC)
+	orgID, siteA, siteB := uuid.New(), uuid.New(), uuid.New()
+	gwA, gwB := uuid.New(), uuid.New()
+	rows := []sqlc.Node{
+		{ID: gwA, OrgID: orgID, Name: "gw-a", Status: "active", SiteID: pgtype.UUID{Bytes: siteA, Valid: true}, LastSeenAt: pgtype.Timestamptz{Time: now, Valid: true}},
+		{ID: gwB, OrgID: orgID, Name: "gw-b", Status: "active", SiteID: pgtype.UUID{Bytes: siteB, Valid: true}, LastSeenAt: pgtype.Timestamptz{Time: now.Add(-2 * nodes.ReportFreshnessWindow), Valid: true}},
+	}
+	health := map[uuid.UUID]nodes.PolicyHealth{
+		gwA: {Degraded: true, Kind: nodes.KindSiteLinkDown},
+		gwB: {Degraded: true, Kind: nodes.KindSiteLinkDown},
+	}
+	events := gatewaySiteEvents(orgID, rows, map[uuid.UUID]string{siteA: "Network A", siteB: "Network B"}, health, now)
+	bySubject := map[string]Event{}
+	for _, event := range events {
+		bySubject[event.Subject] = event
+		if strings.Contains(event.Subject, "Network A has no") {
+			t.Fatalf("healthy Network A reported as down: %q", event.Subject)
+		}
+	}
+	if e, ok := bySubject["Gateway gw-b is not reporting"]; !ok || e.Severity != SeverityCritical {
+		t.Fatalf("missing gw-b offline: %#v", events)
+	}
+	if e, ok := bySubject["Site Network B has no gateway online"]; !ok || e.Severity != SeverityCritical || e.DedupKey != "site:"+siteB.String()+":link-down" {
+		t.Fatalf("missing Network B down: %#v", events)
+	}
+	e, ok := bySubject["Site Network A cannot reach Network B: no gateway is online there"]
+	if !ok || e.Severity != SeverityWarning || e.Key != EventSiteLinkDown || e.DedupKey != "site:"+siteA.String()+":remote-link-down" {
+		t.Fatalf("missing Network A link consequence: %#v", events)
+	}
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want 3: %#v", len(events), events)
 	}
 }

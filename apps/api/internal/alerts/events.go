@@ -120,6 +120,10 @@ type Event struct {
 	// end. The alert centre lists the event as active until this time and then
 	// closes it without a notification (OBS-ALERT-1 D2).
 	ActiveUntil *time.Time `json:"active_until,omitempty"`
+	// OrgName and ObservedAt are stamped at publish (SMOKE-FIX-1 F13) so a delivery can say which
+	// organization and since when without a second read. Additive for webhook receivers.
+	OrgName    string     `json:"org_name,omitempty"`
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
 }
 
 func (e Event) normalized() Event {

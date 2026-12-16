@@ -1244,10 +1244,27 @@ configure)
 		[ -n "$SMTP_PORT" ] || SMTP_PORT="$(ask '  SMTP port [587]: ')"
 		[ -n "$SMTP_USERNAME" ] || SMTP_USERNAME="$(ask '  SMTP username: ')"
 		[ -n "$SMTP_PASSWORD" ] || { ask_secret '  SMTP password:'; SMTP_PASSWORD="$ANSWER"; }
-		[ -n "$SMTP_FROM" ] || SMTP_FROM="$(ask "  From address [no-reply@${ADDR}]: ")"
+	fi
+	# SMOKE-FIX-1 F9: propose the SMTP username when it is an address (most providers only send as the
+	# account), else no-reply@ the server's DNS name. Never an IP address, never an invented local domain.
+	SMTP_FROM_DEFAULT=""
+	case "$SMTP_USERNAME" in
+	*@*.*) SMTP_FROM_DEFAULT="$SMTP_USERNAME" ;;
+	*)
+		case "$ADDR" in
+		*[!0-9.]*.*) SMTP_FROM_DEFAULT="no-reply@${ADDR}" ;;
+		esac
+		;;
+	esac
+	if have_tty && [ -z "$SMTP_FROM" ]; then
+		if [ -n "$SMTP_FROM_DEFAULT" ]; then
+			SMTP_FROM="$(ask "  From address [${SMTP_FROM_DEFAULT}]: ")"
+		else
+			SMTP_FROM="$(ask '  From address: ')"
+		fi
 	fi
 	SMTP_PORT="${SMTP_PORT:-587}"
-	SMTP_FROM="${SMTP_FROM:-no-reply@${ADDR}}"
+	SMTP_FROM="${SMTP_FROM:-$SMTP_FROM_DEFAULT}"
 	[ -n "$SMTP_HOST" ] || die "TUNNEX_SMTP=configure but SMTP_HOST is not set (export SMTP_HOST/SMTP_USERNAME/SMTP_PASSWORD for a non-interactive run)."
 	;;
 skip)

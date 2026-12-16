@@ -263,9 +263,10 @@ func Load() Config {
 		SessionAbsoluteTTL:          getdur("TUNNEX_SESSION_ABSOLUTE_TTL", 720*time.Hour),
 		CORSAllowedOrigins:          splitList(getenv("TUNNEX_CORS_ALLOWED_ORIGINS", "app://tunnex")),
 		SMTP: SMTP{
-			Host:     getenv("SMTP_HOST", ""),
-			Port:     getenv("SMTP_PORT", "1025"),
-			From:     getenv("SMTP_FROM", "no-reply@tunnex.local"),
+			Host: getenv("SMTP_HOST", ""),
+			Port: getenv("SMTP_PORT", "1025"),
+			// SMOKE-FIX-1 F9: no invented sender. Empty sends from SMTP_USERNAME when that is an address.
+			From:     getenv("SMTP_FROM", ""),
 			Username: getenv("SMTP_USERNAME", ""),
 			Password: getenv("SMTP_PASSWORD", ""),
 			// DEFAULT OFF. The previous default was "on unless production", which is the same thing said in a

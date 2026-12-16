@@ -94,6 +94,11 @@ func (p *OutboxPublisher) Publish(ctx context.Context, event Event) error {
 	if err != nil {
 		return err
 	}
+	event.OrgName = org.Name
+	if event.ObservedAt == nil {
+		observed := now
+		event.ObservedAt = &observed
+	}
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("marshal alert event: %w", err)

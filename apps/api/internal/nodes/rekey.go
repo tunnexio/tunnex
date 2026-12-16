@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -246,7 +247,7 @@ func (s *Service) Rekey(ctx context.Context, ident RekeyIdentifier, nonce, csrPE
 		// NOTE for S11-6 (audit-action unification): `node.rekeyed` is added in the EXISTING style deliberately.
 		// Inventing a parallel mechanism now would hand that story fifteen helpers to collapse instead of
 		// fourteen, with the newest one as the exception.
-		return audit(ctx, q, node.OrgID, nil, "node.rekeyed", "node", node.ID.String(), map[string]any{
+		return auditAttributed(ctx, q, node.OrgID, uuid.Nil, AuditSystemGateway, "", "node.rekeyed", "node", node.ID.String(), map[string]any{
 			"identified_by":       ident.Kind,
 			"old_cert_serial":     node.CertSerial,
 			"new_cert_serial":     updated.CertSerial,

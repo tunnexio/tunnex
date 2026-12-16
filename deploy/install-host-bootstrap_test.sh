@@ -484,7 +484,7 @@ dialogue = [
     (b"SMTP port [587]:", b"587\r"),
     (b"SMTP username:", b"support@preview.tunnex.test\r"),
     (b"SMTP password:", b"preview-smtp-secret\r"),
-    (b"From address [no-reply@preview.tunnex.test]:", b"support@preview.tunnex.test\r"),
+    (b"From address [support@preview.tunnex.test]:", b"support@preview.tunnex.test\r"),
     (b"Server database: bundled or external PostgreSQL? [bundled]:", b"bundled\r"),
     (b"Your first organization [My organization]:", b"Preview organization\r"),
     (b"Gateway location [separate / same-host] [separate]:", b"separate\r"),
@@ -604,7 +604,7 @@ for expected in \
 	'SMTP port [587]:' \
 	'SMTP username:' \
 	'SMTP password:' \
-	'From address [no-reply@preview.tunnex.test]:' \
+	'From address [support@preview.tunnex.test]:' \
 	'Server database: bundled or external PostgreSQL? [bundled]:' \
 	'Proceed with this installation? [Y/n]:' \
 	'Downloading the signed release verifier' \

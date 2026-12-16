@@ -1358,7 +1358,7 @@ func main() {
 	// F11 drains the durable alert outbox only from the elected writer. Delivery
 	// rows are claimed before outbound I/O, so serving replicas may all accept
 	// configuration while exactly one process sends a subscribed notification.
-	alertDispatcher := alerts.NewDispatcher(sqlc.New(pool), alerts.NewWebhookSender(sealer, mailer))
+	alertDispatcher := alerts.NewDispatcher(sqlc.New(pool), alerts.NewWebhookSender(sealer, mailer).WithConsole(cfg.AppBaseURL, !cfg.AppBaseURLLooksLocal()))
 	alertOrganizations := func(ctx context.Context) ([]uuid.UUID, error) {
 		orgs, err := sqlc.New(pool).ListOrganizations(ctx)
 		if err != nil {
