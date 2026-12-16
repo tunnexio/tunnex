@@ -232,24 +232,21 @@ describe("nameMatchesExactly — the delete-site ceremony (exact match, button d
   });
 });
 
-describe("disjointRefusal — VERBATIM per overlap class, null otherwise (no JS re-check)", () => {
-  const refusal = (cls: string) => ({
-    error: {
-      code: "subnet_not_disjoint",
-      message: `this subnet overlaps the ${cls} range 10.0.0.0/24; approval refused`,
-    },
+describe("disjointRefusal — VERBATIM server sentence, null otherwise (no JS re-check)", () => {
+  // SMOKE-FIX-2 D5: the server's sentence names the network or what else owns the range, in plain words.
+  const refusal = (message: string) => ({ error: { code: "subnet_not_disjoint", message } });
+  it("a network overlap renders the API message verbatim", () => {
+    const msg = "10.30.0.128/25 overlaps 10.30.0.0/24, the range of the network Network B. Choose a range that does not overlap, or change the range of Network B first.";
+    expect(disjointRefusal(refusal(msg))).toBe(msg);
   });
-  // One case per overlap class → a future class addition can't render blank.
-  it("site-class refusal renders the API message verbatim", () => {
-    expect(disjointRefusal(refusal("site"))).toMatch(/overlaps the site range/);
+  it("a device-address overlap renders verbatim", () => {
+    const msg = "10.99.0.0/25 overlaps 10.99.0.0/24, the address range Tunnex gives to connected devices. Choose a range that does not overlap.";
+    expect(disjointRefusal(refusal(msg))).toBe(msg);
   });
-  it("pool-class refusal renders verbatim", () => {
-    expect(disjointRefusal(refusal("pool"))).toMatch(/overlaps the pool range/);
-  });
-  it("reserved-class refusal renders verbatim", () => {
-    expect(disjointRefusal(refusal("reserved"))).toMatch(
-      /overlaps the reserved range/,
-    );
+  it("a refusal without a message falls back to a plain sentence with no internal names", () => {
+    const text = disjointRefusal({ error: { code: "subnet_not_disjoint" } }) ?? "";
+    expect(text).toMatch(/overlaps a range already in use/);
+    expect(text).not.toMatch(/site_subnet|roadmap|approval refused/);
   });
   it("a non-disjointness error returns null (caller shows its generic message)", () => {
     expect(

@@ -194,6 +194,45 @@ export function gatewayHealthRow(
 }
 
 /**
+ * The Overview's gateway health summary (SMOKE-FIX-2 D7), PURE.
+ *
+ * ⛔ A REVOKED GATEWAY IS RETIRED, NOT A PROBLEM. It stays in the distribution as its own neutral slice
+ * (the total "includes revoked"), but it is never an attention item, never in "Review N affected
+ * gateways", and never in "no recorded owner" — matching the Gateways page, whose "Needs attention" tab
+ * already excludes it. Healthy is counted explicitly, never as total minus issues, so removing revoked from
+ * the issues cannot silently count it as healthy.
+ */
+export function gatewayHealthSummary(
+  nodes: ReadonlyArray<Pick<Node, "status" | "policy_degraded" | "policy_degraded_kind" | "unattributable">>,
+): {
+  total: number;
+  healthy: number;
+  unhealthy: number;
+  revoked: number;
+  /** Live problems only, grouped by label, most frequent first. */
+  groups: Array<[label: string, count: number]>;
+  /** Live gateways with a problem. */
+  affected: number;
+  /** Live gateways with no recorded owner. */
+  unattributed: number;
+} {
+  const live = nodes.filter((node) => node.status !== "revoked");
+  const rows = live.map(gatewayHealthRow);
+  const issues = rows.filter((row) => row.tone !== "ok");
+  const groups = Array.from(issues.reduce((map, row) => map.set(row.label, (map.get(row.label) ?? 0) + 1), new Map<string, number>()))
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  return {
+    total: nodes.length,
+    healthy: rows.length - issues.length,
+    unhealthy: issues.length,
+    revoked: nodes.length - live.length,
+    groups,
+    affected: issues.length,
+    unattributed: live.filter((node) => attributionBadge(node) !== null).length,
+  };
+}
+
+/**
  * The attribution badge — S15.2 / D25(C): **degrade, do not refuse.**
  *
  * ⛔ SEPARATE FROM `gatewayHealthRow`, AND NOT FOLDED INTO IT. Policy health answers *is this gateway

@@ -92,6 +92,12 @@ describe("gatewayTotalFrom — sidebar agrees with the Gateways page", () => {
     expect(gatewayTotalFrom({ ok: true, data: [{ id: "gateway-1" }] })).toEqual({ state: "ok", value: 1 });
   });
 
+  it("never counts a revoked gateway (SMOKE-FIX-2 D7: it uses no slot)", () => {
+    expect(
+      gatewayTotalFrom({ ok: true, data: [{ status: "active" }, { status: "active" }, { status: "revoked" }] }),
+    ).toEqual({ state: "ok", value: 2 });
+  });
+
   it("does not invent a count when the gateway list failed", () => {
     expect(gatewayTotalFrom({ ok: false })).toEqual({ state: "failed" });
   });

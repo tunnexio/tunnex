@@ -11,6 +11,9 @@ type SubnetFixture = { cidr: string; status: string };
 const mock = vi.hoisted(() => ({
   post: vi.fn(),
   put: vi.fn(),
+  // SMOKE-FIX-2 D2: the step-2 range check (POST /routed-lans/check). Kept apart from `post` so "nothing is
+  // written before Review" stays assertable.
+  check: vi.fn(),
   // SSI-9: the highest artifact version the Sydney gateway reports; 15 is the first that can translate.
   sydneyMaxPolicy: undefined as number | undefined,
   role: "owner",
@@ -21,7 +24,7 @@ const mock = vi.hoisted(() => ({
 }));
 vi.mock("../src/lib/api", () => ({
   api: {
-    POST: mock.post,
+    POST: (path: string, options: unknown) => (path.endsWith("/routed-lans/check") ? mock.check(path, options) : mock.post(path, options)),
     PUT: mock.put,
     GET: async (path: string, options: { params: { path: { siteId?: string } } }) => {
       if (path.endsWith("/zero-trust-mode")) return mock.mode === null ? { error: {} } : { data: { mode: mock.mode } };
@@ -80,6 +83,8 @@ afterEach(cleanup);
 beforeEach(() => {
   mock.post.mockReset();
   mock.put.mockReset();
+  mock.check.mockReset();
+  mock.check.mockResolvedValue({ data: { ok: true } });
   mock.sydneyMaxPolicy = undefined;
   mock.role = "owner";
   mock.mode = "enforcing";
@@ -89,7 +94,7 @@ beforeEach(() => {
 // create waits for Review to finish reading what the range will be linked to; Create network is disabled
 // until then (SSI-4).
 async function create() {
-  const button = screen.getByRole("button", { name: "Create network" }) as HTMLButtonElement;
+  const button = (await screen.findByRole("button", { name: "Create network" })) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
   fireEvent.click(button);
 }
@@ -403,5 +408,69 @@ describe("Network setup — how the new network sees other networks", () => {
     review();
     await screen.findByTestId("site-link-exposure");
     expect(screen.queryByTestId("peer-egress")).toBeNull();
+  });
+});
+
+// SMOKE-FIX-2 D2/D3 (finding F24): the range is checked on step 2, before Review.
+describe("Network setup range check", () => {
+  const networkB = {
+    ok: false,
+    code: "subnet_not_disjoint",
+    message: "10.20.0.0/24 is already the range of the network Network B. Choose a different range.",
+    conflict: { kind: "network", range: "10.20.0.0/24", network_id: "site-b", network_name: "Network B", same_range: true },
+  };
+  it("asks the server for the gateway and range, then reaches Review", async () => {
+    show();
+    review();
+    await screen.findByRole("button", { name: "Create network" });
+    expect(mock.check).toHaveBeenCalledWith("/api/v1/organizations/{orgId}/routed-lans/check", {
+      params: { path: { orgId: "org-a" } },
+      body: { cidr: "10.20.0.0/24", node_id: "gw-a" },
+    });
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+  it("stays on step 2 with the plain sentence when the range overlaps", async () => {
+    mock.check.mockResolvedValue({ data: { ...networkB, conflict: { ...networkB.conflict, same_range: false } } });
+    show();
+    review();
+    const alert = await screen.findByTestId("range-conflict");
+    expect(alert.textContent).toContain("Network B");
+    expect(screen.queryByRole("button", { name: "Create network" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /instead/ })).toBeNull();
+    expect((screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement).disabled).toBe(true);
+    // Changing the range clears the refusal.
+    fireEvent.change(screen.getByLabelText("Private range (CIDR)"), { target: { value: "10.21.0.0/24" } });
+    await waitFor(() => expect(screen.queryByTestId("range-conflict")).toBeNull());
+  });
+  it("offers to add the gateway to the network that already has this exact range", async () => {
+    mock.check.mockResolvedValue({ data: networkB });
+    mock.post.mockResolvedValue({ data: {} });
+    show();
+    review();
+    fireEvent.click(await screen.findByRole("button", { name: "Add Sydney to Network B instead" }));
+    await screen.findByTestId("joined-network");
+    expect(mock.post).toHaveBeenCalledWith("/api/v1/organizations/{orgId}/sites/{siteId}/bind", {
+      params: { path: { orgId: "org-a", siteId: "site-b" } },
+      body: { node_id: "gw-a" },
+    });
+    expect(mock.post).toHaveBeenCalledOnce();
+    expect(screen.getByText("Gateway added")).toBeTruthy();
+  });
+  it("does not offer to join for a gateway that is already in a network", async () => {
+    mock.check.mockResolvedValue({ data: networkB });
+    show();
+    fireEvent.click(screen.getByRole("button", { name: /Assigned/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    fireEvent.change(screen.getByLabelText("Private range (CIDR)"), { target: { value: "10.20.0.0/24" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    await screen.findByTestId("range-conflict");
+    expect(screen.queryByRole("button", { name: /instead/ })).toBeNull();
+  });
+  it("lets the operator continue when the check cannot be reached, and says so", async () => {
+    mock.check.mockRejectedValue(new Error("offline"));
+    show();
+    review();
+    await screen.findByTestId("range-unchecked");
+    await screen.findByRole("button", { name: "Create network" });
   });
 });

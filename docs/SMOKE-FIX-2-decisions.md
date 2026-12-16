@@ -35,7 +35,8 @@ on refusal, `http/site_handlers.go:181-186`).
 - Refusal (overlap): the tx rolls back, so **no site, no binding, no pending range** is left. The refusal
   is still audited (outcome-not-error law), written outside the tx as `site.subnet_approval_refused`
   against a target that exists: the gateway's existing site on resume, otherwise the gateway (`node`)
-  with `{cidr, overlap_class, overlaps, site_name}`. Nothing is silently dropped.
+  with `{cidr, overlap_class, overlaps, network_name}`. Nothing is silently dropped. The Audit Log already
+  labels both target kinds by name ("Gateway · branch-gw", "Site · hq"), so the row reads correctly.
 - Resume branch (gateway already in a site): the existing site and every pre-existing pending range stay
   untouched (`TestRouteLANResumeLeavesForeignPending` unchanged). A same-CIDR resume reuses the existing
   row; the existence check is a read **before** the insert, because a unique violation inside the single
@@ -165,6 +166,10 @@ Audited, one fix each:
   their existing plain messages (SSI-1); `apiErrorMessage` renders them unchanged. `site_name_taken` now
   says "a network with that name already exists" (the console calls sites networks), code unchanged. The
   check endpoint's own bad-input answer is "Enter the range as an IPv4 CIDR, for example 10.20.0.0/24."
+- **Tests.** Web (`siteswiring.test.tsx`): Route a LAN with a refused check shows the sentence and posts
+  only the check; an exact-range refusal offers "Add <gateway> to <network> instead" and posts the bind,
+  never `routed-lans`; Add a range with a refused check posts only the check. Go: the k8s overlap test now
+  asserts the plain wording.
 - **Same validator, other features**: the Kubernetes service-range refusal (`k8s/service.go:315`) and
   the device pool resize refusal (`devices/service.go:1452`) printed the same internal class names; they
   use the shared describer too (codes `vip_range_overlap` / `illegal_resize` unchanged).

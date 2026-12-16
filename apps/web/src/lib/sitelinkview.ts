@@ -35,8 +35,11 @@ export function siteLinkExposure(input: {
   newRange: string;
   others: OtherNetwork[];
 }): SiteLinkExposure | null {
+  // SMOKE-FIX-2 D4: a range that overlaps the new one is never a link target. The server refuses such a
+  // range (the step-2 check stops it before Review), so listing it as "linked" was a false statement.
+  // A DISPLAY guard only: the server stays the one validator.
   const networks = input.others
-    .map((n) => ({ name: n.name, ranges: [...n.ranges].sort() }))
+    .map((n) => ({ name: n.name, ranges: n.ranges.filter((r) => !cidrsOverlap(r, input.newRange)).sort() }))
     .filter((n) => n.ranges.length > 0)
     .sort((a, b) => a.name.localeCompare(b.name));
   if (networks.length === 0) return null;
@@ -71,4 +74,23 @@ export function siteLinkExposure(input: {
       `reach every address in ${range}, and the reverse, on every port.`,
     acknowledgement: "I understand this link may be open in both directions",
   };
+}
+
+function parseCidr(cidr: string): { base: number; size: number } | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(cidr.trim());
+  if (!m) return null;
+  const octets = m.slice(1, 5).map(Number);
+  const bits = Number(m[5]);
+  if (octets.some((o) => o > 255) || bits > 32) return null;
+  const addr = octets.reduce((n, o) => n * 256 + o, 0);
+  const size = 2 ** (32 - bits);
+  return { base: addr - (addr % size), size };
+}
+
+/** True when two IPv4 CIDRs share an address. Unparsable input never overlaps (display only). */
+export function cidrsOverlap(a: string, b: string): boolean {
+  const x = parseCidr(a);
+  const y = parseCidr(b);
+  if (!x || !y) return false;
+  return x.base < y.base + y.size && y.base < x.base + x.size;
 }

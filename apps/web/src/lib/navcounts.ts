@@ -97,11 +97,17 @@ export function countFrom<T>(
   return res.ok ? ok(project(res.data)) : FAILED;
 }
 
-/** The Gateways page and its sidebar must agree: count the current org's node rows, never licence metadata. */
+/**
+ * The Gateways page and its sidebar must agree: count the current org's node rows, never licence metadata.
+ *
+ * ⛔ LIVE ROWS ONLY (SMOKE-FIX-2 D7). A revoked gateway is retired: it uses no slot (the server's ceiling
+ * count is `revoked_at IS NULL`), so counting it here made the sidebar read `3/2` beside a banner and a
+ * licence footer that both said `2 of 2`.
+ */
 export function gatewayTotalFrom<T extends readonly unknown[]>(
   res: { ok: true; data: T } | { ok: false },
 ): NavCount {
-  return countFrom(res, (rows) => rows.length);
+  return countFrom(res, (rows) => rows.filter((row) => (row as { status?: string }).status !== "revoked").length);
 }
 
 /** Every count starts unknown. There is no zero-valued initial state to leak. */
