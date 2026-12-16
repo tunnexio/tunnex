@@ -254,6 +254,9 @@ func TestChannelEscaping(t *testing.T) {
 	}
 
 	discord := decodeTransport(t, "discord", event, "https://cp.acme.com")
+	if discord["username"] != "Tunnex" || discord["avatar_url"] != nil {
+		t.Fatalf("discord sender = %v %v", discord["username"], discord["avatar_url"])
+	}
 	mentions, _ := discord["allowed_mentions"].(map[string]any)
 	if parse, ok := mentions["parse"].([]any); !ok || len(parse) != 0 {
 		t.Fatalf("discord must disable every mention: %v", discord["allowed_mentions"])

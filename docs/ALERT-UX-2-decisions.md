@@ -98,7 +98,10 @@ resolved green `#12B76A`.
   the message.
 - **Discord**: `content` is the short title line (≤2000), one `embeds[]` with title (≤256), description
   (≤4096), integer `color`, inline fields (≤25, value ≤1024), `url` only when linkable, `timestamp`
-  (ISO 8601), footer "Tunnex · <server>"; total kept under 6000. `allowed_mentions: {"parse": []}` is what
+  (ISO 8601), footer "Tunnex · <server>"; total kept under 6000. `username: "Tunnex"` so the message is not
+  sent as the webhook's default name ("Captain Hook"); no `avatar_url`, which would need a hosted image.
+  Teams and Google Chat incoming webhooks take no sender name in the payload (the name is set where the
+  webhook is created), so they carry none. `allowed_mentions: {"parse": []}` is what
   stops `@everyone`/`@here`/role pings; `\ * _ ~ \` | < [ ]` are backslash-escaped everywhere (no
   mention syntax, no masked links) and `- # >` at the start of a value.
 - **Microsoft Teams**: message with one Adaptive Card 1.4: coloured status TextBlock, title, sentence,

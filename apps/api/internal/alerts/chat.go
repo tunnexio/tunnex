@@ -179,8 +179,11 @@ func discordMessage(v alertView) map[string]any {
 		embed["timestamp"] = at.UTC().Format(time.RFC3339)
 	}
 	return map[string]any{
-		"content": fitEscaped(v.headline(), 300, discordEscape),
-		"embeds":  []any{embed},
+		// Without it Discord shows the webhook's default name ("Captain Hook"). No avatar_url: it would need
+		// a hosted image, which alerts never fetch (ALERT-UX-2 D5).
+		"username": "Tunnex",
+		"content":  fitEscaped(v.headline(), 300, discordEscape),
+		"embeds":   []any{embed},
 		// The one setting that stops @everyone, @here, role and user pings from any value.
 		"allowed_mentions": map[string]any{"parse": []string{}},
 	}
