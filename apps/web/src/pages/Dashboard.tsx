@@ -346,7 +346,8 @@ function HubSummary({ result, nodes }: { result: Loaded<HubSet> | null; nodes: L
       : !hub ? <EmptyState>No HA hub set. Pin two or more gateways to create one.</EmptyState>
       : <ul aria-label="Hub set" className="scan-hub-members">{hub.members.map(member => {
         const name = nodes?.ok ? nodes.data.find(node => node.id === member.nodeId)?.name ?? member.nodeId.slice(0, 8) : member.nodeId.slice(0, 8);
-        const role = member.demoted ? "demoted" : member.role;
+        // FAILOVER-FIX-1 D5: the same words as the Failover tab for a standby the controller passed over.
+        const role = member.demoted ? "demoted" : member.passedOver && member.role === "standby" ? "passed over" : member.role;
         const status = member.reporting ? `hs ${member.handshakeAge}` : "not reporting";
         return <li key={member.nodeId} aria-label={`${name} (${role}): ${status}`}>
           <div><span>{name}</span><small>{role}</small></div>

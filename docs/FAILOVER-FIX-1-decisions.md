@@ -149,6 +149,12 @@ fresh ticks, about 2.5 minutes of steady handshakes.
   controller.
 - "How failover works": "... is passed over and the next hub that is answering takes its place. ... If no
   other hub is answering, nothing changes until one does." The time in it is the served one (D4).
+- Other surfaces of the same set: the Overview "HA Hub Set" card (`Dashboard.tsx` `HubSummary`) labels a
+  passed-over standby "passed over" like the tab; the configured primary displaced stays "demoted", and
+  when every member is passed over the head still reads "primary" with its not-answering tone, which is
+  what it is. The Networks list's Gateways column (`sitesview.ts` `gatewayRoles`) reads the served
+  verdict ("Not answering" for a stale member) and the acting role; with D1 that verdict is the
+  controller's own, so it needs no change.
 - No e2e spec asserts these strings (`e2e/tests/network-workspaces.spec.ts` only stubs an empty hub set).
 
 **Tests.** Web unit (`hubsetview.test.ts`): a stale standby never yields a takeover notice; a stale
@@ -161,7 +167,8 @@ counts as able to take over; `passedOver` mirrors the served flag. Wiring test t
 `condition: "primary_stale"` and the same old and new primary (`failover.go:340-345`). It now says
 `condition: "standby_stale"` when the active head did not change; the action name is kept (the audit
 view and its filters already know it). A rescue restore (D2) is `hub_set.failback` with
-`condition: "no_hub_answering"`; a normal restore keeps `"recovered"`.
+`condition: "no_hub_answering"` (read: no member was left acting when it came back, including the tick in
+which the primary is demoted and the standby rescued together); a normal restore keeps `"recovered"`.
 
 **Alerts.** No new alert kind. A dead primary already raises `gateway.offline` (critical) and
 `site.link_down` while the acting primary is stale; the latter resolves when the standby takes over
@@ -178,6 +185,11 @@ evidence the verdict rests on).
 
 ## Live re-test on smoke
 
+0. Before upgrading (old build): confirm D1 live. In the Audit Log look for a `hub_set.promotion` row
+   dated before 04:23:45 UTC on 2026-12-17 whose `demoted` is the standby and whose `old_primary` equals
+   `new_primary`. That row is the controller passing over the living standby. Precondition for the
+   rest: `gw-a` was left stopped by the F29 walk; `docker start tunnex-node` on it and confirm both
+   members report (Gateways page) before step 1.
 1. Deploy this build to smoke. Clear the stale state first: both members are persisted `demoted=true`; the
    fixed controller restores every answering member within 2 ticks of the upgrade (`hub_set.failback`,
    `no_hub_answering`). Wait until both show `demoted=false`.
@@ -201,5 +213,9 @@ evidence the verdict rests on).
 
 ## Out of scope (listed only)
 
-- Report cadence is configurable (`TUNNEX_AGENT_REPORT_INTERVAL`); the timings assume the 30 s default.
+- Report cadence is configurable (`TUNNEX_AGENT_REPORT_INTERVAL`); the timings assume the 30 s default,
+  as `witnessCurrentWindow` already did. A gateway set to report slower than about every 60 s would lose
+  the D7 excuse between its own reports (D3) and could be passed over while alive, the F29 symptom. The
+  setting is undocumented for operators; making the windows follow a gateway's reported cadence is a
+  separate story.
 - A gateway pair in the same network still cannot watch each other (SSI-9 notice unchanged).
