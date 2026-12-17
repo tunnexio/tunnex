@@ -9,8 +9,13 @@ import (
 // controller, the dashboard follows without a second edit; if someone hard-codes a number here, this fails.
 func TestFailoverTimingDerivesFromControllerConstants(t *testing.T) {
 	got := FailoverTimings()
-	if want := int(rxStallWindow / time.Second); got.StaleAfterSeconds != want {
-		t.Fatalf("stale_after = %d, want %d", got.StaleAfterSeconds, want)
+	// FAILOVER-FIX-1 D4: the evidence window is the slower of the stall window and the reports it needs.
+	want := max(rxStallWindow, time.Duration(rxStallReports)*agentReportInterval)
+	if got.StaleAfterSeconds != int(want/time.Second) {
+		t.Fatalf("stale_after = %d, want %d", got.StaleAfterSeconds, int(want/time.Second))
+	}
+	if got.StaleAfterSeconds < int(rxStallWindow/time.Second) || got.StaleAfterSeconds != 60 {
+		t.Fatalf("at the default 30s report cadence a stall is ruled after 60s, got %d", got.StaleAfterSeconds)
 	}
 	if want := failoverDemoteTicks * int(FailoverTickInterval/time.Second); got.DemoteAfterSeconds != want {
 		t.Fatalf("demote_after = %d, want %d", got.DemoteAfterSeconds, want)

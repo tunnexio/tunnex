@@ -176,9 +176,36 @@ describe("failover verdict and notices (SSI-11, SSI-12)", () => {
     expect(failoverNotices(v)[0]).toMatchObject({ kind: "pending", remainingMs: 0 });
   });
 
-  it("no standby answering: says there is nothing to promote, promises no takeover", () => {
+  it("no standby answering: promises no takeover; the stale standby gets its own notice", () => {
     const v = hubSetView(hs(1, member("a", "primary", 1, "stale", 60), member("b", "standby", 2, "stale", 70)), now)!;
-    expect(failoverNotices(v).map((n) => n.kind)).toEqual(["no_standby", "no_standby"]);
+    expect(failoverNotices(v).map((n) => n.kind)).toEqual(["no_standby", "standby_down"]);
+  });
+
+  // FAILOVER-FIX-1 D5 (smoke F29): nothing takes over a standby, and the promise follows the controller.
+  it("a stale standby under a healthy primary never yields a takeover notice", () => {
+    const v = hubSetView(hs(1, member("a", "primary", 1, "fresh", 3), member("b", "standby", 2, "stale", 80)), now)!;
+    expect(failoverNotices(v)).toEqual([{ kind: "standby_down", nodeId: "b", ageMs: 80_000 }]);
+  });
+
+  it("an unobserved standby is no reason to promise a takeover", () => {
+    const v = hubSetView(hs(1, member("a", "primary", 1, "stale", 60), member("b", "standby", 2, "unobserved")), now)!;
+    expect(failoverNotices(v).map((n) => n.kind)).toEqual(["no_standby"]);
+  });
+
+  it("a passed-over standby that answers can still take over (the controller rescues it)", () => {
+    const set = hs(1, member("a", "primary", 1, "stale", 60), member("b", "standby", 2, "fresh", 4));
+    set.members[1].demoted = true;
+    const v = hubSetView(set, now)!;
+    expect(v.members[1].passedOver).toBe(true);
+    expect(v.members[1].demoted).toBe(false); // not the configured primary displaced
+    expect(failoverNotices(v).map((n) => n.kind)).toEqual(["pending"]);
+  });
+
+  it("passedOver mirrors the served flag, absent means false", () => {
+    const set = hs(1, member("a", "primary", 1, "fresh", 3), member("b", "standby", 2, "fresh", 4));
+    set.members[0].demoted = false;
+    const v = hubSetView(set, now)!;
+    expect(v.members.map((m) => m.passedOver)).toEqual([false, false]);
   });
 
   it("a demoted hub answering again: recovering, with the hold time", () => {
