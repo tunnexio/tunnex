@@ -179,8 +179,8 @@ evidence the verdict rests on).
 ## Live re-test on smoke
 
 1. Deploy this build to smoke. Clear the stale state first: both members are persisted `demoted=true`; the
-   fixed controller rescues the answering one within 2 ticks (`hub_set.failback`, `no_hub_answering`)
-   and restores the other after 15 fresh ticks. Wait until both show `demoted=false`.
+   fixed controller restores every answering member within 2 ticks of the upgrade (`hub_set.failback`,
+   `no_hub_answering`). Wait until both show `demoted=false`.
 2. Baseline, 5 minutes, nothing stopped: every `failover_tick` shows both members `fresh demoted=false`;
    the `silent=` of the standby may sit at 1-2 minutes (its handshake age) while `fresh`. No
    `hub_set.promotion` rows. Failover tab: both "Answering", no notices.
