@@ -61,12 +61,21 @@ const (
 	// witnessCurrentWindow: a witness that has not reported within this vouches for nothing. Three
 	// default (30s) report intervals plus slack.
 	witnessCurrentWindow = 100 * time.Second
+	// agentReportInterval is the gateway agent's DEFAULT report cadence (apps/node/cmd/agent/main.go,
+	// TUNNEX_AGENT_REPORT_INTERVAL). The receive-progress evidence arrives at this pace, so the timings an
+	// operator is told are derived from it (FAILOVER-FIX-1 D4).
+	agentReportInterval = 30 * time.Second
+	// memberReportWindow (FAILOVER-FIX-1 D3): a member's OWN row excuses a frozen witness counter (SSI-12
+	// D7) only while the member is still reporting: two report intervals plus slack. A living gateway
+	// always has a row younger than this; a stopped one stops excusing itself within about a minute instead
+	// of witnessCurrentWindow (100s).
+	memberReportWindow = 2*agentReportInterval + 5*time.Second
 )
 
 // FailoverTiming is the controller's timing AS SERVED (SSI-11 D1). The dashboard used to keep its own 90s
 // staleness constant and called living hubs stale on every rekey cycle; it now reads these. Whole seconds.
 type FailoverTiming struct {
-	StaleAfterSeconds   int // rxStallWindow (the receive-progress window; the handshake fallback is slower)
+	StaleAfterSeconds   int // the receive-progress evidence window (failoverEvidenceWindow; the handshake fallback is slower)
 	DemoteAfterSeconds  int // failoverDemoteTicks consecutive stale ticks
 	RestoreAfterSeconds int // failoverRestoreTicks consecutive fresh ticks
 }
@@ -74,10 +83,19 @@ type FailoverTiming struct {
 // FailoverTimings derives the served timing from THE constants above — never a second set of numbers.
 func FailoverTimings() FailoverTiming {
 	return FailoverTiming{
-		StaleAfterSeconds:   int(rxStallWindow / time.Second), // SSI-12: the fast window is the one an operator meets
+		StaleAfterSeconds:   int(failoverEvidenceWindow() / time.Second), // SSI-12: the fast window is the one an operator meets
 		DemoteAfterSeconds:  failoverDemoteTicks * int(FailoverTickInterval/time.Second),
 		RestoreAfterSeconds: failoverRestoreTicks * int(FailoverTickInterval/time.Second),
 	}
+}
+
+// failoverEvidenceWindow is how long a hub has been silent when the receive-progress rule rules it stale
+// (FAILOVER-FIX-1 D4). The rule needs the counter frozen for rxStallWindow AND across rxStallReports
+// consecutive reports, and the reports come every agentReportInterval, so the second condition is the
+// slower one at the default cadence. The tab used to say rxStallWindow alone (35s, "about 55 seconds"),
+// which no live failover could meet.
+func failoverEvidenceWindow() time.Duration {
+	return max(rxStallWindow, time.Duration(rxStallReports)*agentReportInterval)
 }
 
 // The hub-set audit actions (S8.6 REDUCE #2, landing a — NAMED constants via the standard audit() path, the
@@ -108,13 +126,16 @@ type FailoverController struct {
 	fresh   map[uuid.UUID]int
 	demoted map[uuid.UUID]bool
 	seeded  bool // rehydrated from the persisted demoted set yet? (first-tick-post-restart guard)
+	// rescued names the members the LAST Step restored by the rescue rule (FAILOVER-FIX-1 D2), so the
+	// audit can say why they came back early.
+	rescued map[uuid.UUID]bool
 }
 
 // NewFailoverController builds a controller with the ruled thresholds (N=3 demote, M=5 restore).
 func NewFailoverController() *FailoverController {
 	return &FailoverController{
 		n: failoverDemoteTicks, m: failoverRestoreTicks,
-		stale: map[uuid.UUID]int{}, fresh: map[uuid.UUID]int{}, demoted: map[uuid.UUID]bool{},
+		stale: map[uuid.UUID]int{}, fresh: map[uuid.UUID]int{}, demoted: map[uuid.UUID]bool{}, rescued: map[uuid.UUID]bool{},
 	}
 }
 
@@ -161,6 +182,28 @@ func (fc *FailoverController) Step(configured []uuid.UUID, freshness map[uuid.UU
 			fc.fresh[id] = 0
 			if fc.stale[id] >= fc.n {
 				fc.demoted[id] = true // promote-past: N consecutive stale
+			}
+		}
+	}
+	// RESCUE (FAILOVER-FIX-1 D2). The M-tick hold keeps a recovering member from pulling traffic away from a
+	// healthy one. When EVERY member is demoted nobody healthy is carrying traffic: deriveActive then leaves
+	// the configured primary at the head, dead or not, and the hold only prolongs the outage. So a member
+	// with N consecutive fresh ticks (the same evidence that would demote a member, inverted) comes back at
+	// once. Freshness is still witness testimony only: an unobserved member never gets here.
+	clear(fc.rescued)
+	acting := false
+	for _, id := range configured {
+		if !fc.demoted[id] {
+			acting = true
+			break
+		}
+	}
+	if !acting {
+		for _, id := range configured {
+			// Observed fresh THIS tick too: held counters from before a silence are not testimony now.
+			if freshness[id] && fc.fresh[id] >= fc.n {
+				fc.demoted[id] = false
+				fc.rescued[id] = true
 			}
 		}
 	}
@@ -248,11 +291,13 @@ func (s *Service) failoverOrg(ctx context.Context, orgID uuid.UUID, now time.Tim
 	}
 	liveRows := electSiteHubSet(siteTopology{gws: gws}, now)
 	configured := make([]uuid.UUID, len(liveRows))
-	pubkey := make(map[uuid.UUID]string, len(liveRows))
 	for i := range liveRows {
 		configured[i] = liveRows[i].ID
-		pubkey[liveRows[i].ID] = liveRows[i].WgPublicKey
 	}
+	// FAILOVER-FIX-1 D1: EVERY gateway's key, not only the members'. The usual witness is a spoke, and SSI-12
+	// D7 names the stalled witness by key; a members-only map silently disabled D7 here (while the tab, fed
+	// the full map, disagreed), so an idle living standby was judged dead and no one could take over.
+	pubkey := gatewayKeys(gws)
 
 	fc := s.failoverFor(orgID)
 	fc.seedDemoted(current.Demoted) // rehydrate the demotion set (#1) BEFORE the first Step
@@ -271,7 +316,7 @@ func (s *Service) failoverOrg(ctx context.Context, orgID uuid.UUID, now time.Tim
 	// Found on 2026-08-02 by seeding a demotion and watching the CP log: 42 consecutive failed ticks.
 	demoted := []uuid.UUID{}
 	var freshness map[uuid.UUID]bool
-	var ages map[uuid.UUID]time.Duration
+	var ages, silent map[uuid.UUID]time.Duration
 	if len(configured) >= 2 { // a single/zero-hub set has nothing to demote (configured still heals below)
 		rows, err := s.q.ListNodePeerStatusForOrg(ctx, orgID)
 		if err != nil {
@@ -284,10 +329,12 @@ func (s *Service) failoverOrg(ctx context.Context, orgID uuid.UUID, now time.Tim
 		liveness := deriveMemberLiveness(configured, pubkey, witnessRows(rows, gws), current.Demoted, now)
 		freshness = make(map[uuid.UUID]bool, len(configured))
 		ages = make(map[uuid.UUID]time.Duration, len(configured))
+		silent = make(map[uuid.UUID]time.Duration, len(configured))
 		for _, id := range configured {
 			if ml := liveness[id]; ml.Observed {
 				freshness[id] = ml.Fresh
 				ages[id] = ml.Age
+				silent[id] = ml.Silent
 			}
 		}
 		demoted = fc.Step(configured, freshness)
@@ -312,7 +359,7 @@ func (s *Service) failoverOrg(ctx context.Context, orgID uuid.UUID, now time.Tim
 	// return — so the failover loop's rulings are ALWAYS visible in CP logs (the box-walk paid five blind
 	// minutes for an invisible controller). A single/zero-hub org has no failover to narrate.
 	if len(configured) >= 2 {
-		logFailoverTick(ctx, orgID, configured, freshness, ages, fc, added, restored)
+		logFailoverTick(ctx, orgID, configured, freshness, ages, silent, fc, added, restored)
 	}
 	if !configuredChanged && !demotedChanged {
 		return nil // stable world → zero writes, no generation churn
@@ -337,17 +384,30 @@ func (s *Service) failoverOrg(ctx context.Context, orgID uuid.UUID, now time.Tim
 				return err
 			}
 			if len(added) > 0 {
+				// FAILOVER-FIX-1 D6: passing over a STANDBY changes no primary; it used to read "primary_stale".
+				condition := "primary_stale"
+				if primaryOf(oldActive) == primaryOf(newActive) {
+					condition = "standby_stale"
+				}
 				if err := auditAttributed(ctx, q, orgID, uuid.Nil, failoverActorSystem, "", auditHubPromotion, "org", orgID.String(), map[string]any{
 					"demoted": idsToStrings(added), "old_primary": primaryOf(oldActive), "new_primary": primaryOf(newActive),
-					"generation": row.Generation, "condition": "primary_stale",
+					"generation": row.Generation, "condition": condition,
 				}); err != nil {
 					return err
 				}
 			}
 			if len(restored) > 0 {
+				// FAILOVER-FIX-1 D2/D6: a rescue (nobody else was answering) is named apart from a normal return.
+				condition := "recovered"
+				for _, id := range restored {
+					if fc.rescued[id] {
+						condition = "no_hub_answering"
+						break
+					}
+				}
 				if err := auditAttributed(ctx, q, orgID, uuid.Nil, failoverActorSystem, "", auditHubFailback, "org", orgID.String(), map[string]any{
 					"restored": idsToStrings(restored), "old_primary": primaryOf(oldActive), "new_primary": primaryOf(newActive),
-					"generation": row.Generation, "condition": "recovered",
+					"generation": row.Generation, "condition": condition,
 				}); err != nil {
 					return err
 				}
@@ -398,20 +458,23 @@ func primaryOf(order []uuid.UUID) string {
 // decision loop — NOT dormant lifecycle code, so the dormant-machinery law does not bite. Per member: the
 // observed handshake age (or "none" = no living witness), the fresh/stale/no-observation verdict, the
 // consecutive counters, and the demoted flag; plus the tick's decision (none / demote+restore ids).
-func logFailoverTick(ctx context.Context, orgID uuid.UUID, configured []uuid.UUID, freshness map[uuid.UUID]bool, ages map[uuid.UUID]time.Duration, fc *FailoverController, added, restored []uuid.UUID) {
+func logFailoverTick(ctx context.Context, orgID uuid.UUID, configured []uuid.UUID, freshness map[uuid.UUID]bool, ages, silent map[uuid.UUID]time.Duration, fc *FailoverController, added, restored []uuid.UUID) {
 	detail := make([]string, 0, len(configured))
 	for _, id := range configured {
-		verdict, age := "no-observation", "none"
+		verdict, age, quiet := "no-observation", "none", "none"
 		if a, ok := ages[id]; ok {
 			age = a.Round(time.Second).String()
+			// FAILOVER-FIX-1 D7: age is the HANDSHAKE age; the verdict usually rests on receive progress,
+			// whose silence is printed beside it so nobody reads the wrong clock against the wrong window.
+			quiet = silent[id].Round(time.Second).String()
 			if freshness[id] {
 				verdict = "fresh"
 			} else {
 				verdict = "stale"
 			}
 		}
-		detail = append(detail, fmt.Sprintf("%s age=%s %s stale_n=%d fresh_n=%d demoted=%t",
-			id.String(), age, verdict, fc.stale[id], fc.fresh[id], fc.demoted[id]))
+		detail = append(detail, fmt.Sprintf("%s age=%s silent=%s %s stale_n=%d fresh_n=%d demoted=%t",
+			id.String(), age, quiet, verdict, fc.stale[id], fc.fresh[id], fc.demoted[id]))
 	}
 	decision := "none"
 	if len(added) > 0 || len(restored) > 0 {

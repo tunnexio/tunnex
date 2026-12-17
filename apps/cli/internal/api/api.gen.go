@@ -7504,12 +7504,15 @@ type HubFailoverTiming struct {
 	// RestoreAfterSeconds How long a demoted hub must stay fresh before it returns to its configured place.
 	RestoreAfterSeconds int `json:"restore_after_seconds"`
 
-	// StaleAfterSeconds An observed handshake older than this counts as stale.
+	// StaleAfterSeconds How long a hub's tunnel has been silent when the controller rules it stale (receive progress frozen across consecutive gateway reports; a handshake older than the rekey window counts too).
 	StaleAfterSeconds int `json:"stale_after_seconds"`
 }
 
 // HubMember defines model for HubMember.
 type HubMember struct {
+	// Demoted FAILOVER-FIX-1: the failover controller has passed this member over (it is in the persisted demoted set). Always sent by current servers; a passed-over member that answers again returns after the restore hold, or at once when no other member is answering.
+	Demoted *bool `json:"demoted,omitempty"`
+
 	// HubPriority The admin pin (the CONFIGURED order) — so the UI can show a promotion 'in effect' when the active order diverges. Null = unpinned.
 	HubPriority *int `json:"hub_priority"`
 

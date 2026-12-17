@@ -87,8 +87,10 @@ as `hub_set.failback` with `condition: "no_hub_answering"` (D6).
 
 **Tests.** Unit: `TestFailoverRescueWhenAllDemoted` (both demoted, standby fresh for 2 ticks → standby
 heads the active order; with no fresh member nothing changes; with an acting member the 15-tick hold
-still applies). Unit: `TestFailoverSplitBrainImpossible` (any freshness sequence yields exactly one head,
-and a member with no observation is never demoted or restored).
+still applies; silence never restores). Unit: `TestFailoverSplitBrainImpossible` (2000 random ticks of
+fresh/stale/unobserved: the active order always holds each member exactly once, and a member unobserved on
+a tick never changes state). A rescue also requires the member observed fresh on that very tick; counters
+held through a silence are not testimony.
 
 ## D3 D7 kept excusing a dead member for 100 s
 
@@ -103,8 +105,9 @@ default agent report intervals plus slack (`2 x 30 s + 5 s = 65 s`; the agent re
 `apps/node/cmd/agent/main.go:413`). A living gateway always has a row younger than that. Witness rows keep
 the wider 100 s window (a witness is not the one being judged).
 
-**Tests.** Unit, extending `TestDeriveMemberLivenessSilentHubIsNotDead`: a member whose own row is 70 s
-old no longer excuses the frozen counter; 40 s old still does.
+**Tests.** Unit `TestSilentNotDeadNeedsACurrentMemberRow`: a member whose own row is 70 s old no longer
+excuses the frozen counter; 40 s old still does. The DB test of D1 also stops the primary in its silent
+phase, so it needs D3 to promote.
 
 ## D4 The documented time was not the real time
 
@@ -138,12 +141,15 @@ fresh ticks, about 2.5 minutes of steady handshakes.
 - The hub-set API serves `demoted` (boolean) per member, from the persisted set (openapi `HubMember`,
   regenerated Go and TypeScript). The view model carries it as `passedOver`.
 - The takeover notice is only about the **acting primary**: "pending" when another member is answering,
-  otherwise the plain "No standby is answering either, so nothing can take over. Traffic through the
-  transit hub stops until a hub answers again." (was "so there is nothing to promote").
+  otherwise "<primary> has not answered for N. No standby is answering either, so no gateway can take
+  over until one answers again." (was "so there is nothing to promote").
 - A stale standby gets its own notice: "<standby> has not answered for N. It cannot take over until it
   answers again."
-- The role cell marks a passed-over standby "Passed over" so the table matches the controller.
-- "How failover works" says the next hub must itself be answering, and gives the served time.
+- The role cell and the report panel mark a passed-over standby "Passed over" so the table matches the
+  controller.
+- "How failover works": "... is passed over and the next hub that is answering takes its place. ... If no
+  other hub is answering, nothing changes until one does." The time in it is the served one (D4).
+- No e2e spec asserts these strings (`e2e/tests/network-workspaces.spec.ts` only stubs an empty hub set).
 
 **Tests.** Web unit (`hubsetview.test.ts`): a stale standby never yields a takeover notice; a stale
 primary with only stale or unobserved standbys yields `no_standby`; a passed-over fresh standby still
@@ -172,10 +178,26 @@ evidence the verdict rests on).
 
 ## Live re-test on smoke
 
-See the PR description: stop `tunnex-node` on `gw-a`; expect within about 60-110 s one
-`failover_tick` with `decision=demote=[gw-a]`, the standby as acting primary, `hub_set.promotion` in the
-audit log, and devices reaching network A through the standby. Before the stop, the standby must stay
-`fresh`/`demoted=false` on every tick for at least 5 minutes.
+1. Deploy this build to smoke. Clear the stale state first: both members are persisted `demoted=true`; the
+   fixed controller rescues the answering one within 2 ticks (`hub_set.failback`, `no_hub_answering`)
+   and restores the other after 15 fresh ticks. Wait until both show `demoted=false`.
+2. Baseline, 5 minutes, nothing stopped: every `failover_tick` shows both members `fresh demoted=false`;
+   the `silent=` of the standby may sit at 1-2 minutes (its handshake age) while `fresh`. No
+   `hub_set.promotion` rows. Failover tab: both "Answering", no notices.
+3. `docker stop tunnex-node` on `gw-a`. Within about 60-110 s: one tick with
+   `decision="demote=[<gw-a>] restore=[]"`; audit `hub_set.promotion` with `condition=primary_stale`,
+   new primary = standby; the tab shows the standby as Primary, gw-a "Configured primary · demoted",
+   "Standby promoted to acting primary". Devices reach network A again through the standby.
+   Alerts: `gateway.offline` for gw-a; `site.link_down` only until the promotion.
+4. `docker start tunnex-node` on `gw-a`. After its tunnel is back, about 150 s of fresh ticks, then
+   `hub_set.failback` (`condition=recovered`) and gw-a is Primary again. The tab shows "is answering
+   again ... after about 2.5 minutes" meanwhile.
+5. Negative: stop `tunnex-node` on `gw-a-standby` only. Within about 60-110 s the standby is demoted with
+   `condition=standby_stale`, gw-a stays Primary, the tab says "<standby> has not answered ... It cannot
+   take over until it answers again." and never "a standby takes over".
+6. Both stopped: the tab says "No standby is answering either, so no gateway can take over until one
+   answers again." Start the standby: within about 20 s of its first fresh verdict it takes over
+   (`hub_set.failback`, `no_hub_answering`).
 
 ## Out of scope (listed only)
 

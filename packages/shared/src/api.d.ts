@@ -13233,7 +13233,7 @@ export interface components {
         };
         /** @description SSI-11: the failover controller's own timings, so a client never keeps a second staleness clock. */
         HubFailoverTiming: {
-            /** @description An observed handshake older than this counts as stale. */
+            /** @description How long a hub's tunnel has been silent when the controller rules it stale (receive progress frozen across consecutive gateway reports; a handshake older than the rekey window counts too). */
             stale_after_seconds: number;
             /** @description How long a hub must stay stale before a standby is promoted past it. */
             demote_after_seconds: number;
@@ -13252,6 +13252,8 @@ export interface components {
             liveness: "fresh" | "stale" | "unobserved";
             /** @description Seconds since the evidence the verdict rests on (receive progress seen by a witness, else the last handshake). Absent when unobserved. */
             silent_seconds?: number;
+            /** @description FAILOVER-FIX-1: the failover controller has passed this member over (it is in the persisted demoted set). Always sent by current servers; a passed-over member that answers again returns after the restore hold, or at once when no other member is answering. */
+            demoted?: boolean;
             /** @description The admin pin (the CONFIGURED order) — so the UI can show a promotion 'in effect' when the active order diverges. Null = unpinned. */
             hub_priority?: number | null;
             /** @description Latest node_peer_status observation, or ABSENT when this member is not reporting (distinct from an idle link with zero bytes). */

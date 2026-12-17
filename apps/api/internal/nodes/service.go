@@ -1749,8 +1749,19 @@ func witnessRows(rows []sqlc.NodePeerStatus, gws []sqlc.ListSiteGatewaysForOrgRo
 	return out
 }
 
+// gatewayKeys maps EVERY live gateway to its WireGuard key (FAILOVER-FIX-1 D1). deriveMemberLiveness
+// needs witnesses named too, not only hub members: SSI-12 D7 looks the stalled witness up by key, and the
+// usual witness is a spoke. Every caller builds its map here so no caller can pass a narrower one again.
+func gatewayKeys(gws []sqlc.ListSiteGatewaysForOrgRow) map[uuid.UUID]string {
+	out := make(map[uuid.UUID]string, len(gws))
+	for i := range gws {
+		out[gws[i].ID] = gws[i].WgPublicKey
+	}
+	return out
+}
+
 // deriveMemberLiveness is THE ONE liveness derivation (WF-B D-WFB-1). Pure + clockless (now passed
-// in). GREP-RED (docs/WF-B-site-link-badge-decisions.md): no site-link freshness computation
+// in). pubkey MUST cover every gateway (gatewayKeys), not only `configured`. GREP-RED (docs/WF-B-site-link-badge-decisions.md): no site-link freshness computation
 // (`now.Sub(…LastHandshakeAt) < failoverStaleWindow`) exists ANYWHERE outside this function — the
 // controller and the health surface both read its output.
 func deriveMemberLiveness(configured []uuid.UUID, pubkey map[uuid.UUID]string, rows []sqlc.NodePeerStatus, demoted []uuid.UUID, now time.Time) map[uuid.UUID]MemberLiveness {
@@ -1784,10 +1795,15 @@ func deriveMemberLiveness(configured []uuid.UUID, pubkey map[uuid.UUID]string, r
 			f.stalledWitnesses = append(f.stalledWitnesses, r.NodeID)
 		} else {
 			f.progress = true
-			if hears[r.NodeID] == nil {
-				hears[r.NodeID] = map[string]bool{}
+			// FAILOVER-FIX-1 D3: a member's own row speaks for it (D7) only while the member is still
+			// reporting. A stopped gateway's last row keeps stalled_reports=0 and would otherwise excuse it
+			// for the whole witness window (100s), well past the time the tab promises.
+			if now.Sub(r.UpdatedAt) <= memberReportWindow {
+				if hears[r.NodeID] == nil {
+					hears[r.NodeID] = map[string]bool{}
+				}
+				hears[r.NodeID][r.PublicKey] = true
 			}
-			hears[r.NodeID][r.PublicKey] = true
 		}
 		rx[r.PublicKey] = f
 	}
@@ -1862,6 +1878,9 @@ type HubMemberView struct {
 	// SSI-12 D5: the controller's own verdict, so the dashboard shows it instead of recomputing one.
 	Liveness      string // "fresh" | "stale" | "unobserved"
 	SilentSeconds int    // valid unless unobserved
+	// FAILOVER-FIX-1 D5: the controller has passed this member over (the persisted demoted set). The tab
+	// used to guess it from the pins and showed a passed-over standby as ready to take over.
+	Demoted bool
 }
 
 // HubSetView is the org's persisted hub set as SERVED (S8.6 Slice 6): the D5 generation (the set's version
@@ -1884,10 +1903,9 @@ func (s *Service) GetHubSetView(ctx context.Context, orgID uuid.UUID) (HubSetVie
 	if err != nil {
 		return HubSetView{}, err
 	}
-	keyByNode := make(map[uuid.UUID]string, len(gws))
+	keyByNode := gatewayKeys(gws)
 	prioByNode := make(map[uuid.UUID]*int32, len(gws))
 	for i := range gws {
-		keyByNode[gws[i].ID] = gws[i].WgPublicKey
 		prioByNode[gws[i].ID] = gws[i].HubPriority
 	}
 	rows, err := s.q.ListNodePeerStatusForOrg(ctx, orgID)
@@ -1909,7 +1927,7 @@ func (s *Service) GetHubSetView(ctx context.Context, orgID uuid.UUID) (HubSetVie
 	view := HubSetView{Generation: hs.Generation, Members: make([]HubMemberView, 0, len(active)), Timing: FailoverTimings()}
 	live := deriveMemberLiveness(active, keyByNode, witnessRows(rows, gws), hs.Demoted, time.Now())
 	for i, mid := range active {
-		mv := HubMemberView{NodeID: mid, Role: "standby", HubPriority: prioByNode[mid], Liveness: "unobserved"}
+		mv := HubMemberView{NodeID: mid, Role: "standby", HubPriority: prioByNode[mid], Liveness: "unobserved", Demoted: live[mid].Demoted}
 		if ml := live[mid]; ml.Observed {
 			mv.Liveness, mv.SilentSeconds = "stale", int(ml.Silent/time.Second)
 			if ml.Fresh {
@@ -2981,10 +2999,7 @@ func (s *Service) fillSiteLinkVerdict(ctx context.Context, orgID uuid.UUID, b *S
 	if !siteTopologyHasTransit(b.topo) {
 		return
 	}
-	pubkey := make(map[uuid.UUID]string, len(b.topo.gws))
-	for i := range b.topo.gws {
-		pubkey[b.topo.gws[i].ID] = b.topo.gws[i].WgPublicKey
-	}
+	pubkey := gatewayKeys(b.topo.gws)
 	hs, herr := s.GetHubSet(ctx, orgID) // empty (Configured nil) on ErrNoRows — an unpinned org
 	var members, demoted []uuid.UUID
 	var activePrimary uuid.UUID
