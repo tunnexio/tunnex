@@ -15223,7 +15223,7 @@ components:
       properties:
         stale_after_seconds:
           type: integer
-          description: "An observed handshake older than this counts as stale."
+          description: "How long a hub's tunnel has been silent when the controller rules it stale (receive progress frozen across consecutive gateway reports; a handshake older than the rekey window counts too)."
         demote_after_seconds:
           type: integer
           description: "How long a hub must stay stale before a standby is promoted past it."
@@ -15244,6 +15244,9 @@ components:
         silent_seconds:
           type: integer
           description: "Seconds since the evidence the verdict rests on (receive progress seen by a witness, else the last handshake). Absent when unobserved."
+        demoted:
+          type: boolean
+          description: "FAILOVER-FIX-1: the failover controller has passed this member over (it is in the persisted demoted set). Always sent by current servers; a passed-over member that answers again returns after the restore hold, or at once when no other member is answering."
         hub_priority:
           type: integer
           nullable: true

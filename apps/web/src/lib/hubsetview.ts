@@ -41,6 +41,9 @@ export interface HubMemberRow {
   warm: boolean | null; // fresh handshake? null when NOT reporting (unknown ≠ cold)
   ageMs: number | null; // now − last handshake; null when not reporting or unparseable
   demoted: boolean; // the CONFIGURED primary (lowest hub_priority) but NOT the acting primary → a failover
+  // FAILOVER-FIX-1 D5: the controller has passed this member over (served from the persisted set). Any
+  // member can be, a standby included; the pins alone cannot tell.
+  passedOver: boolean;
 }
 
 export interface HubSetViewModel {
@@ -92,6 +95,7 @@ export function hubSetView(
       warm: m.liveness === "fresh" ? true : m.liveness === "stale" ? false : null,
       ageMs: m.liveness !== "unobserved" && m.silent_seconds != null ? m.silent_seconds * 1000 : null,
       demoted: promotionInEffect && m.node_id === configuredPrimary,
+      passedOver: m.demoted === true,
     };
   });
   return { generation: hs.generation, members, promotionInEffect, timing };
@@ -107,16 +111,22 @@ export function hubSetView(
 export type FailoverNotice =
   | { kind: "pending"; nodeId: string; ageMs: number; remainingMs: number }
   | { kind: "no_standby"; nodeId: string; ageMs: number }
+  | { kind: "standby_down"; nodeId: string; ageMs: number }
   | { kind: "recovering"; nodeId: string; restoreAfterMs: number };
 
 /**
  * failoverNotices reads the view-model and returns what is about to happen, in member order.
  * `unobserved` are hubs nobody can watch (unobservedHubs): no notice for those, the controller will not
  * rule on them and a countdown would be false.
+ *
+ * FAILOVER-FIX-1 D5: only the ACTING primary (members[0]) can be taken over. A stale standby used to get
+ * "a standby takes over" too, which nothing does. And the takeover is promised only while another member is
+ * answering: the controller hands the head to an answering member whether or not it was passed over
+ * earlier (D2), so "answering" is exactly its condition, read from the same served verdict.
  */
 export function failoverNotices(view: HubSetViewModel, unobserved: string[] = []): FailoverNotice[] {
   const blind = new Set(unobserved);
-  const acting = view.members.filter((member) => !member.demoted);
+  const actingId = view.members[0]?.nodeId;
   const out: FailoverNotice[] = [];
   for (const member of view.members) {
     if (blind.has(member.nodeId) || member.ageMs == null) continue;
@@ -125,7 +135,11 @@ export function failoverNotices(view: HubSetViewModel, unobserved: string[] = []
       continue;
     }
     if (member.warm !== false) continue;
-    const standbyAnswering = acting.some((other) => other.nodeId !== member.nodeId && other.warm === true);
+    if (member.nodeId !== actingId) {
+      out.push({ kind: "standby_down", nodeId: member.nodeId, ageMs: member.ageMs });
+      continue;
+    }
+    const standbyAnswering = view.members.some((other) => other.nodeId !== member.nodeId && other.warm === true);
     if (!standbyAnswering) {
       out.push({ kind: "no_standby", nodeId: member.nodeId, ageMs: member.ageMs });
       continue;
