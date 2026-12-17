@@ -1,0 +1,70 @@
+{
+  "attachments": [
+    {
+      "content": {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "actions": [
+          {
+            "title": "Open in console",
+            "type": "Action.OpenUrl",
+            "url": "https://cp.acme.com/alerts?view=history"
+          }
+        ],
+        "body": [
+          {
+            "color": "Good",
+            "size": "Small",
+            "text": "● Resolved",
+            "type": "TextBlock",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "size": "Large",
+            "text": "Gateway gw-b is back online",
+            "type": "TextBlock",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "text": "The gateway is reporting to the control plane again. No action is needed.",
+            "type": "TextBlock",
+            "wrap": true
+          },
+          {
+            "facts": [
+              {
+                "title": "Status",
+                "value": "Resolved (was Critical)"
+              },
+              {
+                "title": "Duration",
+                "value": "Offline 19:12 → 19:13 UTC (1 min)"
+              },
+              {
+                "title": "Resource",
+                "value": "Gateway gw-b"
+              },
+              {
+                "title": "Organization",
+                "value": "Acme"
+              },
+              {
+                "title": "Server",
+                "value": "cp.acme.com"
+              }
+            ],
+            "type": "FactSet"
+          }
+        ],
+        "msteams": {
+          "width": "Full"
+        },
+        "type": "AdaptiveCard",
+        "version": "1.4"
+      },
+      "contentType": "application/vnd.microsoft.card.adaptive"
+    }
+  ],
+  "type": "message"
+}

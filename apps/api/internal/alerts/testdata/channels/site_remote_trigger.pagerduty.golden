@@ -1,0 +1,28 @@
+POST https://events.pagerduty.com/v2/enqueue
+{
+  "client": "Tunnex",
+  "client_url": "https://cp.acme.com/alerts",
+  "dedup_key": "site:88bb:remote-link-down",
+  "event_action": "trigger",
+  "links": [
+    {
+      "href": "https://cp.acme.com/alerts",
+      "text": "Open in console"
+    }
+  ],
+  "payload": {
+    "custom_details": {
+      "Details": "No gateway of Mumbai is online, so traffic between the sites stops. This site's own gateway is fine.",
+      "Organization": "Acme",
+      "Resource": "Site Pune",
+      "Server": "cp.acme.com",
+      "Since": "2026-12-16 23:58 UTC",
+      "Status": "Warning"
+    },
+    "severity": "warning",
+    "source": "cp.acme.com",
+    "summary": "Site Pune cannot reach Mumbai · Acme",
+    "timestamp": "2026-12-16T23:58:00Z"
+  },
+  "routing_key": "SECRET-KEY"
+}

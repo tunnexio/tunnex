@@ -1,0 +1,46 @@
+{
+  "allowed_mentions": {
+    "parse": []
+  },
+  "content": "\\[Resolved\\] Overdue backup alert closed",
+  "embeds": [
+    {
+      "color": 1226602,
+      "description": "No longer reported: scheduled backups are off. No action is needed.",
+      "fields": [
+        {
+          "inline": true,
+          "name": "Status",
+          "value": "Resolved (was Critical)"
+        },
+        {
+          "inline": true,
+          "name": "Duration",
+          "value": "Overdue 2026-12-15 07:30 → 2026-12-17 08:00 UTC (2 d)"
+        },
+        {
+          "inline": true,
+          "name": "Resource",
+          "value": "Backups"
+        },
+        {
+          "inline": true,
+          "name": "Organization",
+          "value": "Acme"
+        },
+        {
+          "inline": true,
+          "name": "Server",
+          "value": "cp.acme.com"
+        }
+      ],
+      "footer": {
+        "text": "Tunnex · cp.acme.com"
+      },
+      "timestamp": "2026-12-17T08:00:00Z",
+      "title": "Overdue backup alert closed",
+      "url": "https://cp.acme.com/alerts?view=history"
+    }
+  ],
+  "username": "Tunnex"
+}

@@ -1,0 +1,17 @@
+Subject: [Resolved] Gateway gw-b is back online · cp.acme.com
+
+Gateway gw-b is back online
+
+Resolved
+The gateway is reporting to the control plane again. No action is needed.
+
+Status: Resolved (was Critical)
+Duration: Offline 19:12 → 19:13 UTC (1 min)
+Resource: Gateway gw-b
+Organization: Acme
+Server: cp.acme.com
+
+Open in console:
+https://cp.acme.com/alerts?view=history
+
+You receive this because an alert routing policy in Tunnex sends this alert to this address.

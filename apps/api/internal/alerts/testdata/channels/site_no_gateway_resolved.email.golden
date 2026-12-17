@@ -1,0 +1,17 @@
+Subject: [Resolved] Site Mumbai has a gateway online again · cp.acme.com
+
+Site Mumbai has a gateway online again
+
+Resolved
+At least one gateway of the site is reporting again. No action is needed.
+
+Status: Resolved (was Critical)
+Duration: Down 2026-12-16 23:58 → 2026-12-17 01:03 UTC (1 h 5 min)
+Resource: Site Mumbai
+Organization: Acme
+Server: cp.acme.com
+
+Open in console:
+https://cp.acme.com/alerts?view=history
+
+You receive this because an alert routing policy in Tunnex sends this alert to this address.

@@ -46,6 +46,10 @@ func TestOccurrencePostgresLifecycle(t *testing.T) {
 	if err != nil || len(active) != 1 {
 		t.Fatalf("active occurrence: %d %v", len(active), err)
 	}
+	// ALERT-UX-2 D3: the start of a condition travels with it, so its resolution can say how long it lasted.
+	if active[0].FirstObservedAt == nil || !active[0].FirstObservedAt.Equal(start) {
+		t.Fatalf("first observed = %v, want %v", active[0].FirstObservedAt, start)
+	}
 	e.State = EventStateResolved
 	if err = store.ObserveOccurrence(ctx, e, start.Add(time.Minute)); err != nil {
 		t.Fatal(err)

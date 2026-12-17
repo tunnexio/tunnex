@@ -1,0 +1,18 @@
+Subject: [Critical] Gateway gw-b is offline · cp.acme.com
+
+Gateway gw-b is offline
+
+Critical
+Tunnex raised this alert.
+The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back.
+
+Status: Critical
+Since: 2026-12-16 19:12 UTC
+Resource: Gateway gw-b
+Organization: Acme
+Server: cp.acme.com
+
+Open in console:
+https://cp.acme.com/alerts
+
+You receive this because an alert routing policy in Tunnex sends this alert to this address.

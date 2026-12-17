@@ -1,0 +1,74 @@
+{
+  "attachments": [
+    {
+      "blocks": [
+        {
+          "fields": [
+            {
+              "text": "*Status*\nResolved (was Critical)",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Duration*\nDown 2026-12-16 23:58 → 2026-12-17 01:03 UTC (1 h 5 min)",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Resource*\nSite Mumbai",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Organization*\nAcme",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Server*\ncp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "section"
+        },
+        {
+          "elements": [
+            {
+              "text": "Tunnex · cp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "context"
+        },
+        {
+          "elements": [
+            {
+              "text": {
+                "text": "Open in console",
+                "type": "plain_text"
+              },
+              "type": "button",
+              "url": "https://cp.acme.com/alerts?view=history"
+            }
+          ],
+          "type": "actions"
+        }
+      ],
+      "color": "#12B76A"
+    }
+  ],
+  "blocks": [
+    {
+      "text": {
+        "emoji": false,
+        "text": "Site Mumbai has a gateway online again",
+        "type": "plain_text"
+      },
+      "type": "header"
+    },
+    {
+      "text": {
+        "text": "At least one gateway of the site is reporting again. No action is needed.",
+        "type": "mrkdwn"
+      },
+      "type": "section"
+    }
+  ],
+  "text": "[Resolved] Site Mumbai has a gateway online again · Acme"
+}

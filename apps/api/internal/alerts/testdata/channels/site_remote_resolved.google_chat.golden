@@ -1,0 +1,69 @@
+{
+  "cardsV2": [
+    {
+      "card": {
+        "header": {
+          "subtitle": "Resolved · Acme",
+          "title": "Site Pune can reach Mumbai again"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "The site-to-site link to Mumbai is up again. No action is needed."
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "\u003cfont color=\"#12B76A\"\u003e●\u003c/font\u003e Resolved (was Warning)",
+                  "topLabel": "Status"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Down 2026-12-16 23:58 → 2026-12-17 01:03 UTC (1 h 5 min)",
+                  "topLabel": "Duration"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Site Pune",
+                  "topLabel": "Resource"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Acme",
+                  "topLabel": "Organization"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "cp.acme.com",
+                  "topLabel": "Server"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://cp.acme.com/alerts?view=history"
+                        }
+                      },
+                      "text": "Open in console"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "cardId": "tunnex-alert"
+    }
+  ],
+  "fallbackText": "[Resolved] Site Pune can reach Mumbai again"
+}

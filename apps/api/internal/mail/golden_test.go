@@ -26,23 +26,32 @@ func TestEmailGolden(t *testing.T) {
 		Resource: "Gateway gw-b", Organization: "Acme <Ops>", Server: "smoke.tunnex.app",
 		ConsoleURL: "https://smoke.tunnex.app/alerts", Since: since,
 	}
+	// ALERT-UX-2 D2/D3: a resolved mail says what is true now and how long the condition lasted.
 	resolved := alert
 	resolved.Resolved = true
+	resolved.Title = "Gateway gw-b is back online"
+	resolved.Detail = "The gateway is reporting to the control plane again."
+	resolved.Started = since
+	resolved.Since = since.Add(73 * time.Second)
+	resolved.StateWord = "Offline"
 	resolved.ConsoleURL = "https://smoke.tunnex.app/alerts?view=history"
+	unknownStart := resolved
+	unknownStart.Started = time.Time{}
 	local := alert
 	local.ConsoleURL = ""
 	cases := map[string]Message{
-		"alert_firing":    AlertMessage(alert),
-		"alert_resolved":  AlertMessage(resolved),
-		"alert_no_link":   AlertMessage(local),
-		"smtp_test":       SMTPTestMessage("ops@acme.com"),
-		"invite":          InviteMessage("new@acme.com", acceptURL, "Acme"),
-		"invite_resend":   ResendInviteMessage("new@acme.com", acceptURL, "Acme"),
-		"password_reset":  PasswordResetMessage("a@acme.com", "https://vpn.acme.com/reset?token=T"),
-		"verify_email":    VerifyEmailMessage("a@acme.com", "https://vpn.acme.com/verify?token=T"),
-		"mfa_reset":       MFAResetMessage("a@acme.com"),
-		"account_exists":  AccountExistsMessage("a@acme.com", "https://vpn.acme.com/reset?token=T"),
-		"bootstrap_admin": BootstrapAdminMessage("admin@acme.com", "ONE-TIME-PASSWORD"),
+		"alert_firing":            AlertMessage(alert),
+		"alert_resolved":          AlertMessage(resolved),
+		"alert_no_link":           AlertMessage(local),
+		"alert_resolved_no_start": AlertMessage(unknownStart),
+		"smtp_test":               SMTPTestMessage("ops@acme.com"),
+		"invite":                  InviteMessage("new@acme.com", acceptURL, "Acme"),
+		"invite_resend":           ResendInviteMessage("new@acme.com", acceptURL, "Acme"),
+		"password_reset":          PasswordResetMessage("a@acme.com", "https://vpn.acme.com/reset?token=T"),
+		"verify_email":            VerifyEmailMessage("a@acme.com", "https://vpn.acme.com/verify?token=T"),
+		"mfa_reset":               MFAResetMessage("a@acme.com"),
+		"account_exists":          AccountExistsMessage("a@acme.com", "https://vpn.acme.com/reset?token=T"),
+		"bootstrap_admin":         BootstrapAdminMessage("admin@acme.com", "ONE-TIME-PASSWORD"),
 	}
 	for name, msg := range cases {
 		got := fmt.Sprintf("Subject: %s\n\n--- text ---\n%s\n\n--- html ---\n%s\n", msg.Subject, msg.Text, msg.HTML)
@@ -79,6 +88,28 @@ func TestAlertMailSubjectAndEscaping(t *testing.T) {
 	}
 	if strings.Contains(msg.HTML, "Open in console") {
 		t.Fatal("button without a console address")
+	}
+}
+
+func TestAlertWindow(t *testing.T) {
+	at := func(s string) time.Time { v, _ := time.Parse("2006-01-02 15:04:05", s); return v }
+	for _, tc := range []struct{ start, end, want string }{
+		{"2026-12-16 19:12:10", "2026-12-16 19:13:20", "Offline 19:12 → 19:13 UTC (1 min)"},
+		{"2026-12-16 19:12:10", "2026-12-16 19:12:40", "Offline 19:12 → 19:12 UTC (under 1 min)"},
+		{"2026-12-16 23:58:00", "2026-12-17 00:03:00", "Offline 2026-12-16 23:58 → 2026-12-17 00:03 UTC (5 min)"},
+		{"2026-12-16 10:00:00", "2026-12-16 12:05:00", "Offline 10:00 → 12:05 UTC (2 h 5 min)"},
+		{"2026-12-13 10:00:00", "2026-12-16 14:00:00", "Offline 2026-12-13 10:00 → 2026-12-16 14:00 UTC (3 d 4 h)"},
+	} {
+		if got := AlertWindow("Offline", at(tc.start), at(tc.end)); got != tc.want {
+			t.Errorf("%s → %s = %q, want %q", tc.start, tc.end, got, tc.want)
+		}
+	}
+	if AlertWindow("Offline", time.Time{}, at("2026-12-16 19:13:00")) != "" {
+		t.Fatal("an unknown start must not produce a duration")
+	}
+	rows := AlertFacts(AlertEmail{Severity: "critical", Resolved: true, Since: at("2026-12-16 19:13:00")})
+	if rows[0] != [2]string{"Status", "Resolved (was Critical)"} || rows[1] != [2]string{"Resolved at", "2026-12-16 19:13 UTC"} {
+		t.Fatalf("rows = %v", rows)
 	}
 }
 

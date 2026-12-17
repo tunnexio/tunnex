@@ -1,0 +1,46 @@
+{
+  "allowed_mentions": {
+    "parse": []
+  },
+  "content": "\\[Resolved\\] Site Pune can reach Mumbai again",
+  "embeds": [
+    {
+      "color": 1226602,
+      "description": "The site-to-site link to Mumbai is up again. No action is needed.",
+      "fields": [
+        {
+          "inline": true,
+          "name": "Status",
+          "value": "Resolved (was Warning)"
+        },
+        {
+          "inline": true,
+          "name": "Duration",
+          "value": "Down 2026-12-16 23:58 → 2026-12-17 01:03 UTC (1 h 5 min)"
+        },
+        {
+          "inline": true,
+          "name": "Resource",
+          "value": "Site Pune"
+        },
+        {
+          "inline": true,
+          "name": "Organization",
+          "value": "Acme"
+        },
+        {
+          "inline": true,
+          "name": "Server",
+          "value": "cp.acme.com"
+        }
+      ],
+      "footer": {
+        "text": "Tunnex · cp.acme.com"
+      },
+      "timestamp": "2026-12-17T01:03:00Z",
+      "title": "Site Pune can reach Mumbai again",
+      "url": "https://cp.acme.com/alerts?view=history"
+    }
+  ],
+  "username": "Tunnex"
+}

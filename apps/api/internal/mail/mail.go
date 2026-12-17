@@ -328,10 +328,21 @@ func composeMessage(from, to string, msg Message) (*gomail.Msg, error) {
 	}
 	message.SetBodyString(gomail.TypeTextPlain, msg.Text)
 	message.AddAlternativeString(gomail.TypeTextHTML, msg.HTML)
-	if err := message.EmbedReader("tunnex-logo.png", bytes.NewReader(logoPNG), gomail.WithFileContentID(logoCID), gomail.WithFileName("tunnex-logo.png")); err != nil {
+	if err := message.EmbedReader("tunnex-logo.png", bytes.NewReader(logoPNG), inlineLogoPart); err != nil {
 		return nil, fmt.Errorf("embed logo: %w", err)
 	}
 	return message, nil
+}
+
+// inlineLogoPart writes the logo part so no client lists it as an attachment (ALERT-UX-2 D5). go-mail's
+// defaults were `image/png; name="tunnex-logo.png"`, `inline; filename="tunnex-logo.png"` and a bare
+// `Content-Id: tunnex-logo`: RFC 2392 wants the ID in angle brackets, and a client that cannot match it to
+// the cid: reference, or that lists every named part, shows "1 attachment". go-mail fills only headers
+// that are missing, so presetting all three replaces its defaults.
+func inlineLogoPart(f *gomail.File) {
+	f.Header.Set("Content-Type", "image/png")
+	f.Header.Set("Content-Disposition", "inline")
+	f.Header.Set("Content-ID", "<"+logoCID+">")
 }
 
 func canonicalAddress(raw string) (string, error) {

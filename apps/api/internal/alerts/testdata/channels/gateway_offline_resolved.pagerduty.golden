@@ -1,0 +1,6 @@
+POST https://events.pagerduty.com/v2/enqueue
+{
+  "dedup_key": "gateway:9f1c:offline",
+  "event_action": "resolve",
+  "routing_key": "SECRET-KEY"
+}

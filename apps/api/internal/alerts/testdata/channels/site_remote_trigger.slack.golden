@@ -1,0 +1,74 @@
+{
+  "attachments": [
+    {
+      "blocks": [
+        {
+          "fields": [
+            {
+              "text": "*Status*\nWarning",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Since*\n2026-12-16 23:58 UTC",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Resource*\nSite Pune",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Organization*\nAcme",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Server*\ncp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "section"
+        },
+        {
+          "elements": [
+            {
+              "text": "Tunnex · cp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "context"
+        },
+        {
+          "elements": [
+            {
+              "text": {
+                "text": "Open in console",
+                "type": "plain_text"
+              },
+              "type": "button",
+              "url": "https://cp.acme.com/alerts"
+            }
+          ],
+          "type": "actions"
+        }
+      ],
+      "color": "#F79009"
+    }
+  ],
+  "blocks": [
+    {
+      "text": {
+        "emoji": false,
+        "text": "Site Pune cannot reach Mumbai",
+        "type": "plain_text"
+      },
+      "type": "header"
+    },
+    {
+      "text": {
+        "text": "No gateway of Mumbai is online, so traffic between the sites stops. This site's own gateway is fine.",
+        "type": "mrkdwn"
+      },
+      "type": "section"
+    }
+  ],
+  "text": "[Warning] Site Pune cannot reach Mumbai · Acme"
+}

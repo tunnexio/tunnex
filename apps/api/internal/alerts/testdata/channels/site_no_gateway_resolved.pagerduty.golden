@@ -1,0 +1,6 @@
+POST https://events.pagerduty.com/v2/enqueue
+{
+  "dedup_key": "site:77aa:link-down",
+  "event_action": "resolve",
+  "routing_key": "SECRET-KEY"
+}

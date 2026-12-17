@@ -145,3 +145,11 @@ func facts(rows [][2]string) string {
 	b.WriteString(`</table>`)
 	return b.String()
 }
+
+// statusLine renders the coloured status dot and word above an alert's heading (ALERT-UX-2). The dot is a
+// character, not a sized box, so Outlook's renderer shows it too. Both arguments are fixed strings chosen
+// by the template, never data.
+func statusLine(color, word string) string {
+	return `<p style="margin:0 0 8px;font-size:13px;font-weight:600;letter-spacing:0.02em;color:` + color + `;">` +
+		`<span style="color:` + color + `;font-size:14px;">&#9679;</span>&nbsp;` + escapeHTML(word) + `</p>`
+}

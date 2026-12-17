@@ -1,16 +1,16 @@
-Subject: [Resolved] Gateway gw-b is offline · smoke.tunnex.app
+Subject: [Resolved] Gateway gw-b is back online · smoke.tunnex.app
 
 --- text ---
-Gateway gw-b is offline
+Gateway gw-b is back online
 
-This condition has ended. No action is needed.
-The gateway has not reported to the control plane for 2 minutes. Devices and networks that use it cannot connect through it.
+Resolved
+The gateway is reporting to the control plane again. No action is needed.
 
-Severity: Critical
+Status: Resolved (was Critical)
+Duration: Offline 15:44 → 15:45 UTC (1 min)
 Resource: Gateway gw-b
 Organization: Acme <Ops>
 Server: smoke.tunnex.app
-Resolved at: 2026-12-16 15:44 UTC
 
 Open in console:
 https://smoke.tunnex.app/alerts?view=history
@@ -23,16 +23,16 @@ You receive this because an alert routing policy in Tunnex sends this alert to t
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>[Resolved] Gateway gw-b is offline · smoke.tunnex.app</title>
+<title>[Resolved] Gateway gw-b is back online · smoke.tunnex.app</title>
 </head>
 <body style="margin:0;padding:0;background-color:#0A0A0A;color:#EDEDEB;">
-<span style="display:none;font-size:1px;color:#0A0A0A;max-height:0;max-width:0;opacity:0;overflow:hidden;">Gateway gw-b is offline</span>
+<span style="display:none;font-size:1px;color:#0A0A0A;max-height:0;max-width:0;opacity:0;overflow:hidden;">Gateway gw-b is back online</span>
 <div style="max-width:560px;margin:0 auto;padding:40px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
   <div style="background-color:#141414;border:1px solid #2E2E2E;border-radius:12px;padding:32px 28px;color:#EDEDEB;font-size:15px;line-height:1.6;">
     <div style="padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid #2E2E2E;text-align:center;">
       <img src="cid:tunnex-logo" alt="Tunnex" width="176" height="22" style="display:block;border:0;margin:0 auto;outline:none;">
     </div>
-<h1 style="margin:0 0 16px;color:#EDEDEB;font-size:20px;line-height:1.35;font-weight:600;">Gateway gw-b is offline</h1><p style="margin:0 0 16px;color:#EDEDEB;font-size:15px;line-height:1.6;">This condition has ended. No action is needed.</p><p style="margin:0 0 16px;color:#EDEDEB;font-size:15px;line-height:1.6;">The gateway has not reported to the control plane for 2 minutes. Devices and networks that use it cannot connect through it.</p><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin:8px 0 8px;border-collapse:collapse;"><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Severity</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Critical</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Resource</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Gateway gw-b</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Organization</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Acme &lt;Ops&gt;</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Server</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">smoke.tunnex.app</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Resolved at</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">2026-12-16 15:44 UTC</td></tr></table><p style="margin:28px 0 16px;text-align:center;"><a href="https://smoke.tunnex.app/alerts?view=history" style="display:inline-block;background-color:#B03A45;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:15px;padding:12px 24px;border-radius:8px;">Open in console</a></p><p style="margin:16px 0 0;color:#A9A9A6;font-size:13px;line-height:1.5;">Or paste this into your browser:<br>https://smoke.tunnex.app/alerts?view=history</p><p style="margin:16px 0 0;color:#A9A9A6;font-size:13px;line-height:1.5;">You receive this because an alert routing policy in Tunnex sends this alert to this address.</p>
+<p style="margin:0 0 8px;font-size:13px;font-weight:600;letter-spacing:0.02em;color:#12B76A;"><span style="color:#12B76A;font-size:14px;">&#9679;</span>&nbsp;Resolved</p><h1 style="margin:0 0 16px;color:#EDEDEB;font-size:20px;line-height:1.35;font-weight:600;">Gateway gw-b is back online</h1><p style="margin:0 0 16px;color:#EDEDEB;font-size:15px;line-height:1.6;">The gateway is reporting to the control plane again. No action is needed.</p><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin:8px 0 8px;border-collapse:collapse;"><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Status</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Resolved (was Critical)</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Duration</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Offline 15:44 → 15:45 UTC (1 min)</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Resource</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Gateway gw-b</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Organization</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">Acme &lt;Ops&gt;</td></tr><tr><td style="padding:6px 12px 6px 0;color:#A9A9A6;font-size:13px;vertical-align:top;white-space:nowrap;">Server</td><td style="padding:6px 0;color:#EDEDEB;font-size:14px;vertical-align:top;">smoke.tunnex.app</td></tr></table><p style="margin:28px 0 16px;text-align:center;"><a href="https://smoke.tunnex.app/alerts?view=history" style="display:inline-block;background-color:#B03A45;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:15px;padding:12px 24px;border-radius:8px;">Open in console</a></p><p style="margin:16px 0 0;color:#A9A9A6;font-size:13px;line-height:1.5;">Or paste this into your browser:<br>https://smoke.tunnex.app/alerts?view=history</p><p style="margin:16px 0 0;color:#A9A9A6;font-size:13px;line-height:1.5;">You receive this because an alert routing policy in Tunnex sends this alert to this address.</p>
   </div>
   <p style="color:#A9A9A6;font-size:12px;line-height:1.6;padding-top:20px;margin:0;text-align:center;">
     Tunnex · Connect everything. Trust nothing.<br>

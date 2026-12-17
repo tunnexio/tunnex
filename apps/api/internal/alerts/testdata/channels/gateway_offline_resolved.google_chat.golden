@@ -1,0 +1,69 @@
+{
+  "cardsV2": [
+    {
+      "card": {
+        "header": {
+          "subtitle": "Resolved · Acme",
+          "title": "Gateway gw-b is back online"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "The gateway is reporting to the control plane again. No action is needed."
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "\u003cfont color=\"#12B76A\"\u003e●\u003c/font\u003e Resolved (was Critical)",
+                  "topLabel": "Status"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Offline 19:12 → 19:13 UTC (1 min)",
+                  "topLabel": "Duration"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Gateway gw-b",
+                  "topLabel": "Resource"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Acme",
+                  "topLabel": "Organization"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "cp.acme.com",
+                  "topLabel": "Server"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://cp.acme.com/alerts?view=history"
+                        }
+                      },
+                      "text": "Open in console"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "cardId": "tunnex-alert"
+    }
+  ],
+  "fallbackText": "[Resolved] Gateway gw-b is back online"
+}

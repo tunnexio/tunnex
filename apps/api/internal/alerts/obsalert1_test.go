@@ -70,7 +70,7 @@ func transportBody(t *testing.T, kind string, event Event) (string, map[string]a
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, body, headers, err := transportRequest(kind, "secret", payload)
+	target, body, headers, err := transportRequest(kind, "secret", payload, "cp.example.com", "https://cp.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,11 +115,12 @@ func TestResolvedEventClosesTheProviderIncident(t *testing.T) {
 
 	// Every text destination says the condition ended instead of repeating its severity.
 	_, slack, _ := transportBody(t, "slack", resolved)
-	if slack["text"] != "[resolved] gateway.offline: Gateway edge is not reporting" {
+	// ALERT-UX-2 D4: the headline names the state, never the signal key.
+	if slack["text"] != "[Resolved] Gateway edge is not reporting" {
 		t.Fatalf("resolved text: %v", slack["text"])
 	}
 	_, slack, _ = transportBody(t, "slack", firing)
-	if slack["text"] != "[critical] gateway.offline: Gateway edge is not reporting" {
+	if slack["text"] != "[Critical] Gateway edge is not reporting" {
 		t.Fatalf("firing text: %v", slack["text"])
 	}
 }

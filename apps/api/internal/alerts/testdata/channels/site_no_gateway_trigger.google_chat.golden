@@ -1,0 +1,69 @@
+{
+  "cardsV2": [
+    {
+      "card": {
+        "header": {
+          "subtitle": "Critical · Acme",
+          "title": "Site Mumbai has no gateway online"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "Every gateway of the site is silent, so the site is cut off from the other sites."
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "\u003cfont color=\"#D92D20\"\u003e●\u003c/font\u003e Critical",
+                  "topLabel": "Status"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "2026-12-16 23:58 UTC",
+                  "topLabel": "Since"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Site Mumbai",
+                  "topLabel": "Resource"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "Acme",
+                  "topLabel": "Organization"
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "cp.acme.com",
+                  "topLabel": "Server"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://cp.acme.com/alerts"
+                        }
+                      },
+                      "text": "Open in console"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "cardId": "tunnex-alert"
+    }
+  ],
+  "fallbackText": "[Critical] Site Mumbai has no gateway online"
+}

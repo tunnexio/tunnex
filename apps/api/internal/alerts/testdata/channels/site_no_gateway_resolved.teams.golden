@@ -1,0 +1,70 @@
+{
+  "attachments": [
+    {
+      "content": {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "actions": [
+          {
+            "title": "Open in console",
+            "type": "Action.OpenUrl",
+            "url": "https://cp.acme.com/alerts?view=history"
+          }
+        ],
+        "body": [
+          {
+            "color": "Good",
+            "size": "Small",
+            "text": "● Resolved",
+            "type": "TextBlock",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "size": "Large",
+            "text": "Site Mumbai has a gateway online again",
+            "type": "TextBlock",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "text": "At least one gateway of the site is reporting again. No action is needed.",
+            "type": "TextBlock",
+            "wrap": true
+          },
+          {
+            "facts": [
+              {
+                "title": "Status",
+                "value": "Resolved (was Critical)"
+              },
+              {
+                "title": "Duration",
+                "value": "Down 2026-12-16 23:58 → 2026-12-17 01:03 UTC (1 h 5 min)"
+              },
+              {
+                "title": "Resource",
+                "value": "Site Mumbai"
+              },
+              {
+                "title": "Organization",
+                "value": "Acme"
+              },
+              {
+                "title": "Server",
+                "value": "cp.acme.com"
+              }
+            ],
+            "type": "FactSet"
+          }
+        ],
+        "msteams": {
+          "width": "Full"
+        },
+        "type": "AdaptiveCard",
+        "version": "1.4"
+      },
+      "contentType": "application/vnd.microsoft.card.adaptive"
+    }
+  ],
+  "type": "message"
+}

@@ -58,7 +58,7 @@ func TestProviderTransportPayloadsKeepSecretsOutOfPayloadExceptProviderContract(
 	}{
 		{kind: "slack", secret: "https://hooks.example/slack", wantURL: "https://hooks.example/slack", wantBodyField: "text"},
 		{kind: "discord", secret: "https://hooks.example/discord", wantURL: "https://hooks.example/discord", wantBodyField: "content"},
-		{kind: "google_chat", secret: "https://hooks.example/chat", wantURL: "https://hooks.example/chat", wantBodyField: "text"},
+		{kind: "google_chat", secret: "https://hooks.example/chat", wantURL: "https://hooks.example/chat", wantBodyField: "cardsV2"},
 		{kind: "teams", secret: "https://hooks.example/teams", wantURL: "https://hooks.example/teams", wantBodyField: "attachments"},
 		{kind: "pagerduty", secret: "routing-key", wantURL: "https://events.pagerduty.com/v2/enqueue", wantBodyField: "routing_key"},
 		{kind: "opsgenie", secret: "api-key", wantURL: "https://api.opsgenie.com/v2/alerts", wantHeader: "GenieKey api-key", wantBodyField: "alias"},
@@ -67,7 +67,7 @@ func TestProviderTransportPayloadsKeepSecretsOutOfPayloadExceptProviderContract(
 		tt := tt
 		t.Run(tt.kind, func(t *testing.T) {
 			t.Parallel()
-			url, body, headers, err := transportRequest(tt.kind, tt.secret, payload)
+			url, body, headers, err := transportRequest(tt.kind, tt.secret, payload, "cp.example.com", "https://cp.example.com")
 			if err != nil || url != tt.wantURL {
 				t.Fatalf("url=%q err=%v", url, err)
 			}
@@ -168,7 +168,7 @@ func TestAlertEmailIsBrandedAndPlain(t *testing.T) {
 	}
 	resolvedPayload, _ := json.Marshal(Event{Key: EventGatewayOffline, Severity: SeverityCritical, State: EventStateResolved, Subject: "Resolved: Gateway gw-b is not reporting", Resource: &ResourceRef{Type: "gateway", Name: "gw-b"}})
 	resolved := alertEmail("ops@acme.com", resolvedPayload, "smoke.tunnex.app", "")
-	if !strings.HasPrefix(resolved.Subject, "[Resolved] Gateway gw-b is offline") || strings.Contains(resolved.Text, "Open in console") {
+	if !strings.HasPrefix(resolved.Subject, "[Resolved] Gateway gw-b is back online") || strings.Contains(resolved.Text, "Open in console") {
 		t.Fatalf("resolved mail = %q", resolved.Subject)
 	}
 }

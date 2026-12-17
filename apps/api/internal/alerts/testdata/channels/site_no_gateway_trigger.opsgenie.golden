@@ -1,0 +1,17 @@
+POST https://api.opsgenie.com/v2/alerts
+{
+  "alias": "site:77aa:link-down",
+  "description": "Every gateway of the site is silent, so the site is cut off from the other sites.\n\nStatus: Critical\nSince: 2026-12-16 23:58 UTC\nResource: Site Mumbai\nOrganization: Acme\nServer: cp.acme.com\n\nOpen in console: https://cp.acme.com/alerts",
+  "details": {
+    "Details": "Every gateway of the site is silent, so the site is cut off from the other sites.",
+    "Organization": "Acme",
+    "Resource": "Site Mumbai",
+    "Server": "cp.acme.com",
+    "Since": "2026-12-16 23:58 UTC",
+    "Status": "Critical"
+  },
+  "entity": "Site Mumbai",
+  "message": "Site Mumbai has no gateway online",
+  "priority": "P1",
+  "source": "tunnex"
+}

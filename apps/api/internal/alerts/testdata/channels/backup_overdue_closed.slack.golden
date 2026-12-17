@@ -1,0 +1,74 @@
+{
+  "attachments": [
+    {
+      "blocks": [
+        {
+          "fields": [
+            {
+              "text": "*Status*\nResolved (was Critical)",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Duration*\nOverdue 2026-12-15 07:30 → 2026-12-17 08:00 UTC (2 d)",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Resource*\nBackups",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Organization*\nAcme",
+              "type": "mrkdwn"
+            },
+            {
+              "text": "*Server*\ncp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "section"
+        },
+        {
+          "elements": [
+            {
+              "text": "Tunnex · cp.acme.com",
+              "type": "mrkdwn"
+            }
+          ],
+          "type": "context"
+        },
+        {
+          "elements": [
+            {
+              "text": {
+                "text": "Open in console",
+                "type": "plain_text"
+              },
+              "type": "button",
+              "url": "https://cp.acme.com/alerts?view=history"
+            }
+          ],
+          "type": "actions"
+        }
+      ],
+      "color": "#12B76A"
+    }
+  ],
+  "blocks": [
+    {
+      "text": {
+        "emoji": false,
+        "text": "Overdue backup alert closed",
+        "type": "plain_text"
+      },
+      "type": "header"
+    },
+    {
+      "text": {
+        "text": "No longer reported: scheduled backups are off. No action is needed.",
+        "type": "mrkdwn"
+      },
+      "type": "section"
+    }
+  ],
+  "text": "[Resolved] Overdue backup alert closed · Acme"
+}

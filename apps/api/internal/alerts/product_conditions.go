@@ -493,16 +493,21 @@ func gatewaySiteEvents(orgID uuid.UUID, gatewayRows []sqlc.Node, siteNames map[u
 				others = append(others, other)
 			}
 		}
+		// ALERT-UX-2 D6: this site's own gateway reports, so it is a consequence, never the cause: always a
+		// warning. The cause is critical where it is: the silent gateway (gateway.offline) and its site
+		// ("has no gateway online"). The link verdict can arrive a scan before the silent gateway crosses
+		// its own offline window, so the other site may not be known yet; a notification goes out once per
+		// condition, so the first one must already carry the right severity.
 		event := Event{
-			OrgID: orgID, Key: EventSiteLinkDown, Severity: SeverityCritical,
+			OrgID: orgID, Key: EventSiteLinkDown, Severity: SeverityWarning,
 			DedupKey: "site:" + siteID.String() + ":remote-link-down",
 			Subject:  "Site " + name + " cannot reach other sites: the site-to-site link is down",
 			Fields:   fields, Resource: resource,
 		}
 		if len(others) > 0 {
-			// The cause is already raised, as critical, against the silent site; this side is a consequence.
-			event.Severity = SeverityWarning
 			event.Subject = "Site " + name + " cannot reach " + strings.Join(others, ", ") + ": no gateway is online there"
+			// Kept so the resolved message can name them ("can reach Network B again").
+			fields["unreachable_sites"] = strings.Join(others, ", ")
 		}
 		events = append(events, event)
 	}

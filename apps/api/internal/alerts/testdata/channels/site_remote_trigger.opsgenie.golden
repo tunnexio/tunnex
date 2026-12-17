@@ -1,0 +1,17 @@
+POST https://api.opsgenie.com/v2/alerts
+{
+  "alias": "site:88bb:remote-link-down",
+  "description": "No gateway of Mumbai is online, so traffic between the sites stops. This site's own gateway is fine.\n\nStatus: Warning\nSince: 2026-12-16 23:58 UTC\nResource: Site Pune\nOrganization: Acme\nServer: cp.acme.com\n\nOpen in console: https://cp.acme.com/alerts",
+  "details": {
+    "Details": "No gateway of Mumbai is online, so traffic between the sites stops. This site's own gateway is fine.",
+    "Organization": "Acme",
+    "Resource": "Site Pune",
+    "Server": "cp.acme.com",
+    "Since": "2026-12-16 23:58 UTC",
+    "Status": "Warning"
+  },
+  "entity": "Site Pune",
+  "message": "Site Pune cannot reach Mumbai",
+  "priority": "P3",
+  "source": "tunnex"
+}

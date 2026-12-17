@@ -1,0 +1,28 @@
+POST https://events.pagerduty.com/v2/enqueue
+{
+  "client": "Tunnex",
+  "client_url": "https://cp.acme.com/alerts",
+  "dedup_key": "gateway:9f1c:offline",
+  "event_action": "trigger",
+  "links": [
+    {
+      "href": "https://cp.acme.com/alerts",
+      "text": "Open in console"
+    }
+  ],
+  "payload": {
+    "custom_details": {
+      "Details": "The gateway has not reported to the control plane for a few minutes. Devices and networks that use it cannot connect through it until it is back.",
+      "Organization": "Acme",
+      "Resource": "Gateway gw-b",
+      "Server": "cp.acme.com",
+      "Since": "2026-12-16 19:12 UTC",
+      "Status": "Critical"
+    },
+    "severity": "critical",
+    "source": "cp.acme.com",
+    "summary": "Gateway gw-b is offline · Acme",
+    "timestamp": "2026-12-16T19:12:05Z"
+  },
+  "routing_key": "SECRET-KEY"
+}

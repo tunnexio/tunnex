@@ -34,7 +34,7 @@ type WebhookSender struct {
 	server  string
 }
 
-// WithConsole sets the console address alert mails name and link to. linkable is false when the address
+// WithConsole sets the console address alert mails and chat messages name and link to. linkable is false when the address
 // is local: the mail still names the server but carries no button.
 func (s *WebhookSender) WithConsole(base string, linkable bool) *WebhookSender {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
@@ -96,7 +96,7 @@ func (s *WebhookSender) Send(ctx context.Context, destination sqlc.AlertDestinat
 	if destination.Kind == "email" {
 		return s.sendEmail(ctx, string(endpoint), payload)
 	}
-	url, body, headers, err := transportRequest(destination.Kind, string(endpoint), payload)
+	url, body, headers, err := transportRequest(destination.Kind, string(endpoint), payload, s.server, s.console)
 	if err != nil {
 		return 0, stableDeliveryError("configuration")
 	}
@@ -139,33 +139,25 @@ func (s *WebhookSender) sendEmail(ctx context.Context, recipient string, payload
 // transportRequest keeps every provider's secret in the sealed endpoint field
 // until a single outbound request. Webhook-family destinations retain their
 // supplied URL; PagerDuty and Opsgenie store only their provider-issued key and
-// therefore use their fixed public Events endpoints.
-func transportRequest(kind, secret string, payload []byte) (string, []byte, map[string]string, error) {
-	text := alertText(payload)
+// therefore use their fixed public Events endpoints. Every chat body is rendered
+// from one alertView (ALERT-UX-2 D1, D4); the generic webhook body is the stored
+// event JSON, byte for byte.
+func transportRequest(kind, secret string, payload []byte, server, console string) (string, []byte, map[string]string, error) {
+	view := buildAlertView(payload, server, console)
 	switch kind {
 	case "", "webhook":
 		return secret, payload, nil, nil
 	case "slack":
-		body, headers, err := marshalTransport(map[string]string{"text": text})
+		body, headers, err := marshalTransport(slackMessage(view))
 		return secret, body, headers, err
 	case "discord":
-		body, headers, err := marshalTransport(map[string]string{"content": text})
+		body, headers, err := marshalTransport(discordMessage(view))
 		return secret, body, headers, err
 	case "google_chat":
-		body, headers, err := marshalTransport(map[string]string{"text": text})
+		body, headers, err := marshalTransport(googleChatMessage(view))
 		return secret, body, headers, err
 	case "teams":
-		body, headers, err := marshalTransport(map[string]any{
-			"type": "message",
-			"attachments": []map[string]any{{
-				"contentType": "application/vnd.microsoft.card.adaptive",
-				"content": map[string]any{
-					"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-					"type":    "AdaptiveCard", "version": "1.4",
-					"body": []map[string]string{{"type": "TextBlock", "wrap": "true", "text": text}},
-				},
-			}},
-		})
+		body, headers, err := marshalTransport(teamsMessage(view))
 		return secret, body, headers, err
 	case "pagerduty":
 		// OBS-ALERT-1 D4: a resolved event closes the incident its trigger opened
@@ -177,21 +169,16 @@ func transportRequest(kind, secret string, payload []byte) (string, []byte, map[
 			})
 			return "https://events.pagerduty.com/v2/enqueue", body, headers, err
 		}
-		body, headers, err := marshalTransport(map[string]any{
-			"routing_key": secret, "event_action": "trigger", "dedup_key": alertDedupKey(payload),
-			"payload": map[string]string{"summary": text, "source": "tunnex", "severity": pagerDutySeverity(payload)},
-		})
+		body, headers, err := marshalTransport(pagerDutyTrigger(view, secret, alertDedupKey(payload)))
 		return "https://events.pagerduty.com/v2/enqueue", body, headers, err
 	case "opsgenie":
 		authorization := map[string]string{"Authorization": "GenieKey " + secret}
 		// A resolved event closes the alert its alias names instead of creating it again.
 		if alertResolved(payload) {
-			body, headers, err := marshalTransport(map[string]any{"source": "tunnex", "note": text}, authorization)
+			body, headers, err := marshalTransport(map[string]any{"source": "tunnex", "note": opsgenieCloseNote(view)}, authorization)
 			return "https://api.opsgenie.com/v2/alerts/" + url.PathEscape(alertDedupKey(payload)) + "/close?identifierType=alias", body, headers, err
 		}
-		body, headers, err := marshalTransport(map[string]any{
-			"message": text, "alias": alertDedupKey(payload), "description": text, "priority": opsgeniePriority(payload),
-		}, authorization)
+		body, headers, err := marshalTransport(opsgenieCreate(view, alertDedupKey(payload)), authorization)
 		return "https://api.opsgenie.com/v2/alerts", body, headers, err
 	default:
 		return "", nil, nil, fmt.Errorf("unsupported alert destination kind %q", kind)
@@ -207,23 +194,6 @@ func marshalTransport(value any, headers ...map[string]string) ([]byte, map[stri
 		return body, headers[0], nil
 	}
 	return body, nil, nil
-}
-
-func alertText(payload []byte) string {
-	var event struct {
-		Key      string `json:"key"`
-		Severity string `json:"severity"`
-		Subject  string `json:"subject"`
-		State    string `json:"state"`
-	}
-	if err := json.Unmarshal(payload, &event); err != nil || strings.TrimSpace(event.Subject) == "" {
-		return "Tunnex alert"
-	}
-	// A condition that ended is not critical any more; its text says what it is.
-	if event.State == string(EventStateResolved) {
-		return fmt.Sprintf("[resolved] %s: %s", event.Key, strings.TrimPrefix(event.Subject, "Resolved: "))
-	}
-	return fmt.Sprintf("[%s] %s: %s", event.Severity, event.Key, event.Subject)
 }
 
 func alertResolved(payload []byte) bool {
@@ -243,19 +213,15 @@ func alertDedupKey(payload []byte) string {
 	return event.DedupKey
 }
 
-func pagerDutySeverity(payload []byte) string {
-	var event struct {
-		Severity string `json:"severity"`
-	}
-	_ = json.Unmarshal(payload, &event)
-	if event.Severity == "critical" || event.Severity == "warning" || event.Severity == "info" {
-		return event.Severity
+func pagerDutySeverityOf(severity Severity) string {
+	if severity == SeverityCritical || severity == SeverityWarning || severity == SeverityInfo {
+		return string(severity)
 	}
 	return "warning"
 }
 
-func opsgeniePriority(payload []byte) string {
-	switch pagerDutySeverity(payload) {
+func opsgeniePriorityOf(severity Severity) string {
+	switch pagerDutySeverityOf(severity) {
 	case "critical":
 		return "P1"
 	case "warning":

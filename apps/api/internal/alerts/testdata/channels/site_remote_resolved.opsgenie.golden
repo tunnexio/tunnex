@@ -1,0 +1,5 @@
+POST https://api.opsgenie.com/v2/alerts/site:88bb:remote-link-down/close?identifierType=alias
+{
+  "note": "Site Pune can reach Mumbai again. The site-to-site link to Mumbai is up again. No action is needed.",
+  "source": "tunnex"
+}
