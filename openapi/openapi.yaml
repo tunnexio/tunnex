@@ -7919,7 +7919,7 @@ paths:
       - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       operationId: routeLAN
-      summary: One-screen "route a LAN through this gateway" (S8.5 D1; site:manage). Composes register-site + bind-gateway + advertise-subnet + approve into one call — byte-identical DB state + the four constituent audit events. On a range collision the site+bind+pending-subnet persist and the typed refusal is returned.
+      summary: One-screen "route a LAN through this gateway" (S8.5 D1; site:manage). Composes register-site + bind-gateway + advertise-subnet + approve into one call — byte-identical DB state + the four constituent audit events. All or nothing (SMOKE-FIX-2 D1) — the four steps run in one transaction, so on a range collision nothing is written and the typed refusal (subnet_not_disjoint, naming the network that owns the range) is returned.
       tags: [sites]
       requestBody:
         required: true
@@ -7929,6 +7929,30 @@ paths:
           description: The site whose gateway now routes the LAN.
           headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
           content: { application/json: { schema: { $ref: "#/components/schemas/Site" } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /api/v1/organizations/{orgId}/routed-lans/check:
+    parameters:
+      - { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: checkRouteLANRange
+      summary: Check a range before creating a network (SMOKE-FIX-2 D2; site:manage). Read-only — writes nothing and is not audited.
+      description: >-
+        Runs the same validator as routeLAN and site-subnet approval (private address space, then disjoint
+        from every network range, the device addresses, Kubernetes service ranges and cloud VPN ranges) and
+        answers whether the range may be used. A conflict names what owns the addresses; when the range IS an
+        existing network's range, same_range is true and network_id names it. With node_id, a gateway
+        already in a network that already has exactly this range is answered ok. Advisory — the create
+        re-checks under the organization's locks.
+      tags: [sites]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/RouteLANCheckRequest" } } }
+      responses:
+        "200":
+          description: The check result (ok, or the refusal and what it collided with).
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/RouteLANCheck" } } }
         default: { $ref: "#/components/responses/Error" }
 
   /api/v1/organizations/{orgId}/sites/{siteId}:
@@ -14883,6 +14907,33 @@ components:
         node_id: { type: string, format: uuid, description: "The gateway node that fronts this LAN." }
         cidr: { type: string, description: "The LAN CIDR to route (IPv4). Validated disjoint from the org's other subnets + pool." }
         name: { type: string, description: "Optional site name; blank derives a default from the CIDR (S8.5 D1 solo-admin path)." }
+
+    RouteLANCheckRequest:
+      type: object
+      required: [cidr]
+      additionalProperties: false
+      properties:
+        cidr: { type: string, description: "The candidate range (IPv4 CIDR)." }
+        node_id: { type: string, format: uuid, description: "Optional gateway the range would be routed through." }
+
+    RouteLANCheck:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, description: "True when the range may be used." }
+        code: { type: string, description: "The refusal code when ok is false (subnet_not_disjoint, or an admissibility code)." }
+        message: { type: string, description: "A plain sentence for people, naming what the range collides with." }
+        conflict: { $ref: "#/components/schemas/RouteLANCheckConflict" }
+
+    RouteLANCheckConflict:
+      type: object
+      required: [kind, same_range]
+      properties:
+        kind: { type: string, description: "What owns the overlapping addresses — network, device_addresses, kubernetes, cloud_vpn, reserved or unknown." }
+        range: { type: string, description: "The existing range the candidate overlaps." }
+        network_id: { type: string, format: uuid, description: "The network that owns the range (kind network)." }
+        network_name: { type: string }
+        same_range: { type: boolean, description: "The candidate is exactly this network's range (not a partial overlap)." }
 
     HubPriorityRequest:
       type: object

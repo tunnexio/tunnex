@@ -33,6 +33,7 @@ import {
 import { allRanges, cloudVpnBySite, gatewayRoles, lanEgressOf, networkStatus, networkSummary, type CloudVpnLink, type GatewayRole } from "../lib/sitesview";
 import { failoverNotices, hubSetView, roughDuration, spanWords, unobservedHubs, type HubMemberRow, type ObserverSite } from "../lib/hubsetview";
 import { mergeOrgForwards, type OrgForwardsView } from "../lib/dnsview";
+import { checkRange, joinNetwork, joinOffer, type RangeCheckOutcome } from "../lib/rangecheck";
 import { useAuth } from "../lib/auth";
 import { toast } from "../components/Toasts";
 import { Badge, Button, DataTable, EmptyState, ErrorText, Field, Input, Loading, Modal, Select, RefreshButton, StatusDot } from "../components/ui";
@@ -706,9 +707,32 @@ function RouteLANModal({
     return () => { live = false; };
   }, [orgId]);
   const translates = (nodes.find((n) => n.id === nodeId)?.max_policy_version ?? 0) >= 15;
+  // SMOKE-FIX-2 D6: the same server check as the setup wizard runs first, so an overlapping range is named
+  // in plain words before anything is written, and an exact match can join the existing network instead.
+  const [outcome, setOutcome] = useState<RangeCheckOutcome | null>(null);
+  useEffect(() => { setOutcome(null); }, [nodeId, cidr]);
+  const offer = joinOffer(outcome, false);
+  const gatewayName = nodes.find((n) => n.id === nodeId)?.name ?? "the gateway";
+  async function join() {
+    if (!offer || busy) return;
+    setBusy(true);
+    setErr(null);
+    const failure = await joinNetwork(orgId, offer.networkId, nodeId);
+    setBusy(false);
+    if (failure) return setErr(failure);
+    onDone();
+    toast.success(`${gatewayName} added to ${offer.networkName}`);
+    onClose();
+  }
   async function submit() {
     setBusy(true);
     setErr(null);
+    const checked = await checkRange(orgId, cidr, nodeId);
+    setOutcome(checked);
+    if (checked.kind === "refused") {
+      setBusy(false);
+      return setErr(checked.message);
+    }
     const { data: created, error } = await api.POST(
       "/api/v1/organizations/{orgId}/routed-lans",
       {
@@ -751,7 +775,7 @@ function RouteLANModal({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={submit} disabled={busy || !nodeId || !cidr.trim()}>
+          <Button onClick={submit} disabled={busy || !nodeId || !cidr.trim() || outcome?.kind === "refused"}>
             Route LAN
           </Button>
         </>
@@ -791,6 +815,7 @@ function RouteLANModal({
         </label>
       ))}
       <ErrorText>{err}</ErrorText>
+      {offer && <div><Button variant="ghost" disabled={busy} onClick={join}>{`Add ${gatewayName} to ${offer.networkName} instead`}</Button></div>}
       </div>
     </Modal>
   );
@@ -1297,6 +1322,13 @@ function AddSubnetModal({
   async function submit() {
     setBusy(true);
     setErr(null);
+    // SMOKE-FIX-2 D6: a range the server would never approve is not added as a pending range; the server's
+    // check says why, in plain words, before anything is written.
+    const checked = await checkRange(orgId, cidr);
+    if (checked.kind === "refused") {
+      setBusy(false);
+      return setErr(checked.message);
+    }
     const { error } = await api.POST(
       "/api/v1/organizations/{orgId}/sites/{siteId}/subnets",
       {

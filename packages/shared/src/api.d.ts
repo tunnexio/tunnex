@@ -6377,8 +6377,30 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** One-screen "route a LAN through this gateway" (S8.5 D1; site:manage). Composes register-site + bind-gateway + advertise-subnet + approve into one call — byte-identical DB state + the four constituent audit events. On a range collision the site+bind+pending-subnet persist and the typed refusal is returned. */
+        /** One-screen "route a LAN through this gateway" (S8.5 D1; site:manage). Composes register-site + bind-gateway + advertise-subnet + approve into one call — byte-identical DB state + the four constituent audit events. All or nothing (SMOKE-FIX-2 D1) — the four steps run in one transaction, so on a range collision nothing is written and the typed refusal (subnet_not_disjoint, naming the network that owns the range) is returned. */
         post: operations["routeLAN"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{orgId}/routed-lans/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a range before creating a network (SMOKE-FIX-2 D2; site:manage). Read-only — writes nothing and is not audited.
+         * @description Runs the same validator as routeLAN and site-subnet approval (private address space, then disjoint from every network range, the device addresses, Kubernetes service ranges and cloud VPN ranges) and answers whether the range may be used. A conflict names what owns the addresses; when the range IS an existing network's range, same_range is true and network_id names it. With node_id, a gateway already in a network that already has exactly this range is answered ok. Advisory — the create re-checks under the organization's locks.
+         */
+        post: operations["checkRouteLANRange"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12951,6 +12973,38 @@ export interface components {
             cidr: string;
             /** @description Optional site name; blank derives a default from the CIDR (S8.5 D1 solo-admin path). */
             name?: string;
+        };
+        RouteLANCheckRequest: {
+            /** @description The candidate range (IPv4 CIDR). */
+            cidr: string;
+            /**
+             * Format: uuid
+             * @description Optional gateway the range would be routed through.
+             */
+            node_id?: string;
+        };
+        RouteLANCheck: {
+            /** @description True when the range may be used. */
+            ok: boolean;
+            /** @description The refusal code when ok is false (subnet_not_disjoint, or an admissibility code). */
+            code?: string;
+            /** @description A plain sentence for people, naming what the range collides with. */
+            message?: string;
+            conflict?: components["schemas"]["RouteLANCheckConflict"];
+        };
+        RouteLANCheckConflict: {
+            /** @description What owns the overlapping addresses — network, device_addresses, kubernetes, cloud_vpn, reserved or unknown. */
+            kind: string;
+            /** @description The existing range the candidate overlaps. */
+            range?: string;
+            /**
+             * Format: uuid
+             * @description The network that owns the range (kind network).
+             */
+            network_id?: string;
+            network_name?: string;
+            /** @description The candidate is exactly this network's range (not a partial overlap). */
+            same_range: boolean;
         };
         HubPriorityRequest: {
             /** @description The admin hub pin (S8.6 D1) — lower = more preferred; null CLEARS the pin. Pinning declares a gateway a hub candidate; the PINNED set IS the HA hub set (opt-in). */
@@ -26580,6 +26634,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Site"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    checkRouteLANRange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteLANCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The check result (ok, or the refusal and what it collided with). */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteLANCheck"];
                 };
             };
             default: components["responses"]["Error"];

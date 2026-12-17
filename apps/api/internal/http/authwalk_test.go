@@ -135,14 +135,15 @@ var walkBodies = map[string]string{
 	"extendgrant":          `{"expires_at":"2099-01-01T00:00:00Z"}`,
 	"setpolicyruleenabled": `{"enabled":false}`,
 	// S8.1 site-to-site gated ops (site:manage; each still 401s sessionless. approveSiteSubnet + listPending have no body).
-	"registersite":      `{"name":"Walk"}`,
-	"routelan":          `{"node_id":"00000000-0000-0000-0000-000000000000","cidr":"10.20.0.0/24"}`,
-	"sethubpriority":    `{"priority":1}`,
-	"setsitelanegress":  `{"lan_egress":"gateway_address"}`,
-	"addsitesubnet":     `{"cidr":"10.20.0.0/24"}`,
-	"setsitednsforward": `{"domain":"corp.local","resolver_ip":"10.20.0.53"}`,
-	"bindsitenode":      `{"node_id":"00000000-0000-0000-0000-000000000000"}`,
-	"setzerotrustmode":  `{"mode":"off"}`,
+	"registersite":       `{"name":"Walk"}`,
+	"routelan":           `{"node_id":"00000000-0000-0000-0000-000000000000","cidr":"10.20.0.0/24"}`,
+	"checkroutelanrange": `{"cidr":"10.20.0.0/24"}`,
+	"sethubpriority":     `{"priority":1}`,
+	"setsitelanegress":   `{"lan_egress":"gateway_address"}`,
+	"addsitesubnet":      `{"cidr":"10.20.0.0/24"}`,
+	"setsitednsforward":  `{"domain":"corp.local","resolver_ip":"10.20.0.53"}`,
+	"bindsitenode":       `{"node_id":"00000000-0000-0000-0000-000000000000"}`,
+	"setzerotrustmode":   `{"mode":"off"}`,
 	// S21 resolver configuration is management-gated before endpoint validation.
 	"setfqdnresolvercontextconfig": `{"endpoints":[{"address":"10.20.0.53","port":53,"transport":"udp"}]}`,
 	// S10.3 Kubernetes gated ops (k8s:manage; each still 401s sessionless. deregister/unexpose have no body).

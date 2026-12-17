@@ -73,7 +73,7 @@ func TestProviderExistingWritersRespectReservations(t *testing.T) {
 		if !errors.As(err, &ae) {
 			t.Fatalf("approval missing scoped refusal for %s: %v", cidr, err)
 		}
-		if !strings.Contains(ae.Message, "ipsec") {
+		if !strings.Contains(ae.Message, "cloud VPN") {
 			t.Fatalf("approval not blocked by provider reservation: %v", err)
 		}
 		var status string
@@ -82,10 +82,10 @@ func TestProviderExistingWritersRespectReservations(t *testing.T) {
 		}
 	}
 	devService := devices.NewService(p, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if _, err := devService.ResizePool(ctx, actor, org, "10.199.0.0/23"); err == nil || !strings.Contains(err.Error(), "ipsec") {
+	if _, err := devService.ResizePool(ctx, actor, org, "10.199.0.0/23"); err == nil || !strings.Contains(err.Error(), "cloud VPN") {
 		t.Fatalf("pool growth not refused by provider range: %v", err)
 	}
-	if _, err := k8s.NewService(p).RegisterCluster(ctx, org, req.SiteID, "provider-conflict", netip.MustParsePrefix("10.199.1.0/24"), netip.MustParsePrefix("10.96.0.0/12"), "clusters.test", uuid.Nil, actor, "", ""); err == nil || !strings.Contains(err.Error(), "ipsec") {
+	if _, err := k8s.NewService(p).RegisterCluster(ctx, org, req.SiteID, "provider-conflict", netip.MustParsePrefix("10.199.1.0/24"), netip.MustParsePrefix("10.96.0.0/12"), "clusters.test", uuid.Nil, actor, "", ""); err == nil || !strings.Contains(err.Error(), "cloud VPN") {
 		t.Fatalf("cluster VIP not refused by provider range: %v", err)
 	}
 	var localID uuid.UUID

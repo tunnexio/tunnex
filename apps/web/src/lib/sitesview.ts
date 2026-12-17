@@ -219,15 +219,15 @@ export function nameMatchesExactly(typed: string, siteName: string): boolean {
 }
 
 // disjointRefusal — the D3 VERBATIM refusal: on a `subnet_not_disjoint` 409, return the API's own message
-// (it names the overlap_class + colliding range). Returns null for any other error so the caller shows its
-// generic message. NO client-side disjointness re-computation (the comparison-set law's UI corollary — one
+// (since SMOKE-FIX-2 D5 a plain sentence naming the network or what else owns the range, and the range).
+// Returns null for any other error so the caller shows its generic message. NO client-side disjointness re-computation (the comparison-set law's UI corollary — one
 // validator, never a second copy in JS). PURE.
 export function disjointRefusal(err: unknown): string | null {
   const e = err as { error?: { code?: string; message?: string } } | undefined;
   if (e?.error?.code === "subnet_not_disjoint")
     return (
       e.error.message ??
-      "This subnet overlaps an existing range; approval refused."
+      "This range overlaps a range already in use. Choose a range that does not overlap."
     );
   return null;
 }

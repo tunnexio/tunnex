@@ -6,6 +6,7 @@ import { useGatewayInventory } from "../lib/useGatewayInventory";
 import { siteGate, lanEgressOf, lanEgressOptions, lanEgressOutboundNote, type LanEgress } from "../lib/sitesview";
 import { siteLinkExposure, type EnforcementMode, type OtherNetwork } from "../lib/sitelinkview";
 import { setupReturnPath } from "../lib/setuproute";
+import { checkRange, joinNetwork, joinOffer, uncheckedNote, type RangeCheckOutcome } from "../lib/rangecheck";
 import { Gateways } from "../components/Gateways";
 import "../resource-summary.css";
 import { Button, Card, ErrorText, Field, Input, Loading, PageHeader, RefreshButton } from "../components/ui";
@@ -76,6 +77,12 @@ function NetworkSetupWorkspace({
   const [egressNote, setEgressNote] = useState<string | null>(null);
   // What is in force after creation: null = there is no second side, so nothing to say.
   const [appliedLanEgress, setAppliedLanEgress] = useState<LanEgress | null>(null);
+  // SMOKE-FIX-2 D2/D3: the server's answer for the (gateway, range) on step 2. Cleared whenever either
+  // changes, so Review is only reached with a range the server accepted (or could not check).
+  const [rangeOutcome, setRangeOutcome] = useState<RangeCheckOutcome | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [joined, setJoined] = useState<string | null>(null);
+  useEffect(() => { setRangeOutcome(null); }, [nodeId, cidr]);
   const orgId = org?.id;
   const nodes = state.nodes.filter(
     (node) =>
@@ -133,7 +140,27 @@ function NetworkSetupWorkspace({
   const originalPeers = (linkContext?.others ?? []).filter((other) => other.lanEgress === "preserve_source" && other.ranges.length > 0);
   const chosenLanEgress: LanEgress = offerLanEgress && canTranslate ? lanEgress : "preserve_source";
   const siteName = existingSite ? state.siteNames?.[existingSite] || "Existing site" : name;
+  const offer = joinOffer(rangeOutcome, Boolean(existingSite));
   if (!org) return null;
+  async function continueFromRange() {
+    if (!org || checking) return;
+    setError(null);
+    setChecking(true);
+    const outcome = await checkRange(org.id, cidr, nodeId);
+    setChecking(false);
+    setRangeOutcome(outcome);
+    if (outcome.kind !== "refused") setStep(2);
+  }
+  async function join() {
+    if (!org || !selected || !offer || busy) return;
+    setBusy(true);
+    setError(null);
+    const failure = await joinNetwork(org.id, offer.networkId, selected.id);
+    setBusy(false);
+    if (failure) return setError(failure);
+    setJoined(offer.networkName);
+    setDone(true);
+  }
   async function apply() {
     if (!org || !selected || busy || uncertain) return;
     setBusy(true);
@@ -204,7 +231,7 @@ function NetworkSetupWorkspace({
   return (
     <div className="network-setup">
       {!embedded && <PageHeader
-        title={done ? "Network created" : "Set up a network"}
+        title={done ? (joined ? "Gateway added" : "Network created") : "Set up a network"}
         subtitle={org.name}
         actions={
           <Link className="text-sm text-ink-secondary" to={fromGuide ? guidePath : "/sites"}>
@@ -219,15 +246,17 @@ function NetworkSetupWorkspace({
             <span className="network-complete-mark" aria-hidden="true">
               ✓
             </span>
-            <h2>{siteName}</h2>
+            <h2>{joined ?? siteName}</h2>
             <p>
               {cidr} through {selected?.name}
             </p>
           </div>
-          <p className="text-sm text-ink-secondary">
+          {joined ? <p className="text-sm text-ink-secondary" data-testid="joined-network">
+            {selected?.name} is now a gateway of {joined} and carries its range {cidr}. Its role in the network is shown on the network's Gateways tab.
+          </p> : <p className="text-sm text-ink-secondary">
             Your network and its range are saved. Next, choose who can access
             it and verify the connection from a device.
-          </p>
+          </p>}
           {egressNote && <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn">{egressNote}</p>}
           {switchedPeers.length > 0 && <p className="text-sm text-ink-secondary" data-testid="peer-egress-result">{switchedPeers.join(", ")} now also {switchedPeers.length === 1 ? "uses" : "use"} the gateway address, so traffic is answered in both directions.</p>}
           {peerNote && <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn" data-testid="peer-egress-note">{peerNote}</p>}
@@ -339,9 +368,22 @@ function NetworkSetupWorkspace({
                     />
                   </Field>
                   <p className="network-hint">
-                    The range must not overlap another network or the device pool.
-                    Tunnex validates it when you create the network.
+                    The range must not overlap another network, the addresses
+                    given to devices, or a cloud VPN. Tunnex checks it when you
+                    continue.
                   </p>
+                  {rangeOutcome?.kind === "refused" && (
+                    <div role="alert" data-testid="range-conflict" className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">
+                      <p>{rangeOutcome.message}</p>
+                      {offer && selected && (
+                        <div className="mt-2">
+                          <Button variant="ghost" disabled={busy} onClick={join}>
+                            {busy ? "Adding…" : `Add ${selected.name} to ${offer.networkName} instead`}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
               {step === 2 && (
@@ -362,6 +404,7 @@ function NetworkSetupWorkspace({
                     <dd>{cidr}</dd>
                     </div>
                   </dl>
+                  {rangeOutcome?.kind === "unchecked" && <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn" data-testid="range-unchecked">{uncheckedNote}</p>}
                   {!linkContext && <p className="network-hint" role="status">Checking what this range will be linked to…</p>}
                   {linkContext?.error && <p role="status" className="rounded-md border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-warn">Your other networks could not be listed, so Tunnex cannot say what this range will be linked to.</p>}
                   {exposure && (
@@ -428,12 +471,12 @@ function NetworkSetupWorkspace({
                 {step < 2 ? (
                   <Button
                     disabled={
-                      !selected ||
-                      (step === 1 && ((!existingSite && !name.trim()) || !cidr.trim()))
+                      !selected || busy || checking ||
+                      (step === 1 && ((!existingSite && !name.trim()) || !cidr.trim() || rangeOutcome?.kind === "refused"))
                     }
-                    onClick={() => setStep(step + 1)}
+                    onClick={() => (step === 1 ? void continueFromRange() : setStep(step + 1))}
                   >
-                    Continue →
+                    {checking ? "Checking range…" : "Continue →"}
                   </Button>
                 ) : (
                   <Button

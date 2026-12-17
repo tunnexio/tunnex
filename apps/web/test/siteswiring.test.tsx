@@ -523,6 +523,57 @@ describe("Sites — Route a LAN carrier eligibility", () => {
   });
 });
 
+// SMOKE-FIX-2 D6 (finding F24): Route a LAN and Add a range ask the server's range check before writing.
+describe("Sites — range check before Route a LAN and Add a range", () => {
+  const refused = (sameRange: boolean) => ({
+    data: {
+      ok: false,
+      code: "subnet_not_disjoint",
+      message: "10.30.0.0/24 is already the range of the network Network B. Choose a different range.",
+      conflict: { kind: "network", range: "10.30.0.0/24", network_id: "site-b", network_name: "Network B", same_range: sameRange },
+    },
+  });
+  const postPaths = () => vi.mocked(api.POST).mock.calls.map((call) => call[0] as string);
+  async function openRouteLAN() {
+    routeLanTopology = true;
+    withAuth(<Sites />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a network" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add a network" })).getByRole("button", { name: "Use a gateway that is already enrolled" }));
+    fireEvent.change(await screen.findByLabelText("Private range (CIDR)"), { target: { value: "10.30.0.0/24" } });
+  }
+
+  it("Route a LAN shows the plain sentence and creates nothing when the range overlaps", async () => {
+    vi.mocked(api.POST).mockImplementationOnce(async () => refused(false));
+    await openRouteLAN();
+    fireEvent.click(screen.getByRole("button", { name: "Route LAN" }));
+    expect(await screen.findByText(/already the range of the network Network B/)).toBeTruthy();
+    expect(postPaths()).toEqual(["/api/v1/organizations/{orgId}/routed-lans/check"]);
+    expect(screen.queryByRole("button", { name: /instead/ })).toBeNull();
+  });
+
+  it("Route a LAN offers to add the gateway to the network that already has the exact range", async () => {
+    vi.mocked(api.POST).mockImplementationOnce(async () => refused(true));
+    await openRouteLAN();
+    fireEvent.click(screen.getByRole("button", { name: "Route LAN" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add gw-unbound-1 to Network B instead" }));
+    await waitFor(() => expect(postPaths()).toContain("/api/v1/organizations/{orgId}/sites/{siteId}/bind"));
+    expect(postPaths()).not.toContain("/api/v1/organizations/{orgId}/routed-lans");
+    const bind = vi.mocked(api.POST).mock.calls.find((call) => call[0] === "/api/v1/organizations/{orgId}/sites/{siteId}/bind");
+    expect(bind?.[1]).toEqual({ params: { path: { orgId: "org-1", siteId: "site-b" } }, body: { node_id: "gateway-carrier" } });
+  });
+
+  it("Add a range does not add a range the server would never approve", async () => {
+    haTopology = true;
+    vi.mocked(api.POST).mockImplementationOnce(async () => refused(false));
+    withAuth(<Sites />, ["/sites?site=site-primary&detail=ranges"]);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a range" }));
+    fireEvent.change(await screen.findByLabelText("Private range (CIDR)"), { target: { value: "10.30.0.0/24" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add range" }));
+    expect(await screen.findByText(/already the range of the network Network B/)).toBeTruthy();
+    expect(postPaths()).toEqual(["/api/v1/organizations/{orgId}/routed-lans/check"]);
+  });
+});
+
 describe("Sites — failure path", () => {
   // D1(b). On this surface an empty topology reads as "this org has no sites" — a statement about the network
   // that a failed load has no standing to make.

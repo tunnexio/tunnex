@@ -19,7 +19,7 @@ import {
   type HubSet, type PolicyRule, type ZeroTrustMode, type K8sCluster, type K8sService,
 } from "../lib/api";
 import { EmptyState, ErrorText, Loading, Section, RefreshButton } from "../components/ui";
-import { attributionBadge, gatewayHealthRow, policyHealthBadge } from "../lib/healthview";
+import { attributionBadge, gatewayHealthRow, gatewayHealthSummary, policyHealthBadge } from "../lib/healthview";
 import { agentSummary, type AgentRow } from "../lib/agentview";
 import { attentionItems, isFreshOrg, peerSlices, postureSplit, statFrom, statText, type StatState } from "../lib/overviewview";
 
@@ -225,7 +225,7 @@ function OverviewContent({ orgId, orgName }: { orgId: string; orgName: string })
       {!fresh && <Attention loading={[pendingRes, nodesRes, devicesRes, rulesRes, ztRes].some(result => result === null)} {...attentionItems({
         pendingApprovals: pendingRes?.ok ? pendingRes.data.length : null,
         unhealthyGateways: nodesRes?.ok ? nodesRes.data.map(gatewayHealthRow).filter(verdict => verdict.tone !== "ok" && verdict.label !== "revoked").length : null,
-        unownedGateways: nodesRes?.ok ? nodesRes.data.filter(node => attributionBadge(node) !== null).length : null,
+        unownedGateways: nodesRes?.ok ? nodesRes.data.filter(node => node.status !== "revoked" && attributionBadge(node) !== null).length : null,
         blockedDevices: devicesRes?.ok ? postureSplit(devicesRes.data).blocked : null,
         zeroTrust,
         rules: rulesRes?.ok ? rulesRes.data.length : null,
@@ -287,26 +287,20 @@ function GatewayHealth({ result }: { result: Loaded<Node[]> | null }) {
   if (result === null) return <Loading />;
   if (!result.ok) return <ErrorText>Gateway health is unavailable.</ErrorText>;
   if (!result.data.length) return <EmptyState>No gateway enrolled yet.</EmptyState>;
-  const health = result.data.map(gatewayHealthRow);
-  const issues = health.filter(verdict => verdict.tone !== "ok");
-  const revoked = issues.filter(verdict => verdict.label === "revoked");
-  const unhealthy = issues.filter(verdict => verdict.label !== "revoked");
-  const unattributed = result.data.filter(node => attributionBadge(node) !== null).length;
-  const groups = Array.from(issues.reduce((map, verdict) => map.set(verdict.label, (map.get(verdict.label) ?? 0) + 1), new Map<string, number>()))
-    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  const summary = gatewayHealthSummary(result.data);
   return <div className="scan-gateway-body">
     <StateDistribution label="Gateway health summary" unit="total" note="Includes revoked" prominent slices={[
-      { label: "Healthy", value: health.length - issues.length, tone: "ok" },
-      { label: "Unhealthy", value: unhealthy.length, tone: "danger" },
-      { label: "Revoked", value: revoked.length, tone: "neutral" },
+      { label: "Healthy", value: summary.healthy, tone: "ok" },
+      { label: "Unhealthy", value: summary.unhealthy, tone: "danger" },
+      { label: "Revoked", value: summary.revoked, tone: "neutral" },
     ]} />
-    {issues.length || unattributed ? <div className="scan-conditions">
+    {summary.affected || summary.unattributed ? <div className="scan-conditions">
       <div className="scan-section-caption">Needs attention</div>
       <div role="group" aria-label="Gateway health conditions" className="scan-condition-list">
-        {unattributed > 0 && <div className="scan-condition" data-tone="warn"><span>no recorded owner</span><span>{unattributed}</span></div>}
-        {groups.map(([label, count]) => <div className="scan-condition" data-tone={label === "revoked" ? "neutral" : "danger"} key={label}><span>{label}</span><span>{count}</span></div>)}
+        {summary.unattributed > 0 && <div className="scan-condition" data-tone="warn"><span>no recorded owner</span><span>{summary.unattributed}</span></div>}
+        {summary.groups.map(([label, count]) => <div className="scan-condition" data-tone="danger" key={label}><span>{label}</span><span>{count}</span></div>)}
       </div>
-      <Link to="/gateways" className="scan-review-link">{issues.length ? `Review ${issues.length} affected gateway${issues.length === 1 ? "" : "s"}` : "Review gateway ownership"}<span aria-hidden="true">→</span></Link>
+      <Link to="/gateways" className="scan-review-link">{summary.affected ? `Review ${summary.affected} affected gateway${summary.affected === 1 ? "" : "s"}` : "Review gateway ownership"}<span aria-hidden="true">→</span></Link>
     </div> : <p className="scan-clear">No gateway health issues reported.</p>}
   </div>;
 }
