@@ -4,6 +4,8 @@ import { api, apiErrorCode, apiErrorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { AuthLayout } from "../components/AuthLayout";
 import { Button, ErrorText, Field, Input } from "../components/ui";
+import { PasswordRequirements } from "../components/PasswordRequirements";
+import { usePasswordRules } from "../lib/passwordRules";
 import { CLIENT_DOWNLOAD_URL } from "../components/ClientConnection";
 
 /**
@@ -63,6 +65,7 @@ export default function AcceptInvite() {
   }, [params]);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const rules = usePasswordRules();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -173,9 +176,11 @@ export default function AcceptInvite() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
-            minLength={12}
+            minLength={rules.min_length}
+            aria-describedby="password-rules"
           />
         </Field>
+        <PasswordRequirements id="password-rules" password={password} rules={rules} />
         <ErrorText>{error}</ErrorText>
         {needsSignIn && (
           <Link

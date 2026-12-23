@@ -4,11 +4,14 @@ import { PRODUCT_NAME } from "../brand";
 import { api, apiErrorMessage } from "../lib/api";
 import { AuthLayout } from "../components/AuthLayout";
 import { Button, ErrorText, Field, Input } from "../components/ui";
+import { PasswordRequirements } from "../components/PasswordRequirements";
+import { usePasswordRules } from "../lib/passwordRules";
 
 export default function Signup() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const rules = usePasswordRules();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -79,9 +82,11 @@ export default function Signup() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
-            minLength={12}
+            minLength={rules.min_length}
+            aria-describedby="password-rules"
           />
         </Field>
+        <PasswordRequirements id="password-rules" password={password} rules={rules} />
         <ErrorText>{error}</ErrorText>
         <Button type="submit" disabled={busy} className="w-full">
           {busy ? "Creating…" : "Create account"}
