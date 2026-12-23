@@ -181,6 +181,10 @@ Building this decides nothing about shipping. It touches signup, invitation and
 reset, the first screens of new users, and shipping it needs a release tag. The
 founder decides whether it goes into a release before or after 25 December.
 
+Decided 2026-12-23 (founder, "do recommended"): **after the 25 December launch**,
+in the first release after it, and only after the real-stack walk in "Proof".
+The branch stays local until then.
+
 ### D12. Website docs
 
 The tunnex-web docs (security / user management) get a short "Password policy"
