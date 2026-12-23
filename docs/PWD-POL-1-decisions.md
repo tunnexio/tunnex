@@ -204,8 +204,10 @@ section in a separate PR once this merges.
   password change; the settings card (save, range, revision conflict,
   read-only).
 
-SUBSTITUTE, not a walk: no real-stack walk has been done yet. Trigger: before
-the release that ships this, walk on a test control plane: signup refused then
+Walked locally on 2026-12-23 (API, PostgreSQL, Redis and console from this
+branch): `walk-artifacts/pwd-pol-1/local-walk-2026-12-23.md`. Still owed before
+the release: the same walk on an installed test control plane (installer and
+upgrade path, migration 0266 on an existing database): signup refused then
 accepted; the administrator saves 16 with letters and numbers and the hints
 change; a refused reset and a refused invitation, each then accepted with the
 same link; the forced first change of a new installation.
