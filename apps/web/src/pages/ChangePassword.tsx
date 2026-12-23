@@ -98,6 +98,8 @@ export function ChangePassword() {
             autoComplete="new-password"
             value={next}
             onChange={(e) => setNext(e.target.value)}
+            required
+            minLength={rules.min_length}
             aria-describedby="password-rules"
           />
         </Field>
