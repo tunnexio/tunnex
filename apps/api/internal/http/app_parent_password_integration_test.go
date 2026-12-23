@@ -80,7 +80,7 @@ func TestAppParentPasswordReplacementLocalIntegration(t *testing.T) {
 			p := &authctx.Principal{UserID: user.ID, EmailVerified: true, SessionID: old.ID, AuthMethod: method}
 			callCtx := authctx.WithPrincipal(ctx, p)
 			server := apiServer{auth: svc, sessions: parents, system: q, cookieSecure: true}
-			result, err := server.ChangePassword(callCtx, api.ChangePasswordRequestObject{Body: &api.ChangePasswordJSONRequestBody{CurrentPassword: "initial-password-123", NewPassword: "changed-password-456"}})
+			result, err := server.ChangePassword(callCtx, api.ChangePasswordRequestObject{Body: &api.ChangePasswordJSONRequestBody{CurrentPassword: "initial-password-123", NewPassword: "harbour-maple-orbit-456"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +105,7 @@ func TestAppParentPasswordReplacementLocalIntegration(t *testing.T) {
 			}
 			// A second change commits while Redis writes are unavailable: return its true outcome.
 			fault.fail.Store(true)
-			_, err = server.ChangePassword(authctx.WithPrincipal(ctx, &authctx.Principal{UserID: user.ID, EmailVerified: true, SessionID: fresh.ID, AuthMethod: method}), api.ChangePasswordRequestObject{Body: &api.ChangePasswordJSONRequestBody{CurrentPassword: "changed-password-456", NewPassword: "final-password-789"}})
+			_, err = server.ChangePassword(authctx.WithPrincipal(ctx, &authctx.Principal{UserID: user.ID, EmailVerified: true, SessionID: fresh.ID, AuthMethod: method}), api.ChangePasswordRequestObject{Body: &api.ChangePasswordJSONRequestBody{CurrentPassword: "harbour-maple-orbit-456", NewPassword: "quiet-lantern-river-789"}})
 			fault.fail.Store(false)
 			var ae *apierr.Error
 			if !errors.As(err, &ae) || ae.Code != "password_changed_login_required" {
@@ -118,7 +118,7 @@ func TestAppParentPasswordReplacementLocalIntegration(t *testing.T) {
 			if current.AppAuthEpoch != user.AppAuthEpoch+2 {
 				t.Fatal("failed parent mint rolled back or hid committed epoch")
 			}
-			if _, err = password.Verify("final-password-789", *current.PasswordHash); err != nil {
+			if _, err = password.Verify("quiet-lantern-river-789", *current.PasswordHash); err != nil {
 				t.Fatal("new password did not commit")
 			}
 			r := httptest.NewRequest("GET", "https://console.example.com/api/v1/auth/me", nil)
