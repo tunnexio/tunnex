@@ -74,6 +74,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/nodes"
 	"github.com/tunnexio/tunnex/apps/api/internal/ovpn"
 	"github.com/tunnexio/tunnex/apps/api/internal/ovpnca"
+	"github.com/tunnexio/tunnex/apps/api/internal/passwordpolicy"
 	"github.com/tunnexio/tunnex/apps/api/internal/policy"
 	"github.com/tunnexio/tunnex/apps/api/internal/policyspec"
 	"github.com/tunnexio/tunnex/apps/api/internal/release"
@@ -829,6 +830,7 @@ func main() {
 		BackupCloud:           backupcloud.NewService(systemQueries, sealer, backupcloud.AllowInsecureLoopback()),
 		SMTPConfigured:        mailReady,
 		EmailSettings:         emailSettings,
+		PasswordPolicy:        passwordpolicy.New(pool),
 		DatabaseStatus:        databaseStatus,
 		CORSAllowedOrigins:    cfg.CORSAllowedOrigins,
 		AuthFn:                apphttp.SessionAuth(sessions, sqlc.New(pool)),
