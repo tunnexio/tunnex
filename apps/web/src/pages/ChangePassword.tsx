@@ -4,6 +4,8 @@ import { loginDestination } from "../lib/authroute";
 
 import { AuthLayout } from "../components/AuthLayout";
 import { Button, ErrorText, Field, Input } from "../components/ui";
+import { PasswordRequirements } from "../components/PasswordRequirements";
+import { usePasswordRules } from "../lib/passwordRules";
 import { api, apiErrorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -27,6 +29,7 @@ export function ChangePassword() {
   const [params] = useSearchParams();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const rules = usePasswordRules();
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -69,11 +72,11 @@ export function ChangePassword() {
   return (
     <AuthLayout>
       <h1 className="text-xl font-semibold text-white">Set a new password</h1>
-      <p className="mt-2 text-sm text-slate-400">
+      {state.status === "authed" && state.user.must_change_password ? <p className="mt-2 text-sm text-slate-400">
         This account is using the one-time password printed in the server logs.
         Anyone who can read those logs can read it, so choose a new one before
         going any further.
-      </p>
+      </p> : <p className="mt-2 text-sm text-slate-400">Enter your current password, then choose a new one.</p>}
 
       {loginRequired ? <div className="mt-5 space-y-3"><ErrorText>{error}</ErrorText><Button onClick={() => {
         const destination = loginDestination(params.get("next"));
@@ -95,8 +98,12 @@ export function ChangePassword() {
             autoComplete="new-password"
             value={next}
             onChange={(e) => setNext(e.target.value)}
+            required
+            minLength={rules.min_length}
+            aria-describedby="password-rules"
           />
         </Field>
+        <PasswordRequirements id="password-rules" password={next} rules={rules} />
         <Field label="Confirm new password">
           <Input
             type="password"

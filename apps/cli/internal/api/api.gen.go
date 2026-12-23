@@ -9057,6 +9057,13 @@ type Orphan struct {
 // OrphanReason defines model for Orphan.Reason.
 type OrphanReason string
 
+// PasswordPolicyRules defines model for PasswordPolicyRules.
+type PasswordPolicyRules struct {
+	MaxLength                int  `json:"max_length"`
+	MinLength                int  `json:"min_length"`
+	RequireLettersAndNumbers bool `json:"require_letters_and_numbers"`
+}
+
 // PasswordResetConfirmRequest defines model for PasswordResetConfirmRequest.
 type PasswordResetConfirmRequest struct {
 	Password string `json:"password"`
@@ -10389,6 +10396,24 @@ type ServerEmailSettingsInput struct {
 
 // ServerEmailSettingsInputPasswordAction defines model for ServerEmailSettingsInput.PasswordAction.
 type ServerEmailSettingsInputPasswordAction string
+
+// ServerPasswordPolicy defines model for ServerPasswordPolicy.
+type ServerPasswordPolicy struct {
+	MaxLength                int  `json:"max_length"`
+	MinLength                int  `json:"min_length"`
+	RequireLettersAndNumbers bool `json:"require_letters_and_numbers"`
+
+	// Revision 0 until a policy is saved; the defaults apply.
+	Revision  int64      `json:"revision"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// ServerPasswordPolicyInput defines model for ServerPasswordPolicyInput.
+type ServerPasswordPolicyInput struct {
+	MinLength                int   `json:"min_length"`
+	RequireLettersAndNumbers bool  `json:"require_letters_and_numbers"`
+	Revision                 int64 `json:"revision"`
+}
 
 // SetAgentGroupMCPProfileRequest defines model for SetAgentGroupMCPProfileRequest.
 type SetAgentGroupMCPProfileRequest struct {
@@ -11816,6 +11841,9 @@ type UpdateGatewayEndpointJSONRequestBody = UpdateGatewayEndpointRequest
 // AdminSetOrgRoleJSONRequestBody defines body for AdminSetOrgRole for application/json ContentType.
 type AdminSetOrgRoleJSONRequestBody = ChangeRoleRequest
 
+// UpdateServerPasswordPolicyJSONRequestBody defines body for UpdateServerPasswordPolicy for application/json ContentType.
+type UpdateServerPasswordPolicyJSONRequestBody = ServerPasswordPolicyInput
+
 // UpdateServerAccessInstallationJSONRequestBody defines body for UpdateServerAccessInstallation for application/json ContentType.
 type UpdateServerAccessInstallationJSONRequestBody = ServerAccessInstallationInput
 
@@ -12805,6 +12833,14 @@ type ClientInterface interface {
 
 	AdminSetOrgRole(ctx context.Context, orgId openapi_types.UUID, userId openapi_types.UUID, body AdminSetOrgRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetServerPasswordPolicy request
+	GetServerPasswordPolicy(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateServerPasswordPolicyWithBody request with any body
+	UpdateServerPasswordPolicyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateServerPasswordPolicy(ctx context.Context, body UpdateServerPasswordPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetServerAccessInstallation request
 	GetServerAccessInstallation(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -12969,6 +13005,9 @@ type ClientInterface interface {
 	ChangePasswordWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	ChangePassword(ctx context.Context, body ChangePasswordJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPasswordPolicyRules request
+	GetPasswordPolicyRules(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RequestPasswordResetWithBody request with any body
 	RequestPasswordResetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -15450,6 +15489,42 @@ func (c *Client) AdminSetOrgRole(ctx context.Context, orgId openapi_types.UUID, 
 	return c.Client.Do(req)
 }
 
+func (c *Client) GetServerPasswordPolicy(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetServerPasswordPolicyRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateServerPasswordPolicyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateServerPasswordPolicyRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateServerPasswordPolicy(ctx context.Context, body UpdateServerPasswordPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateServerPasswordPolicyRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) GetServerAccessInstallation(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetServerAccessInstallationRequest(c.Server)
 	if err != nil {
@@ -16196,6 +16271,18 @@ func (c *Client) ChangePasswordWithBody(ctx context.Context, contentType string,
 
 func (c *Client) ChangePassword(ctx context.Context, body ChangePasswordJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewChangePasswordRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetPasswordPolicyRules(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPasswordPolicyRulesRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -25854,6 +25941,73 @@ func NewAdminSetOrgRoleRequestWithBody(server string, orgId openapi_types.UUID, 
 	return req, nil
 }
 
+// NewGetServerPasswordPolicyRequest generates requests for GetServerPasswordPolicy
+func NewGetServerPasswordPolicyRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/password-policy")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateServerPasswordPolicyRequest calls the generic UpdateServerPasswordPolicy builder with application/json body
+func NewUpdateServerPasswordPolicyRequest(server string, body UpdateServerPasswordPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateServerPasswordPolicyRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewUpdateServerPasswordPolicyRequestWithBody generates requests for UpdateServerPasswordPolicy with any type of body
+func NewUpdateServerPasswordPolicyRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/admin/password-policy")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetServerAccessInstallationRequest generates requests for GetServerAccessInstallation
 func NewGetServerAccessInstallationRequest(server string) (*http.Request, error) {
 	var err error
@@ -27341,6 +27495,33 @@ func NewChangePasswordRequestWithBody(server string, contentType string, body io
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetPasswordPolicyRulesRequest generates requests for GetPasswordPolicyRules
+func NewGetPasswordPolicyRulesRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/auth/password-policy")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -51801,6 +51982,14 @@ type ClientWithResponsesInterface interface {
 
 	AdminSetOrgRoleWithResponse(ctx context.Context, orgId openapi_types.UUID, userId openapi_types.UUID, body AdminSetOrgRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminSetOrgRoleResponse, error)
 
+	// GetServerPasswordPolicyWithResponse request
+	GetServerPasswordPolicyWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerPasswordPolicyResponse, error)
+
+	// UpdateServerPasswordPolicyWithBodyWithResponse request with any body
+	UpdateServerPasswordPolicyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateServerPasswordPolicyResponse, error)
+
+	UpdateServerPasswordPolicyWithResponse(ctx context.Context, body UpdateServerPasswordPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateServerPasswordPolicyResponse, error)
+
 	// GetServerAccessInstallationWithResponse request
 	GetServerAccessInstallationWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerAccessInstallationResponse, error)
 
@@ -51965,6 +52154,9 @@ type ClientWithResponsesInterface interface {
 	ChangePasswordWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ChangePasswordResponse, error)
 
 	ChangePasswordWithResponse(ctx context.Context, body ChangePasswordJSONRequestBody, reqEditors ...RequestEditorFn) (*ChangePasswordResponse, error)
+
+	// GetPasswordPolicyRulesWithResponse request
+	GetPasswordPolicyRulesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPasswordPolicyRulesResponse, error)
 
 	// RequestPasswordResetWithBodyWithResponse request with any body
 	RequestPasswordResetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RequestPasswordResetResponse, error)
@@ -54569,6 +54761,52 @@ func (r AdminSetOrgRoleResponse) StatusCode() int {
 	return 0
 }
 
+type GetServerPasswordPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ServerPasswordPolicy
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r GetServerPasswordPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetServerPasswordPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateServerPasswordPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ServerPasswordPolicy
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateServerPasswordPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateServerPasswordPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetServerAccessInstallationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -55461,6 +55699,29 @@ func (r ChangePasswordResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ChangePasswordResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetPasswordPolicyRulesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PasswordPolicyRules
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPasswordPolicyRulesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPasswordPolicyRulesResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -66870,6 +67131,32 @@ func (c *ClientWithResponses) AdminSetOrgRoleWithResponse(ctx context.Context, o
 	return ParseAdminSetOrgRoleResponse(rsp)
 }
 
+// GetServerPasswordPolicyWithResponse request returning *GetServerPasswordPolicyResponse
+func (c *ClientWithResponses) GetServerPasswordPolicyWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerPasswordPolicyResponse, error) {
+	rsp, err := c.GetServerPasswordPolicy(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetServerPasswordPolicyResponse(rsp)
+}
+
+// UpdateServerPasswordPolicyWithBodyWithResponse request with arbitrary body returning *UpdateServerPasswordPolicyResponse
+func (c *ClientWithResponses) UpdateServerPasswordPolicyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateServerPasswordPolicyResponse, error) {
+	rsp, err := c.UpdateServerPasswordPolicyWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateServerPasswordPolicyResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateServerPasswordPolicyWithResponse(ctx context.Context, body UpdateServerPasswordPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateServerPasswordPolicyResponse, error) {
+	rsp, err := c.UpdateServerPasswordPolicy(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateServerPasswordPolicyResponse(rsp)
+}
+
 // GetServerAccessInstallationWithResponse request returning *GetServerAccessInstallationResponse
 func (c *ClientWithResponses) GetServerAccessInstallationWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServerAccessInstallationResponse, error) {
 	rsp, err := c.GetServerAccessInstallation(ctx, reqEditors...)
@@ -67411,6 +67698,15 @@ func (c *ClientWithResponses) ChangePasswordWithResponse(ctx context.Context, bo
 		return nil, err
 	}
 	return ParseChangePasswordResponse(rsp)
+}
+
+// GetPasswordPolicyRulesWithResponse request returning *GetPasswordPolicyRulesResponse
+func (c *ClientWithResponses) GetPasswordPolicyRulesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPasswordPolicyRulesResponse, error) {
+	rsp, err := c.GetPasswordPolicyRules(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPasswordPolicyRulesResponse(rsp)
 }
 
 // RequestPasswordResetWithBodyWithResponse request with arbitrary body returning *RequestPasswordResetResponse
@@ -74490,6 +74786,72 @@ func ParseAdminSetOrgRoleResponse(rsp *http.Response) (*AdminSetOrgRoleResponse,
 	return response, nil
 }
 
+// ParseGetServerPasswordPolicyResponse parses an HTTP response from a GetServerPasswordPolicyWithResponse call
+func ParseGetServerPasswordPolicyResponse(rsp *http.Response) (*GetServerPasswordPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetServerPasswordPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ServerPasswordPolicy
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateServerPasswordPolicyResponse parses an HTTP response from a UpdateServerPasswordPolicyWithResponse call
+func ParseUpdateServerPasswordPolicyResponse(rsp *http.Response) (*UpdateServerPasswordPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateServerPasswordPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ServerPasswordPolicy
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetServerAccessInstallationResponse parses an HTTP response from a GetServerAccessInstallationWithResponse call
 func ParseGetServerAccessInstallationResponse(rsp *http.Response) (*GetServerAccessInstallationResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -75772,6 +76134,39 @@ func ParseChangePasswordResponse(rsp *http.Response) (*ChangePasswordResponse, e
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPasswordPolicyRulesResponse parses an HTTP response from a GetPasswordPolicyRulesWithResponse call
+func ParseGetPasswordPolicyRulesResponse(rsp *http.Response) (*GetPasswordPolicyRulesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPasswordPolicyRulesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PasswordPolicyRules
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

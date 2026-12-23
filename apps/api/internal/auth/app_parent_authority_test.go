@@ -58,7 +58,7 @@ func TestAppParentPasswordResetRehashRace(t *testing.T) {
 	ctx, pool := testpostgres.New(t)
 	q := sqlc.New(pool)
 	const oldPassword = "old-login-password-123"
-	const newPassword = "new-reset-password-456"
+	const newPassword = "copper-meadow-signal-456"
 	salt := []byte("owned-test-salt!!")
 	key := argon2.IDKey([]byte(oldPassword), salt, 1, 8, 1, 32)
 	oldHash := fmt.Sprintf("$argon2id$v=19$m=8,t=1,p=1$%s$%s", base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))

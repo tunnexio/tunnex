@@ -148,6 +148,9 @@ export function apiErrorCode(error: unknown): string | undefined {
 
 export type ServerEmailSettings = components["schemas"]["ServerEmailSettings"];
 export type ServerEmailSettingsInput = components["schemas"]["ServerEmailSettingsInput"];
+export type PasswordPolicyRules = components["schemas"]["PasswordPolicyRules"];
+export type ServerPasswordPolicy = components["schemas"]["ServerPasswordPolicy"];
+export type ServerPasswordPolicyInput = components["schemas"]["ServerPasswordPolicyInput"];
 
 export type Sandbox = components["schemas"]["Sandbox"];
 export type SandboxTemplate = components["schemas"]["SandboxTemplate"];

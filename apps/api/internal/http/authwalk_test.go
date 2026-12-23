@@ -56,6 +56,7 @@ var walkBodies = map[string]string{
 	"setcrossgatewayclientsenabled": `{"enabled":true}`,
 	"updateaitransportsettings":     `{"allow_http":false,"allow_vpn_http":true,"revision":1}`,
 	"updateserveremailsettings":     `{"enabled":false,"host":"","port":587,"from":"","username":"","revision":0,"password_action":"keep"}`,
+	"updateserverpasswordpolicy":    `{"min_length":12,"require_letters_and_numbers":false,"revision":0}`,
 	"testserveremailsettings":       `{"enabled":true,"host":"smtp.example.test","port":587,"from":"test@example.test","username":"","revision":0,"password_action":"keep"}`,
 	"createipsecproviderconnection": providerWireBody(),
 	"checkipsecconfiguration":       configurationCheckFixture,

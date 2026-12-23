@@ -15,7 +15,8 @@ import { login, OWNER, ORG } from "./helpers";
 // ships deliberately — so this spec is independent of whether a mail server exists, which is what lets it
 // run in CI at all.
 
-const INVITEE_PASSWORD = "tunnex-invited-password";
+// PWD-POL-1: no word of the invitee's name ("Invited Person") may appear in the password.
+const INVITEE_PASSWORD = "harbour-lantern-quiet-48";
 
 test("an invited user accepts and lands INSIDE the inviting org (real backend, no mocks)", async ({
   browser,

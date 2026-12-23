@@ -2446,6 +2446,24 @@ paths:
           headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
         default: { $ref: "#/components/responses/Error" }
 
+  /api/v1/auth/password-policy:
+    get:
+      operationId: getPasswordPolicyRules
+      summary: The password rules a form shows before submit (public)
+      description: >-
+        PWD-POL-1 D8. Needs no session, so signup, reset and invitation forms can show the rules. Returns
+        only the lengths and the letters-and-numbers switch; the server still decides at submit.
+      tags: [auth]
+      security: []
+      responses:
+        "200":
+          description: The deployment's current rules.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PasswordPolicyRules" }
+        default: { $ref: "#/components/responses/Error" }
+
   /api/v1/auth/logout:
     post:
       operationId: logout
@@ -6982,6 +7000,37 @@ paths:
                 required: [accepted]
                 properties:
                   accepted: { type: boolean }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/admin/password-policy:
+    get:
+      operationId: getServerPasswordPolicy
+      summary: Read the deployment-wide password policy (verified server administrator)
+      tags: [admin]
+      responses:
+        "200":
+          description: The saved policy, or the defaults with revision 0.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerPasswordPolicy" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateServerPasswordPolicy
+      summary: Save the password policy with a revision precondition
+      description: Applies the next time each person sets a password. Existing passwords keep working.
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServerPasswordPolicyInput" }
+      responses:
+        "200":
+          description: Saved policy.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerPasswordPolicy" }
         default: { $ref: "#/components/responses/Error" }
   /api/v1/admin/upgrade:
     get:
@@ -18569,6 +18618,30 @@ components:
         enabled: { type: boolean }
         expected_version: { type: integer, format: int64, minimum: 0 }
         current_password: { type: string, maxLength: 1024 }
+    PasswordPolicyRules:
+      type: object
+      required: [min_length, max_length, require_letters_and_numbers]
+      properties:
+        min_length: { type: integer, minimum: 12, maximum: 64 }
+        max_length: { type: integer }
+        require_letters_and_numbers: { type: boolean }
+    ServerPasswordPolicy:
+      type: object
+      required: [min_length, max_length, require_letters_and_numbers, revision]
+      properties:
+        min_length: { type: integer, minimum: 12, maximum: 64 }
+        max_length: { type: integer }
+        require_letters_and_numbers: { type: boolean }
+        revision: { type: integer, format: int64, description: "0 until a policy is saved; the defaults apply." }
+        updated_at: { type: string, format: date-time }
+    ServerPasswordPolicyInput:
+      type: object
+      additionalProperties: false
+      required: [min_length, require_letters_and_numbers, revision]
+      properties:
+        min_length: { type: integer, minimum: 12, maximum: 64 }
+        require_letters_and_numbers: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 0 }
     ServerEmailSettings:
       type: object
       required: [enabled, host, port, from, username, password_configured, source, revision]

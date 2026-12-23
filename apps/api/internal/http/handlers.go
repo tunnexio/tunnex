@@ -223,6 +223,7 @@ type apiServer struct {
 	sandboxWake              func()
 	sandboxSkillsReady       func() bool
 	emailSettings            emailSettingsRepository
+	passwordPolicy           passwordPolicyRepository
 	ipsecRuntime             ipsecRuntimeRepository
 	ipsecStatus              ipsecStatusRepository
 	ipsecEligibility         ipsecEligibilityRepository

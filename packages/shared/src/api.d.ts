@@ -2470,6 +2470,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/password-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The password rules a form shows before submit (public)
+         * @description PWD-POL-1 D8. Needs no session, so signup, reset and invitation forms can show the rules. Returns only the lengths and the letters-and-numbers switch; the server still decides at submit.
+         */
+        get: operations["getPasswordPolicyRules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/logout": {
         parameters: {
             query?: never;
@@ -5703,6 +5723,27 @@ export interface paths {
          * @description Sends one fixed message only to the authenticated verified server administrator. Limited to one attempt per administrator per 30 seconds. Acceptance does not prove inbox delivery.
          */
         post: operations["testServerEmailSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/password-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the deployment-wide password policy (verified server administrator) */
+        get: operations["getServerPasswordPolicy"];
+        /**
+         * Save the password policy with a revision precondition
+         * @description Applies the next time each person sets a password. Existing passwords keep working.
+         */
+        put: operations["updateServerPasswordPolicy"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -15536,6 +15577,29 @@ export interface components {
             expected_version: number;
             current_password?: string;
         };
+        PasswordPolicyRules: {
+            min_length: number;
+            max_length: number;
+            require_letters_and_numbers: boolean;
+        };
+        ServerPasswordPolicy: {
+            min_length: number;
+            max_length: number;
+            require_letters_and_numbers: boolean;
+            /**
+             * Format: int64
+             * @description 0 until a policy is saved; the defaults apply.
+             */
+            revision: number;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        ServerPasswordPolicyInput: {
+            min_length: number;
+            require_letters_and_numbers: boolean;
+            /** Format: int64 */
+            revision: number;
+        };
         ServerEmailSettings: {
             enabled: boolean;
             host: string;
@@ -20315,6 +20379,28 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getPasswordPolicyRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deployment's current rules. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordPolicyRules"];
+                };
             };
             default: components["responses"]["Error"];
         };
@@ -25512,6 +25598,54 @@ export interface operations {
                     "application/json": {
                         accepted: boolean;
                     };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getServerPasswordPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The saved policy, or the defaults with revision 0. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerPasswordPolicy"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateServerPasswordPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerPasswordPolicyInput"];
+            };
+        };
+        responses: {
+            /** @description Saved policy. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerPasswordPolicy"];
                 };
             };
             default: components["responses"]["Error"];

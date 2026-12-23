@@ -8,6 +8,7 @@ import { BackupsSettings } from "../components/BackupsSettings";
 import { DatabaseSettings } from "../components/DatabaseSettings";
 import { AppAccessFeatureSettings } from "../components/AppAccessFeatureSettings";
 import { EmailDeliverySettings } from "../components/EmailDeliverySettings";
+import { PasswordPolicySettings } from "../components/PasswordPolicySettings";
 import { SsoSelfLink } from "../components/SsoSelfLink";
 import { SsoConnections, type SsoConnectionTransport } from "../components/SsoConnections";
 import { SsoAllowedDomains } from "../components/SsoAllowedDomains";
@@ -404,6 +405,11 @@ function SettingsWorkspace() {
         {serverAdmin && active === "email-delivery" && state.status === "authed" && (
           <SettingGroup id="email-delivery" title="Email delivery" tabpanel>
             <EmailDeliverySettings key={state.user.id} email={state.user.email} canEdit={emailVerified && !state.user.must_change_password} />
+          </SettingGroup>
+        )}
+        {serverAdmin && active === "password-policy" && state.status === "authed" && (
+          <SettingGroup id="password-policy" title="Password policy" tabpanel>
+            <PasswordPolicySettings key={state.user.id} canEdit={emailVerified && !state.user.must_change_password} />
           </SettingGroup>
         )}
         {serverAdmin && active === "ai-transport" && state.status === "authed" && (
@@ -2153,6 +2159,7 @@ const RAIL: ReadonlyArray<{
   },
   { id: "beam", needsOrg: true, label: "Local Sharing", hint: "Delegate local app sharing and bound reviewer access.", requiredPermission: "beam:policy_manage" },
   { id: "email-delivery", label: "Email delivery", hint: "Server-wide email configuration. Only server administrators can manage it.", serverAdminOnly: true },
+  { id: "password-policy", label: "Password policy", hint: "Server-wide password rules. Only server administrators can change them.", serverAdminOnly: true },
   { id: "ai-transport", label: "AI Gateway transport", hint: "Server-wide HTTP access policy for AI Gateway. Only server administrators can manage it.", serverAdminOnly: true },
   { id: "app-access-domains", label: "Application domains", hint: "Server-wide portal and application addresses. Only server administrators can manage them.", serverAdminOnly: true },
   { id: "server-access-installation", label: "Server Access", hint: "Turn browser SSH and RDP on or off for every organization on this server. Only server administrators can change it.", serverAdminOnly: true },
