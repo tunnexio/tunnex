@@ -1018,6 +1018,8 @@ type Querier interface {
 	// Range validation also runs against historical IPsec schemas. Read only the
 	// pool, so unrelated additive organization settings are not prerequisites.
 	GetOrganizationPoolCIDR(ctx context.Context, id uuid.UUID) (string, error)
+	// PWD-POL-1: the saved policy. No row: the caller uses password.DefaultPolicy.
+	GetPasswordPolicy(ctx context.Context) (GetPasswordPolicyRow, error)
 	// Expired invitations can be resent, but accepted/revoked ones cannot.
 	GetPendingInvitationForResend(ctx context.Context, arg GetPendingInvitationForResendParams) (Invitation, error)
 	GetPlatformSecret(ctx context.Context, name string) (PlatformSecret, error)

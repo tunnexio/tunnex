@@ -29,6 +29,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/cliauth"
 	"github.com/tunnexio/tunnex/apps/api/internal/mail"
 	"github.com/tunnexio/tunnex/apps/api/internal/password"
+	"github.com/tunnexio/tunnex/apps/api/internal/passwordpolicy"
 )
 
 const (
@@ -83,10 +84,10 @@ func normalizeEmail(e string) string { return strings.ToLower(strings.TrimSpace(
 // email already exists it emails an "account exists" notice instead — the caller
 // gets the same generic result either way, so existence is never confirmed.
 func (s *Service) Signup(ctx context.Context, email, name, pw string) error {
-	if len(pw) < password.MinPasswordLen {
-		return apierr.BadRequest("weak_password", password.ErrPasswordShort.Error())
-	}
 	email = normalizeEmail(email)
+	if err := s.checkPassword(ctx, s.q, pw, email, name); err != nil {
+		return err
+	}
 
 	existing, err := s.q.GetUserByEmail(ctx, email)
 	if err == nil {
@@ -288,8 +289,11 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 // S2.2 HANDOFF: on success, revoke all existing sessions for the user (a reset
 // must log out other sessions). Sessions don't exist until S2.2 — wire it there.
 func (s *Service) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
-	if len(newPassword) < password.MinPasswordLen {
-		return apierr.BadRequest("weak_password", password.ErrPasswordShort.Error())
+	// PWD-POL-1 D6: the rules that need no account run before the link is used. The
+	// email/name rule runs inside the transaction below, where a refusal rolls the
+	// consumption back and the link stays usable.
+	if err := s.checkPassword(ctx, s.q, newPassword, "", ""); err != nil {
+		return err
 	}
 	hash, err := password.Hash(newPassword)
 	if err != nil {
@@ -305,6 +309,13 @@ func (s *Service) ResetPassword(ctx context.Context, rawToken, newPassword strin
 			return err
 		}
 		resetUserID = tok.UserID
+		owner, err := q.GetUserByID(ctx, tok.UserID)
+		if err != nil {
+			return err
+		}
+		if err := s.checkPassword(ctx, q, newPassword, owner.Email, owner.Name); err != nil {
+			return err
+		}
 		if _, err := q.SetUserPasswordAndBumpAppAuthEpoch(ctx, sqlc.SetUserPasswordAndBumpAppAuthEpochParams{UserID: tok.UserID, NewHash: &hash}); err != nil {
 			return err
 		}
@@ -353,11 +364,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID uuid.UUID, current,
 // ChangePasswordWithAuthority returns the epoch committed by this verified change.
 // A later credential reset must never be adopted when minting its replacement parent.
 func (s *Service) ChangePasswordWithAuthority(ctx context.Context, userID uuid.UUID, current, next string) (sqlc.User, error) {
-	if len(next) < password.MinPasswordLen {
-		return sqlc.User{}, apierr.BadRequest("weak_password", password.ErrPasswordShort.Error())
-	}
 	user, err := s.q.GetUserByID(ctx, userID)
 	if err != nil {
+		return sqlc.User{}, err
+	}
+	if err := s.checkPassword(ctx, s.q, next, user.Email, user.Name); err != nil {
 		return sqlc.User{}, err
 	}
 	// ⚠ A live session is not proof of knowing the credential — a borrowed browser is enough.
@@ -407,4 +418,14 @@ func rejectPasswordReuse(currentHash, next string) error {
 		return apierr.BadRequest("password_reuse", "the new password must be different from the current password")
 	}
 	return nil
+}
+
+// checkPassword applies the deployment's password policy (PWD-POL-1 D5). An
+// unreadable policy refuses the change rather than guessing at the rules.
+func (s *Service) checkPassword(ctx context.Context, q passwordpolicy.Getter, pw, email, name string) error {
+	policy, err := passwordpolicy.Load(ctx, q)
+	if err != nil {
+		return err
+	}
+	return password.Check(pw, policy, password.Context{Email: email, Name: name})
 }

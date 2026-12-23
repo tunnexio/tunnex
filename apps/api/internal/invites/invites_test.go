@@ -288,3 +288,43 @@ func TestInviteAdminCannotGrantOrResendOwner(t *testing.T) {
 		t.Fatalf("owner resend: %v", err)
 	}
 }
+
+// PWD-POL-1 D6: a refused password leaves the invitation usable. Runs on a real
+// pool so withTx rolls back AcceptInvitation the way production does.
+func TestRefusedInvitePasswordKeepsTheInvitation(t *testing.T) {
+	dsn := os.Getenv("TUNNEX_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set TUNNEX_TEST_DATABASE_URL to run this integration test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	org, actor := uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, "INSERT INTO organizations (id,name,slug) VALUES ($1,$2,$3)", org, "O", "invkeep-"+org.String()); err != nil {
+		t.Fatalf("org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO users (id,email,name) VALUES ($1,$2,$3)", actor, "actor-"+actor.String()+"@t", "Actor"); err != nil {
+		t.Fatalf("actor: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO memberships (org_id,user_id,role) VALUES ($1,$2,'owner')", org, actor); err != nil {
+		t.Fatalf("membership: %v", err)
+	}
+	mailer := &captureMailer{}
+	svc := &Service{pool: pool, q: sqlc.New(pool), mailer: mailer, baseURL: "http://app", logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	local := "invkeep" + uuid.NewString()[:8]
+	if _, err := svc.Create(ctx, actor, org, local+"@example.com", "member"); err != nil {
+		t.Fatalf("create invite: %v", err)
+	}
+	token := mailer.last()
+	for _, pw := range []string{"password1234", local + "-lantern-7", "short"} {
+		if _, _, err := svc.Accept(ctx, token, "New Person", pw, uuid.Nil); codeOf(err) != "weak_password" {
+			t.Fatalf("accept with %q: want weak_password, got %v", pw, err)
+		}
+	}
+	if _, _, err := svc.Accept(ctx, token, "New Person", "amber-harbour-tide-88", uuid.Nil); err != nil {
+		t.Fatalf("accept with the same invitation after refusals: %v", err)
+	}
+}

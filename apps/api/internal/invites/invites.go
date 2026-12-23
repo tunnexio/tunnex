@@ -25,6 +25,7 @@ import (
 	"github.com/tunnexio/tunnex/apps/api/internal/apierr"
 	"github.com/tunnexio/tunnex/apps/api/internal/mail"
 	"github.com/tunnexio/tunnex/apps/api/internal/password"
+	"github.com/tunnexio/tunnex/apps/api/internal/passwordpolicy"
 	"github.com/tunnexio/tunnex/apps/api/internal/pgerr"
 	"github.com/tunnexio/tunnex/apps/api/internal/rbac"
 )
@@ -212,8 +213,14 @@ func (s *Service) Accept(ctx context.Context, token, name, pw string, signedIn u
 		case errors.Is(e, pgx.ErrNoRows): // AcceptCreate
 			var ph *string
 			if pw != "" {
-				if len(pw) < password.MinPasswordLen {
-					return apierr.BadRequest("weak_password", password.ErrPasswordShort.Error())
+				// PWD-POL-1 D6: inside the transaction, so a refusal rolls back
+				// AcceptInvitation and the invitation can be used again.
+				policy, perr := passwordpolicy.Load(ctx, q)
+				if perr != nil {
+					return perr
+				}
+				if perr := password.Check(pw, policy, password.Context{Email: accepted.Email, Name: name}); perr != nil {
+					return perr
 				}
 				h, herr := password.Hash(pw)
 				if herr != nil {

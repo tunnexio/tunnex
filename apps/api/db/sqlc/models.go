@@ -2649,6 +2649,15 @@ type OvpnServerCert struct {
 	IssuedAt  time.Time `json:"issued_at"`
 }
 
+type PasswordPolicy struct {
+	Singleton                bool        `json:"singleton"`
+	Revision                 int64       `json:"revision"`
+	MinLength                int32       `json:"min_length"`
+	RequireLettersAndNumbers bool        `json:"require_letters_and_numbers"`
+	UpdatedBy                pgtype.UUID `json:"updated_by"`
+	UpdatedAt                time.Time   `json:"updated_at"`
+}
+
 type PlatformSecret struct {
 	Name         string    `json:"name"`
 	SecretSealed []byte    `json:"secret_sealed"`

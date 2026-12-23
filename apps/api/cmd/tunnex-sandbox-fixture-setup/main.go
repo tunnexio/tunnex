@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -99,7 +100,7 @@ func run() error {
 		return errors.New("invalid fixture master")
 	}
 	hash, err := password.Hash(c.LoginPassword)
-	if err != nil || len(c.LoginPassword) < password.MinPasswordLen {
+	if err != nil || utf8.RuneCountInString(c.LoginPassword) < password.DefaultPolicy.MinLength {
 		return errors.New("invalid fixture password")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
