@@ -97,3 +97,31 @@ describe("server password policy card", () => {
     expect(screen.getByText(/change your initial password to edit/)).toBeTruthy();
   });
 });
+
+const authState = vi.hoisted(() => ({ value: { status: "anon" } as { status: string; user?: Record<string, unknown> } }));
+vi.mock("../src/lib/auth", async () => ({ ...await vi.importActual("../src/lib/auth"), useAuth: () => ({ state: authState.value, setUser: vi.fn() }) }));
+import AcceptInvite from "../src/pages/AcceptInvite";
+import ChangePassword from "../src/pages/ChangePassword";
+
+describe("every password surface shows the rules (D8)", () => {
+  it("accept invitation shows them on the password form", async () => {
+    mocks.GET.mockResolvedValue({ data: { min_length: 14, max_length: 128, require_letters_and_numbers: false } });
+    authState.value = { status: "anon" };
+    render(<MemoryRouter initialEntries={["/accept-invite?token=t1"]}><AcceptInvite /></MemoryRouter>);
+    await screen.findByText(/At least 14 characters/);
+    expect((screen.getByLabelText("Password") as HTMLInputElement).minLength).toBe(14);
+  });
+  it("change password: forced first change and a voluntary change both show the rules, with their own intro", async () => {
+    mocks.GET.mockResolvedValue({ data: { min_length: 12, max_length: 128, require_letters_and_numbers: true } });
+    authState.value = { status: "authed", user: { id: "u1", email: "a@example.test", must_change_password: true } };
+    render(<MemoryRouter><ChangePassword /></MemoryRouter>);
+    await screen.findByText("Letters and numbers");
+    expect(screen.getByText(/one-time password printed in the server logs/)).toBeTruthy();
+    cleanup();
+    authState.value = { status: "authed", user: { id: "u1", email: "a@example.test", must_change_password: false } };
+    render(<MemoryRouter><ChangePassword /></MemoryRouter>);
+    await screen.findByText("Letters and numbers");
+    expect(screen.queryByText(/one-time password printed in the server logs/)).toBeNull();
+    expect(screen.getByText("Enter your current password, then choose a new one.")).toBeTruthy();
+  });
+});

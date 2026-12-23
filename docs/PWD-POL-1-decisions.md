@@ -102,8 +102,14 @@ failed rules. Every place a person sets a password calls it:
 A test fails if `len(...) < password.MinPasswordLen` appears outside the package.
 
 Not validated: the generated bootstrap password and the development seed
-passwords. A test checks that the bootstrap generator's output passes the
-defaults with "letters and numbers" on.
+passwords. The bootstrap password is a one-time credential (32 random
+characters) that must be replaced at the first sign-in, and that replacement
+goes through the policy. It does not have to meet the policy itself; no policy
+can be saved before the first account exists anyway.
+
+The forced first change reads the rules the same way as every other form: the
+"change your password first" wall sits in the organization and verified-user
+checks, and the public rules endpoint goes through neither.
 
 ### D6. A refused password never uses up a single-use link
 
@@ -120,6 +126,12 @@ with the same link.
 names what to fix, in plain words, for example "Use at least 14 characters." or
 "This password is too common. Choose a less predictable one." Each failed rule
 is also in `details` (`field: "password"`), so a client can show all of them.
+
+Known gap, accepted: the API schema still declares `minLength: 12` on the
+password fields. A client that skips the form and sends fewer than 12
+characters gets `validation_failed` from the schema check instead of
+`weak_password`. Every console form sets the minimum on the field, so a person
+using the console does not see it.
 
 ### D8. The rules are public, so forms can show them before submit
 
@@ -173,3 +185,23 @@ founder decides whether it goes into a release before or after 25 December.
 
 The tunnex-web docs (security / user management) get a short "Password policy"
 section in a separate PR once this merges.
+
+## Proof
+
+- Unit: `internal/password` (every rule, characters not bytes, the error shape,
+  and a guard that no call site compares a length with `MinPasswordLen`).
+- Database: `internal/passwordpolicy` (defaults, compare and set, range, audit);
+  `internal/auth` (signup and change follow a saved policy; a refused reset
+  keeps the link); `internal/invites` (a refused accept keeps the invitation).
+- API: handler tests (server administrator only, public rules carry only the
+  lengths and the switch, read errors redacted); the sessionless and route
+  matrix guards.
+- Console: rules shown and marked on signup, reset, invitation and both kinds of
+  password change; the settings card (save, range, revision conflict,
+  read-only).
+
+SUBSTITUTE, not a walk: no real-stack walk has been done yet. Trigger: before
+the release that ships this, walk on a test control plane: signup refused then
+accepted; the administrator saves 16 with letters and numbers and the hints
+change; a refused reset and a refused invitation, each then accepted with the
+same link; the forced first change of a new installation.
