@@ -215,8 +215,10 @@ func authUser(user sqlc.User) api.AuthUser {
 	// affordance hint, never the boundary.
 	may := user.CpAdmin
 	mustChange := user.MustChangePassword
+	// NAME-FIX-1: the stored name, so the console never has to invent one from the email.
+	name := user.Name
 	return api.AuthUser{
-		Id: user.ID, Email: openapi_types.Email(user.Email),
+		Id: user.ID, Email: openapi_types.Email(user.Email), Name: &name,
 		EmailVerified: user.EmailVerifiedAt.Valid, CpAdmin: &may,
 		MustChangePassword: &mustChange,
 	}
@@ -269,9 +271,11 @@ func (s apiServer) CurrentUser(ctx context.Context, _ api.CurrentUserRequestObje
 	// the real fix is one projection over one type, and it is registered rather than done mid-hotfix.
 	mustChange := p.MustChangePassword
 	mayCreate := p.CPAdmin
+	name := p.Name // NAME-FIX-1: rides on the Principal, read from the user row on every request
 	au := api.AuthUser{
 		Id:                 p.UserID,
 		Email:              openapi_types.Email(p.Email),
+		Name:               &name,
 		EmailVerified:      p.EmailVerified,
 		MustChangePassword: &mustChange,
 		CpAdmin:            &mayCreate,

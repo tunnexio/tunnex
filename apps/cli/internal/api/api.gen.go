@@ -6048,6 +6048,7 @@ type AuthUser struct {
 	Id                    openapi_types.UUID  `json:"id"`
 	MfaEnrollmentRequired *bool               `json:"mfa_enrollment_required,omitempty"`
 	MustChangePassword    *bool               `json:"must_change_password,omitempty"`
+	Name                  *string             `json:"name,omitempty"`
 	Reauthentication      *struct {
 		// Available False when the account has neither, and so cannot perform step-up actions until it sets up an authenticator.
 		Available bool `json:"available"`
