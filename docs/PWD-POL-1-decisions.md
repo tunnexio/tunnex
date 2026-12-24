@@ -185,6 +185,11 @@ Decided 2026-12-23 (founder, "do recommended"): **after the 25 December launch**
 in the first release after it, and only after the real-stack walk in "Proof".
 The branch stays local until then.
 
+Changed the same day (founder): **release before the launch.** Shipped in
+v0.1.69 (PR #179), website docs in tunnex-web #171. The demo control plane was
+upgraded with the console one-click upgrade and walked on 2026-12-24 (see
+"Proof").
+
 ### D12. Website docs
 
 The tunnex-web docs (security / user management) get a short "Password policy"
@@ -205,9 +210,19 @@ section in a separate PR once this merges.
   read-only).
 
 Walked locally on 2026-12-23 (API, PostgreSQL, Redis and console from this
-branch): `walk-artifacts/pwd-pol-1/local-walk-2026-12-23.md`. Still owed before
-the release: the same walk on an installed test control plane (installer and
-upgrade path, migration 0266 on an existing database): signup refused then
-accepted; the administrator saves 16 with letters and numbers and the hints
-change; a refused reset and a refused invitation, each then accepted with the
-same link; the forced first change of a new installation.
+branch): `walk-artifacts/pwd-pol-1/local-walk-2026-12-23.md`. The forced first
+change of a new installation, refusals, and a refused reset and a refused
+invitation each then accepted with the same link were all shown there.
+
+Walked installed on 2026-12-24 on cp.tunnex.app:
+`walk-artifacts/pwd-pol-1/demo-walk-2026-12-24.md`. Upgrade v0.1.68 to v0.1.69
+with the console one-click upgrade; migration 0266 on the existing database
+(schema 265 to 266, not dirty); public rules endpoint; the administrator saved
+16 with letters and numbers, the audit row recorded it and the hints on change
+password, reset and invitation pages followed it; restored to the defaults.
+
+Not walked on an installed deployment: the server refusing a weak password
+(needs a real submit on the public demo; shown in the local walk) and signup
+(closed after first run; covered by tests). Known cosmetic gap: after saving
+the default values the card says "Using the policy saved here" instead of
+"Using the defaults".
