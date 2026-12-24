@@ -42,7 +42,7 @@ describe("SiteLanEgress", () => {
       params: { path: { orgId: "org-a", siteId: "site-1" } },
       body: { lan_egress: "gateway_address" },
     });
-    expect(radio(/Gateway address · current/).checked).toBe(true);
+    expect(radio(/Gateway address\s*· current/).checked).toBe(true);
   });
 
   it("keeps the applied mode marked and shows the server's reason on a refusal", async () => {
@@ -53,7 +53,7 @@ describe("SiteLanEgress", () => {
     await screen.findByText(/gateway gw-old cannot translate site traffic yet/);
     expect(onSaved).not.toHaveBeenCalled();
     // "current" still marks what the server last confirmed, not what was clicked.
-    expect(screen.getByRole("radio", { name: /Original address · current/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /Original address\s*· current/ })).toBeTruthy();
   });
 
   it("is read-only without site management access", () => {

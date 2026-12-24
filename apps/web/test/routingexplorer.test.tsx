@@ -44,7 +44,7 @@ it("shows one diagram tied to the selected range, with no generic duplicate",()=
  expect(screen.queryByRole("figure")).toBeNull();
  fireEvent.click(screen.getByRole("button",{name:/10\.0\.0\.0/}));
  expect(screen.getAllByRole("figure")).toHaveLength(1);
- expect(screen.getByRole("button",{name:"Office 10.0.0.0/24"})).toBeTruthy();
+ expect(screen.getByRole("button",{name:/^Office\s*10\.0\.0\.0\/24$/})).toBeTruthy();
  fireEvent.click(screen.getByRole("button",{name:"Close range details"}));
  expect(screen.queryByRole("figure")).toBeNull();
 });
