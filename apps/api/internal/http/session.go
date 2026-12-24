@@ -70,6 +70,7 @@ func SessionAuth(store *session.Store, q *sqlc.Queries) AuthFunc {
 			UserID:        user.ID,
 			SessionID:     sess.ID,
 			Email:         user.Email,
+			Name:          user.Name,
 			EmailVerified: user.EmailVerifiedAt.Valid,
 			AuthMethod:    sess.AuthMethod, // rides the session's mint-time method (immutable)
 			Roles:         roles,

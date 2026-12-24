@@ -72,6 +72,7 @@ func BearerAuth(q *sqlc.Queries) BearerAuthFunc {
 		return &authctx.Principal{
 			UserID:        user.ID,
 			Email:         user.Email,
+			Name:          user.Name,
 			EmailVerified: user.EmailVerifiedAt.Valid,
 			AuthMethod:    authctx.AuthBearer, // a CLI/automation credential — exempt from the MFA-enrollment gate (D5)
 			Roles:         roles,

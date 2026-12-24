@@ -18094,6 +18094,9 @@ components:
       properties:
         id: { type: string, format: uuid }
         email: { type: string, format: email }
+        # NAME-FIX-1: the name stored on the account (chosen at signup or invite accept, or from the IdP).
+        # May be empty or equal to the email; the console then falls back to a label made from the email.
+        name: { type: string }
         email_verified: { type: boolean }
         # S7.5.5: true when the org enforces MFA and the user has no confirmed TOTP — the session is
         # gated to enrollment (D8). The client routes to the enrollment ceremony.

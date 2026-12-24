@@ -25,6 +25,7 @@ import { Icon, type IconName } from "./Icon";
 import { badgeText, gatewayBadgeText, type NavCount, type NavCounts } from "../lib/navcounts";
 import { useMCPApprovalCount } from "../lib/useMCPApprovalCount";
 import { navAllows, seesOrgAudit, useMyOrgRoles } from "../lib/navaccess";
+import { accountDisplayName, accountInitials } from "../lib/accountIdentity";
 import "../app-shell.css";
 
 // S14.2 — THE NAV, GROUPED. The wireframe groups destinations NETWORK / ACCESS / OBSERVE / OPERATE / SETTINGS,
@@ -243,10 +244,12 @@ function NavGroups({
  */
 function SidebarFooterProfile({
   email,
+  name,
   collapsed,
   onLogout,
 }: {
   email: string;
+  name?: string;
   collapsed: boolean;
   onLogout: () => void;
 }) {
@@ -260,24 +263,9 @@ function SidebarFooterProfile({
   const versionTitle = controlPlaneVersion
     ? `Control plane version ${controlPlaneVersion}`
     : loaded ? "Control plane version not reported" : "Loading control plane version";
-  const initials = useMemo(() => {
-    if (!email) return "DA";
-    const namePart = email.split("@")[0] || "";
-    const parts = namePart.split(/[._-]/);
-    if (parts.length >= 2) {
-      return (parts[0][0] + parts[1][0]).toUpperCase();
-    }
-    return namePart.slice(0, 2).toUpperCase();
-  }, [email]);
-
-  const displayName = useMemo(() => {
-    if (!email) return "Demo Admin";
-    const namePart = email.split("@")[0] || "";
-    return namePart
-      .split(/[._-]/)
-      .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-      .join(" ");
-  }, [email]);
+  // NAME-FIX-1: the person's own name; the email-derived label is a fallback only (lib/accountIdentity).
+  const initials = useMemo(() => accountInitials(name, email), [name, email]);
+  const displayName = useMemo(() => accountDisplayName(name, email), [name, email]);
 
   useEffect(() => {
     if (!open) return;
@@ -400,9 +388,11 @@ function SidebarFooterProfile({
 
 function SidebarNav({
   email,
+  name,
   onLogout,
 }: {
   email?: string;
+  name?: string;
   onLogout?: () => void;
 }) {
   const { navMode } = useLayoutCapability();
@@ -469,6 +459,7 @@ function SidebarNav({
           {email && onLogout && (
             <SidebarFooterProfile
               email={email}
+              name={name}
               collapsed={false}
               onLogout={onLogout}
             />
@@ -543,6 +534,7 @@ function SidebarNav({
       {email && onLogout && (
         <SidebarFooterProfile
           email={email}
+          name={name}
           collapsed={collapsed}
           onLogout={onLogout}
         />
@@ -561,6 +553,7 @@ export function AppShell() {
   const pageRef = useRef<HTMLElement>(null);
   const lastRoute = useRef<{ pathname: string; section: string | null } | null>(null);
   const email = state.status === "authed" ? state.user.email : "";
+  const name = state.status === "authed" ? state.user.name : undefined;
 
   useEffect(() => {
     const section = new URLSearchParams(location.search).get("section");
@@ -585,7 +578,7 @@ export function AppShell() {
       {/* Mounted on the SHELL, not per screen: ⌘K must work wherever the user is. */}
       <CommandPalette />
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <SidebarNav email={email} onLogout={onLogout} />
+        <SidebarNav email={email} name={name} onLogout={onLogout} />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line px-4">
             <div className="flex min-w-0 items-center gap-3">

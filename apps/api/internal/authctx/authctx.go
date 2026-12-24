@@ -47,6 +47,7 @@ type Principal struct {
 	UserID        uuid.UUID
 	SessionID     string // the session backing this principal (for logout)
 	Email         string
+	Name          string // users.name, for display only (NAME-FIX-1); never an authority input, may be empty
 	EmailVerified bool
 	AuthMethod    string                 // how this principal authenticated (AuthLocalPassword | AuthSSO | AuthBearer | AuthMachine | "")
 	Roles         map[uuid.UUID]string   // orgID -> role

@@ -15159,6 +15159,7 @@ export interface components {
             id: string;
             /** Format: email */
             email: string;
+            name?: string;
             email_verified: boolean;
             mfa_enrollment_required?: boolean;
             cp_admin?: boolean;
