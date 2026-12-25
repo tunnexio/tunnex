@@ -104,7 +104,7 @@ describe("S20 Gateway inventory", () => {
     expect(screen.getByDisplayValue("london")).toBeTruthy();
     expect(screen.getByRole("link", { name: "edge-london" }).getAttribute("href")).toBe("/gateways/gw-1");
     expect(screen.queryByText("edge-paris")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^All / }));
+    fireEvent.click(screen.getByRole("button", { name: /^All\s*\d/ }));
     expect(screen.getByLabelText("location").textContent).toContain("q=london");
     expect(screen.getByLabelText("location").textContent).not.toContain("health=");
   });
@@ -233,13 +233,13 @@ describe("S20 Gateway inventory", () => {
     expect(screen.getByText("51–55 shown")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Next gateways" })).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Previous gateways" })).toHaveProperty("disabled", false);
-    fireEvent.click(screen.getByRole("button", { name: /^Revoked / }));
+    fireEvent.click(screen.getByRole("button", { name: /^Revoked\s*\d/ }));
     expect(screen.getAllByRole("row")).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Gateway 054" })).toBeTruthy();
     expect(screen.getByLabelText("location").textContent).toContain("health=revoked");
     expect(screen.getByLabelText("location").textContent).not.toContain("page=2");
     expect(screen.queryByRole("navigation", { name: "Table pagination" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^All / }));
+    fireEvent.click(screen.getByRole("button", { name: /^All\s*\d/ }));
     expect(screen.getAllByRole("row")).toHaveLength(51);
     fireEvent.click(screen.getByRole("button", { name: "Next gateways" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous gateways" }));
@@ -260,9 +260,9 @@ describe("S20 Gateway inventory", () => {
     render(<MemoryRouter><Gateways /></MemoryRouter>);
     expect(screen.getByText("awaiting first connection")).toBeTruthy();
     expect(screen.getByText("Never connected")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^Healthy / }));
+    fireEvent.click(screen.getByRole("button", { name: /^Healthy\s*\d/ }));
     expect(screen.queryByText("never-connected")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Needs attention / }));
+    fireEvent.click(screen.getByRole("button", { name: /^Needs attention\s*\d/ }));
     expect(screen.getByText("never-connected")).toBeTruthy();
   });
 

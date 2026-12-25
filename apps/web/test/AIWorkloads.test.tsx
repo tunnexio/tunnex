@@ -140,7 +140,7 @@ describe("Workload model access", () => {
     render(<AIWorkloads orgId="org" canManage />);
     await openWorkload("Instances");
     expect(await screen.findByRole("columnheader", { name: "Enrollment key" })).toBeTruthy();
-    expect(screen.getByRole("cell", { name: "Production key key" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: /^Production key\s*key$/ })).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Load more instances" }));
     await chooseInstanceAction("instance-2");
     fireEvent.click(screen.getByRole("button", { name: "Confirm revocation" }));

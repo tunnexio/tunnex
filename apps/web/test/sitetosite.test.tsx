@@ -190,7 +190,7 @@ it("routes AWS through provider selection and does not reopen a cancelled draft 
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /A cloud VPN gateway/ }));
   const providerDialog = screen.getByRole("dialog", { name: "Choose your cloud VPN" });
   for (const [name, provider] of [
-    [/AWS Site-to-Site/, "aws"], [/Azure/, "azure"],
+    [/AWS\s*Site-to-Site/, "aws"], [/Azure/, "azure"],
     [/Google Cloud/, "gcp"], [/On-premises/, "self_managed"],
   ] as const) {
     const choice = within(providerDialog).getByRole("button", { name });
@@ -203,7 +203,7 @@ it("routes AWS through provider selection and does not reopen a cancelled draft 
   for (const name of [/On-premises/]) {
     expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
   }
-  fireEvent.click(screen.getByRole("button", { name: /AWS Site-to-Site/ }));
+  fireEvent.click(screen.getByRole("button", { name: /AWS\s*Site-to-Site/ }));
   await screen.findByRole("dialog", { name: "New IPsec connection" });
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await screen.findByText("No IPsec connections configured.");
@@ -252,7 +252,7 @@ it("opens Google Cloud HA profile through the existing provider chooser", async 
   });
   render(app());fireEvent.click(await screen.findByRole("button",{name:"Add a network"}));
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:/A cloud VPN gateway/}));
-   fireEvent.click(screen.getByRole("button",{name:/Google Cloud HA VPN/}));
+   fireEvent.click(screen.getByRole("button",{name:/Google Cloud\s*HA VPN/}));
   await screen.findByRole("dialog",{name:"New IPsec connection"});
   expect((screen.getByLabelText("Cloud VPN profile") as HTMLSelectElement).value).toBe("gcp-ha-bgp-ipv4-v1");
   expect((screen.getByLabelText("Routing") as HTMLSelectElement).value).toBe("ipv4-bgp");
@@ -260,8 +260,8 @@ it("opens Google Cloud HA profile through the existing provider chooser", async 
 });
 
 it.each([
- {card:/AWS Site-to-Site/,options:["aws"],azure:false},
- {card:/Google Cloud HA VPN/,options:["gcp-ha-bgp-ipv4-v1","gcp-classic-static-ipv4-v1"],azure:false},
+ {card:/AWS\s*Site-to-Site/,options:["aws"],azure:false},
+ {card:/Google Cloud\s*HA VPN/,options:["gcp-ha-bgp-ipv4-v1","gcp-classic-static-ipv4-v1"],azure:false},
  {card:/Azure/,options:["azure-active-active-bgp-ipv4-v1","azure-active-active-static-ipv4-v1","azure-active-standby-bgp-ipv4-v1","azure-active-standby-static-ipv4-v1"],azure:true},
 ])("keeps the selected provider context in the IPsec draft: $options",async({card,options,azure})=>{
  mock.get.mockImplementation(async(path:string)=>path.endsWith("/members")?{data:[{user_id:"user",role:"owner"}]}:path.endsWith("/settings")?{data:{enabled:true,revision:1}}:path.endsWith("/connections")?{data:{items:[],next_cursor:null}}:{data:[]});
