@@ -358,6 +358,10 @@ func TestRBAC0OrgViewMutationsRequireVerifiedEmail(t *testing.T) {
 			_, e := (apiServer{}).UpdateDeviceMode(unverified, api.UpdateDeviceModeRequestObject{OrgId: org, DeviceId: uuid.New(), Params: api.UpdateDeviceModeParams{FullTunnel: &full}})
 			return e
 		},
+		"refresh device config": func() error {
+			_, e := (apiServer{}).RefreshDeviceConfig(unverified, api.RefreshDeviceConfigRequestObject{OrgId: org, DeviceId: uuid.New()})
+			return e
+		},
 		"update agent profile": func() error {
 			_, e := (apiServer{}).UpdateAgentProfile(unverified, api.UpdateAgentProfileRequestObject{OrgId: org, DeviceId: uuid.New(), Body: &api.UpdateAgentProfileJSONRequestBody{}})
 			return e

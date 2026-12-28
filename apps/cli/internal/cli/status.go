@@ -107,7 +107,8 @@ func reportServerState(ctx context.Context, cred Credential, meta DeviceMeta, ou
 		switch d.Status {
 		case "active":
 			if d.NeedsReexport != nil && *d.NeedsReexport {
-				fmt.Fprintln(out, "Status: active · Re-export needed: network settings changed since this config was issued. Run 'tunnex device create --name <name> --replace'.")
+				// CLI-ROUTES-1 D9: `tunnex up` fetches and applies the current routes.
+				fmt.Fprintln(out, "Status: active · Routes or gateway changed on the server since this config was issued — run 'tunnex up' to apply them.")
 				return false
 			}
 			fmt.Fprintln(out, "Status: active")

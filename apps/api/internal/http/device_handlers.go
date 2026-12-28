@@ -184,6 +184,31 @@ func (s apiServer) UpdateDeviceMode(ctx context.Context, req api.UpdateDeviceMod
 	return api.UpdateDeviceMode200JSONResponse{Body: body, Headers: api.UpdateDeviceMode200ResponseHeaders{XRequestId: reqID(ctx)}}, nil
 }
 
+// RefreshDeviceConfig POST .../devices/{deviceId}/config-refresh (CLI-ROUTES-1). Re-issues the current
+// mutable facts of the caller's OWN static device; never a key. The ownership, state and kind checks
+// live in the service, inside the row lock, so a non-owner gets the same 404 as a missing device.
+func (s apiServer) RefreshDeviceConfig(ctx context.Context, req api.RefreshDeviceConfigRequestObject) (api.RefreshDeviceConfigResponseObject, error) {
+	// A mutation (it records the issuance snapshot): the verified-email gate applies (RBAC-0 D5).
+	if _, err := authorizeMutation(ctx, req.OrgId, rbac.PermOrgView); err != nil {
+		return nil, err
+	}
+	p, _ := authctx.PrincipalFrom(ctx)
+	res, err := s.devices.RefreshStaticConfig(ctx, p.UserID, req.OrgId, req.DeviceId)
+	if err != nil {
+		return nil, err
+	}
+	body := api.DeviceConfigRefresh{Device: toAPIDevice(res.Device)}
+	body.Config.Address = res.Config.Address
+	body.Config.Addresses = append([]string{}, res.Config.Addresses...)
+	body.Config.Endpoint = res.Config.Endpoint
+	body.Config.PeerPublicKey = res.Config.PeerPublicKey
+	body.Config.AllowedIps = append([]string{}, res.Config.AllowedIPs...)
+	body.Config.Dns = append([]string{}, res.Config.DNS...)
+	body.Config.Mtu = res.Config.MTU
+	body.Config.PersistentKeepalive = res.Config.PersistentKeepalive
+	return api.RefreshDeviceConfig200JSONResponse{Body: body, Headers: api.RefreshDeviceConfig200ResponseHeaders{XRequestId: reqID(ctx)}}, nil
+}
+
 // RevokeDevice POST /api/v1/organizations/{orgId}/devices/{deviceId}/revoke. A
 // user may revoke their own device; an admin may revoke any.
 // RemoveDevice DELETE /organizations/{orgId}/devices/{deviceId} — take a REVOKED device off the roster.

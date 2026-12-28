@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +42,12 @@ func interfaceUp(name string) bool {
 // WgQuick brings the tunnel up or down with wg-quick. wg-quick asks for sudo
 // by itself when it is not root; its own errors are shown as they are.
 func WgQuick(action string, out io.Writer) error {
-	if action != "up" && action != "down" {
+	switch action {
+	case "up":
+		// CLI-ROUTES-1: up refreshes the config from the control plane first.
+		return Up(context.Background(), out)
+	case "down":
+	default:
 		return fmt.Errorf("unsupported action %q", action)
 	}
 	path, err := activeConfig(action, out)
@@ -49,11 +56,6 @@ func WgQuick(action string, out io.Writer) error {
 	}
 	if _, err := lookPath("wg-quick"); err != nil {
 		return fmt.Errorf("wg-quick not found — %s", wireguardInstallHint())
-	}
-	if action == "up" {
-		if err := checkResolver(path); err != nil {
-			return err
-		}
 	}
 	return runWgQuick(action, path)
 }
@@ -89,17 +91,12 @@ func activeConfig(action string, out io.Writer) (string, error) {
 	return path, nil
 }
 
-// checkResolver stops before wg-quick when the config sets DNS and nothing on
+// checkResolverConfig stops before wg-quick when the config sets DNS and nothing on
 // this host can apply it (CLI-UX-1 D8). Without it wg-quick brings the
 // interface up and then deletes it again.
-func checkResolver(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+func checkResolverConfig(config []byte) error {
 	hasDNS := false
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(config))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if k, _, ok := strings.Cut(line, "="); ok && strings.EqualFold(strings.TrimSpace(k), "DNS") {
