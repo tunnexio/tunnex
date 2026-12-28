@@ -30,6 +30,10 @@ Status: built on 2026-12-28. 57 alerts were open on `main`.
 - Docker (Colima) was not running and was not started, so the changed images were not built and
   actionlint was not needed (no workflow edits). A floor the Alpine mirror cannot meet fails the CI
   image build, which makes a wrong floor visible.
+- Where CI first builds each changed image: on the PR, the E2E compose job builds api and migrate
+  (amd64) and the Security workflow builds api. app-proxy and beam-proxy are first built by the
+  `publish` job (amd64 and arm64) on the push to `main`. agent-runtime is not built in CI
+  (`deploy/runtime-container-contract_test.sh` passed).
 - `scripts/check-toolchain-pin.sh` and its tests passed. `deploy/host-files-image-contract_test.sh` passed.
-- gofmt; `go vet ./...` in `apps/api`; `go test` of `internal/http` (transport, cookie, login and SSO
-  tests) and `internal/session`. DB-backed wire tests skip without docker.
+- gofmt; `go vet ./...` in `apps/api`; full `go test` of `internal/http` and `internal/session`, on local
+  Go 1.27.5 (not the pinned 1.26.12, because docker was down). The postgres-backed tests skipped.
