@@ -247,7 +247,10 @@ func clearSessionCookies(w http.ResponseWriter, name string, secure bool) {
 	// Clear the pre-migration cookie too; HTTP never writes the HTTPS cookie.
 	session.ClearNamedCookie(w, session.CookieName, secure)
 	if secure {
-		session.ClearNamedCookie(w, "tunnex_session_http", false)
+		// SCAN-1: the HTTP-origin cookie is expired from an HTTPS response, so the expiry itself is
+		// marked Secure. A cookie is replaced by name, host and path; the Secure flag does not stop an
+		// HTTPS response from overwriting a cookie that was set without it.
+		session.ClearNamedCookie(w, "tunnex_session_http", true)
 	}
 }
 
