@@ -159,6 +159,35 @@ func TestTransportSessionCookiesAndCSRFStaySeparated(t *testing.T) {
 	}
 }
 
+// SCAN-1: an HTTPS logout expires every session cookie with Secure set, including the HTTP-origin
+// cookie; an HTTP logout never marks its expiries Secure (the browser would drop them).
+func TestClearSessionCookiesMarksHTTPSExpiriesSecure(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		name := sessionCookieName(requestTransportTestContext(secure))
+		w := httptest.NewRecorder()
+		clearSessionCookies(w, name, secure)
+		cookies := w.Result().Cookies()
+		want := map[string]bool{name: true, session.CookieName: true}
+		if secure {
+			want["tunnex_session_http"] = true
+		}
+		if len(cookies) != len(want) {
+			t.Fatalf("secure=%v: %d cookies cleared, want %d", secure, len(cookies), len(want))
+		}
+		for _, c := range cookies {
+			if !want[c.Name] {
+				t.Fatalf("secure=%v: unexpected cookie %q cleared", secure, c.Name)
+			}
+			if c.Value != "" || c.MaxAge >= 0 || !c.HttpOnly {
+				t.Fatalf("secure=%v: cookie %q is not an HttpOnly expiry", secure, c.Name)
+			}
+			if c.Secure != secure {
+				t.Fatalf("secure=%v: cookie %q Secure=%v", secure, c.Name, c.Secure)
+			}
+		}
+	}
+}
+
 func TestAllLoginResponsesSetSelectedTransportCookie(t *testing.T) {
 	sess := session.Session{ID: "fresh-session", ExpiresAt: time.Now().Add(time.Hour)}
 	for _, secure := range []bool{false, true} {

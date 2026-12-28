@@ -6,8 +6,13 @@ COPY apps/app-proxy/ ./
 ENV GOFLAGS=-mod=readonly
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tunnex-app-proxy ./cmd/app-proxy
 
-FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-RUN apk add --no-cache ca-certificates && adduser -D -u 10001 tunnex && mkdir -p /var/lib/tunnex/app-restore && chown 10001:10001 /var/lib/tunnex/app-restore && chmod 0700 /var/lib/tunnex/app-restore
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# SCAN-1: version floors lift base-image packages to Alpine's patched builds (busybox, OpenSSL, musl,
+# zlib CVEs); a floor the mirror cannot meet fails the build instead of shipping the old package.
+RUN apk add --no-cache ca-certificates \
+    'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
+    'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'musl>=1.2.6-r3' 'musl-utils>=1.2.6-r3' 'zlib>=1.4-r0' \
+    && adduser -D -u 10001 tunnex && mkdir -p /var/lib/tunnex/app-restore && chown 10001:10001 /var/lib/tunnex/app-restore && chmod 0700 /var/lib/tunnex/app-restore
 USER tunnex
 COPY --from=build /out/tunnex-app-proxy /usr/local/bin/tunnex-app-proxy
 ENTRYPOINT ["/usr/local/bin/tunnex-app-proxy"]

@@ -9,7 +9,11 @@ RUN go mod download
 COPY apps/api/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tunnex-migrate ./cmd/migrate
 
-FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-RUN apk add --no-cache ca-certificates
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# SCAN-1: version floors lift base-image packages to Alpine's patched builds (busybox, OpenSSL, musl,
+# zlib CVEs); a floor the mirror cannot meet fails the build instead of shipping the old package.
+RUN apk add --no-cache ca-certificates \
+    'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
+    'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'musl>=1.2.6-r3' 'musl-utils>=1.2.6-r3' 'zlib>=1.4-r0'
 COPY --from=build /out/tunnex-migrate /usr/local/bin/tunnex-migrate
 ENTRYPOINT ["/usr/local/bin/tunnex-migrate"]

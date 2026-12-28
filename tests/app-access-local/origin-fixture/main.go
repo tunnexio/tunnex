@@ -89,6 +89,8 @@ func originHandler() http.Handler {
 		http.Redirect(w, r, "/", http.StatusFound)
 	})
 	mux.HandleFunc("GET /cookie", func(w http.ResponseWriter, r *http.Request) {
+		// Deliberately not Secure: this local test origin plays a legacy app, and the launch driver
+		// (launch-driver/main.go) passes only if the gateway rewrites the cookie to add Secure.
 		http.SetCookie(w, &http.Cookie{Name: "fixture_preference", Value: "enabled", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, r, "/", http.StatusFound)
 	})
