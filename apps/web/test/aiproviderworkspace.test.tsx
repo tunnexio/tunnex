@@ -1181,12 +1181,17 @@ it("requires every model to pass and retries only failed models", async () => {
   advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
   await waitFor(() => expect(within(screen.getByRole("list", { name: "Model test results" })).getByText(/Provider HTTP 404/)).toBeTruthy());
   expect((screen.getByRole("button", { name: "Add Model" }) as HTMLButtonElement).disabled).toBe(true);
+  // Let the first run finish completely (button back to "Test Connect", enabled) before counting
+  // the retry's requests. On slow CI runners the retry click could otherwise land on a render
+  // that still had the first run's state, and the count picked up the wrong requests.
+  await waitFor(() => expect((screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect(within(screen.getByRole("list", { name: "Model test results" })).getByText(/Passed/)).toBeTruthy());
   api.POST.mockClear();
   api.POST.mockResolvedValue({ data: { status: "success" }, response: response() });
   advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
   await screen.findByText(/Test succeeded for all 2/);
-  expect(api.POST).toHaveBeenCalledTimes(1);
-  expect(api.POST.mock.calls[0][1].body.model).toBe("openai/two");
+  // Only the failed model is tested again.
+  expect(api.POST.mock.calls.map(call => call[1].body.model)).toEqual(["openai/two"]);
 });
 
 it("saves credentials without models or an inference test", async () => {
