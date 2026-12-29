@@ -6596,6 +6596,28 @@ type DeviceApproval struct {
 // DeviceApprovalMode S7.3 device posture. off = devices enroll active (default); on = new devices enroll PENDING until an admin approves.
 type DeviceApprovalMode string
 
+// DeviceConfigRefresh defines model for DeviceConfigRefresh.
+type DeviceConfigRefresh struct {
+	Config struct {
+		// Address IPv4 tunnel address with prefix (x.x.x.x/32).
+		Address string `json:"address"`
+
+		// Addresses Every interface address with prefix (IPv4 first, then IPv6 when dual-stack).
+		Addresses  []string `json:"addresses"`
+		AllowedIps []string `json:"allowed_ips"`
+
+		// Dns Resolvers for the interface; empty for a split tunnel without DNS forwards.
+		Dns []string `json:"dns"`
+
+		// Endpoint Gateway endpoint host:port (the active hub when the gateway is a hub-set member).
+		Endpoint            string `json:"endpoint"`
+		Mtu                 int    `json:"mtu"`
+		PeerPublicKey       string `json:"peer_public_key"`
+		PersistentKeepalive int    `json:"persistent_keepalive"`
+	} `json:"config"`
+	Device Device `json:"device"`
+}
+
 // DeviceHealthReport Client-reported posture facts (S7.5.3). NOT attestation — a compromised device can misreport; posture checks deter honest non-compliance and give an audit trail (defense-in-depth, not a guarantee).
 type DeviceHealthReport struct {
 	CollectedAt   *time.Time                 `json:"collected_at,omitempty"`
@@ -13874,6 +13896,9 @@ type ClientInterface interface {
 	// ApproveDevice request
 	ApproveDevice(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// RefreshDeviceConfig request
+	RefreshDeviceConfig(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CreateConnectivitySession request
 	CreateConnectivitySession(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -20124,6 +20149,18 @@ func (c *Client) RemoveDevice(ctx context.Context, orgId openapi_types.UUID, dev
 
 func (c *Client) ApproveDevice(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewApproveDeviceRequest(c.Server, orgId, deviceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RefreshDeviceConfig(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRefreshDeviceConfigRequest(c.Server, orgId, deviceId)
 	if err != nil {
 		return nil, err
 	}
@@ -39734,6 +39771,47 @@ func NewApproveDeviceRequest(server string, orgId openapi_types.UUID, deviceId o
 	return req, nil
 }
 
+// NewRefreshDeviceConfigRequest generates requests for RefreshDeviceConfig
+func NewRefreshDeviceConfigRequest(server string, orgId openapi_types.UUID, deviceId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "orgId", runtime.ParamLocationPath, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "deviceId", runtime.ParamLocationPath, deviceId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/organizations/%s/devices/%s/config-refresh", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewCreateConnectivitySessionRequest generates requests for CreateConnectivitySession
 func NewCreateConnectivitySessionRequest(server string, orgId openapi_types.UUID, deviceId openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -53023,6 +53101,9 @@ type ClientWithResponsesInterface interface {
 	// ApproveDeviceWithResponse request
 	ApproveDeviceWithResponse(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApproveDeviceResponse, error)
 
+	// RefreshDeviceConfigWithResponse request
+	RefreshDeviceConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RefreshDeviceConfigResponse, error)
+
 	// CreateConnectivitySessionWithResponse request
 	CreateConnectivitySessionWithResponse(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*CreateConnectivitySessionResponse, error)
 
@@ -60855,6 +60936,29 @@ func (r ApproveDeviceResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ApproveDeviceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type RefreshDeviceConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DeviceConfigRefresh
+	JSONDefault  *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r RefreshDeviceConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RefreshDeviceConfigResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -70492,6 +70596,15 @@ func (c *ClientWithResponses) ApproveDeviceWithResponse(ctx context.Context, org
 		return nil, err
 	}
 	return ParseApproveDeviceResponse(rsp)
+}
+
+// RefreshDeviceConfigWithResponse request returning *RefreshDeviceConfigResponse
+func (c *ClientWithResponses) RefreshDeviceConfigWithResponse(ctx context.Context, orgId openapi_types.UUID, deviceId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RefreshDeviceConfigResponse, error) {
+	rsp, err := c.RefreshDeviceConfig(ctx, orgId, deviceId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRefreshDeviceConfigResponse(rsp)
 }
 
 // CreateConnectivitySessionWithResponse request returning *CreateConnectivitySessionResponse
@@ -83429,6 +83542,39 @@ func ParseApproveDeviceResponse(rsp *http.Response) (*ApproveDeviceResponse, err
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRefreshDeviceConfigResponse parses an HTTP response from a RefreshDeviceConfigWithResponse call
+func ParseRefreshDeviceConfigResponse(rsp *http.Response) (*RefreshDeviceConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RefreshDeviceConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeviceConfigRefresh
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

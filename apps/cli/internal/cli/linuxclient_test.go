@@ -29,7 +29,10 @@ const (
 	dev2  = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 )
 
-const fakeConfig = "[Interface]\nPrivateKey = PRIVATE-KEY-FIXTURE\nAddress = 10.99.0.7/32\n\n[Peer]\nPublicKey = PEER\nAllowedIPs = 10.99.0.0/24, 10.160.0.0/24\nEndpoint = gw.example:51820\n"
+const fakePeer = "c2VydmVycHVia2V5MDAwMDAwMDAwMDAwMDAwMDAwMD0="
+
+// fakeConfig is laid out as the server's buildConfig writes a static export.
+const fakeConfig = "[Interface]\nPrivateKey = PRIVATE-KEY-FIXTURE\nAddress = 10.99.0.7/32\nMTU = 1380\n\n[Peer]\nPublicKey = " + fakePeer + "\nEndpoint = gw.example:51820\nAllowedIPs = 10.99.0.0/24, 10.160.0.0/24\nPersistentKeepalive = 25\n"
 
 type fakeOrg struct{ ID, Name, Slug string }
 type fakeNode struct{ ID, Name, Status string }
@@ -49,15 +52,26 @@ type fakeCP struct {
 	calls         []string
 	nextDeviceIDs []string
 	atLimit       bool
+	// CLI-ROUTES-1: what POST .../config-refresh answers. refreshStatus 0 = 200 with these facts.
+	refreshRanges   []string
+	refreshDNS      []string
+	refreshEndpoint string
+	refreshPeer     string
+	refreshStatus   int
+	refreshCode     string
 }
 
 func newFakeCP() *fakeCP {
 	return &fakeCP{
-		orgs:          []fakeOrg{{orgA, "Acme", "acme"}},
-		nodes:         map[string][]fakeNode{orgA: {{gwOld, "old-gw", "revoked"}, {gwA, "gw-a", "active"}}},
-		devices:       map[string][]fakeDevice{},
-		revokeStatus:  http.StatusNoContent,
-		nextDeviceIDs: []string{devID, dev2, "f1111111-1111-4111-8111-111111111111", "f2222222-2222-4222-8222-222222222222", "f3333333-3333-4333-8333-333333333333"},
+		orgs:         []fakeOrg{{orgA, "Acme", "acme"}},
+		nodes:        map[string][]fakeNode{orgA: {{gwOld, "old-gw", "revoked"}, {gwA, "gw-a", "active"}}},
+		devices:      map[string][]fakeDevice{},
+		revokeStatus: http.StatusNoContent,
+		// By default the server's facts equal fakeConfig: a fresh device is current.
+		refreshRanges:   []string{"10.160.0.0/24"},
+		refreshEndpoint: "gw.example:51820",
+		refreshPeer:     fakePeer,
+		nextDeviceIDs:   []string{devID, dev2, "f1111111-1111-4111-8111-111111111111", "f2222222-2222-4222-8222-222222222222", "f3333333-3333-4333-8333-333333333333"},
 	}
 }
 
@@ -120,6 +134,23 @@ func (f *fakeCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"config":           fakeConfig,
 			"pending_approval": f.pending,
 			"device":           map[string]any{"id": id, "name": body["name"], "node_id": body["node_id"], "status": status},
+		})
+	case r.Method == "POST" && len(parts) == 7 && parts[6] == "config-refresh":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.refreshStatus != 0 {
+			w.WriteHeader(f.refreshStatus)
+			_, _ = w.Write([]byte(`{"error":{"code":"` + f.refreshCode + `","message":"refused ` + f.refreshCode + `"}}`))
+			return
+		}
+		allowed := append([]string{"10.99.0.0/24"}, f.refreshRanges...)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device": map[string]any{"id": parts[5], "user_id": orgA, "node_id": gwA, "name": "laptop", "status": "active", "public_key": "x", "created_at": "2026-12-29T00:00:00Z", "full_tunnel": false},
+			"config": map[string]any{
+				"address": "10.99.0.7/32", "addresses": []string{"10.99.0.7/32"}, "endpoint": f.refreshEndpoint,
+				"peer_public_key": f.refreshPeer, "allowed_ips": allowed, "dns": append([]string{}, f.refreshDNS...),
+				"mtu": 1380, "persistent_keepalive": 25,
+			},
 		})
 	case r.Method == "POST" && len(parts) == 7 && parts[6] == "revoke":
 		if f.revokeStatus != http.StatusNoContent {
@@ -524,7 +555,7 @@ func TestStatus(t *testing.T) {
 	}
 	f.devices[orgA][0].NeedsReexport = true
 	out.Reset()
-	if code := Status(context.Background(), &out); code != 1 || !strings.Contains(out.String(), "Re-export needed") || !strings.Contains(out.String(), "--replace") {
+	if code := Status(context.Background(), &out); code != 1 || !strings.Contains(out.String(), "changed on the server") || !strings.Contains(out.String(), "tunnex up") {
 		t.Fatalf("reexport: %d %q", code, out.String())
 	}
 	f.devices[orgA][0].NeedsReexport = false

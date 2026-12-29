@@ -37,7 +37,9 @@ Usage:
   tunnex device create --name NAME [--gateway NAME|ID] [--org NAME|ID] [--full-tunnel] [--replace]
                                             create a device and capture its one-time config
   tunnex device revoke                      revoke this machine's device and remove its config
-  tunnex up | down                          bring the WireGuard tunnel up/down (wg-quick asks for sudo)
+  tunnex up | down                          bring the WireGuard tunnel up/down (wg-quick asks for sudo);
+                                            up fetches this device's current routes first and applies
+                                            new routes when the tunnel is already up
   tunnex status                             sign-in, device and tunnel state (exit 0 when connected)
   tunnex k8s <verb> [flags]                 Kubernetes gateway install and lifecycle
   tunnex ai models --org UUID              list models granted to your user groups
@@ -154,6 +156,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if len(args) > 1 {
 			err = fmt.Errorf("%w: '%s' takes no arguments", errUsage, args[0])
+			break
+		}
+		if args[0] == "up" {
+			// CLI-ROUTES-1: refresh the routes from the control plane, then bring up or apply.
+			err = cli.Up(ctx, stdout)
 			break
 		}
 		err = cli.WgQuick(args[0], stdout)

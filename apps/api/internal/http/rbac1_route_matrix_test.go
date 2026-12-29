@@ -181,6 +181,7 @@ var rbac1SelfService = map[string]string{
 	"CreateDevice":             "your own device (someone else's needs member:manage)",
 	"ExportOVPNProfile":        "your own OpenVPN device (someone else's needs member:manage)",
 	"UpdateDeviceMode":         "your own device (someone else's needs member:manage)",
+	"RefreshDeviceConfig":      "your own static device only (anyone else gets 404)",
 	"RemoveDevice":             "your own device (someone else's needs member:manage or agent:revoke)",
 	"RevokeDevice":             "your own device (someone else's needs member:manage or agent:revoke)",
 	"ReportDeviceHealth":       "your own device's health facts",

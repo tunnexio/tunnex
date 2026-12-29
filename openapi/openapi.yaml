@@ -5641,6 +5641,37 @@ paths:
               schema: { $ref: "#/components/schemas/UpdateDeviceModeResponse" }
         default: { $ref: "#/components/responses/Error" }
 
+  /api/v1/organizations/{orgId}/devices/{deviceId}/config-refresh:
+    parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: deviceId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: refreshDeviceConfig
+      summary: Re-issue the current routes, DNS and gateway of your own static device (never its key)
+      description: >-
+        CLI-ROUTES-1. Answers the mutable facts a fresh static export would bake now for this device (address,
+        gateway endpoint and public key, AllowedIPs, DNS, MTU, keepalive), computed by the same rules as the
+        static create. It never carries the private key: the server does not hold it. The caller merges the
+        facts into its locally held key. It records the issuance snapshot, so needs_reexport turns false once
+        the device has been given the current facts. Owner only (verified email); any other caller gets 404.
+        Human WireGuard static devices only (409 device_not_refreshable otherwise); pending answers
+        409 device_pending, revoked 409 device_revoked, suspended 409 device_not_active.
+      tags: [devices]
+      responses:
+        "200":
+          description: The device's current mutable config facts.
+          headers: { X-Request-Id: { $ref: "#/components/headers/RequestId" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceConfigRefresh" }
+        default: { $ref: "#/components/responses/Error" }
+
   /api/v1/organizations/{orgId}/devices/{deviceId}:
     parameters:
       - name: orgId
@@ -17669,6 +17700,28 @@ components:
       additionalProperties: false
       properties:
         full_tunnel: { type: boolean, description: "true for full-tunnel egress; false for split-tunnel" }
+
+    DeviceConfigRefresh:
+      # CLI-ROUTES-1 channel contract: network facts only, NEVER identity material (no private key, no
+      # enrollment token). The address is the device's current allocation, not a re-issue.
+      type: object
+      required: [device, config]
+      additionalProperties: false
+      properties:
+        device: { $ref: "#/components/schemas/Device" }
+        config:
+          type: object
+          required: [address, addresses, endpoint, peer_public_key, allowed_ips, dns, mtu, persistent_keepalive]
+          additionalProperties: false
+          properties:
+            address: { type: string, description: "IPv4 tunnel address with prefix (x.x.x.x/32)." }
+            addresses: { type: array, items: { type: string }, description: "Every interface address with prefix (IPv4 first, then IPv6 when dual-stack)." }
+            endpoint: { type: string, description: "Gateway endpoint host:port (the active hub when the gateway is a hub-set member)." }
+            peer_public_key: { type: string }
+            allowed_ips: { type: array, items: { type: string } }
+            dns: { type: array, items: { type: string }, description: "Resolvers for the interface; empty for a split tunnel without DNS forwards." }
+            mtu: { type: integer }
+            persistent_keepalive: { type: integer }
 
     UpdateDeviceModeResponse:
       type: object

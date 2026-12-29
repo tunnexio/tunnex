@@ -4790,6 +4790,29 @@ export interface paths {
         patch: operations["updateDeviceMode"];
         trace?: never;
     };
+    "/api/v1/organizations/{orgId}/devices/{deviceId}/config-refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Re-issue the current routes, DNS and gateway of your own static device (never its key)
+         * @description CLI-ROUTES-1. Answers the mutable facts a fresh static export would bake now for this device (address, gateway endpoint and public key, AllowedIPs, DNS, MTU, keepalive), computed by the same rules as the static create. It never carries the private key: the server does not hold it. The caller merges the facts into its locally held key. It records the issuance snapshot, so needs_reexport turns false once the device has been given the current facts. Owner only (verified email); any other caller gets 404. Human WireGuard static devices only (409 device_not_refreshable otherwise); pending answers 409 device_pending, revoked 409 device_revoked, suspended 409 device_not_active.
+         */
+        post: operations["refreshDeviceConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{orgId}/devices/{deviceId}": {
         parameters: {
             query?: never;
@@ -14900,6 +14923,23 @@ export interface components {
             /** @description true for full-tunnel egress; false for split-tunnel */
             full_tunnel: boolean;
         };
+        DeviceConfigRefresh: {
+            device: components["schemas"]["Device"];
+            config: {
+                /** @description IPv4 tunnel address with prefix (x.x.x.x/32). */
+                address: string;
+                /** @description Every interface address with prefix (IPv4 first, then IPv6 when dual-stack). */
+                addresses: string[];
+                /** @description Gateway endpoint host:port (the active hub when the gateway is a hub-set member). */
+                endpoint: string;
+                peer_public_key: string;
+                allowed_ips: string[];
+                /** @description Resolvers for the interface; empty for a split tunnel without DNS forwards. */
+                dns: string[];
+                mtu: number;
+                persistent_keepalive: number;
+            };
+        };
         UpdateDeviceModeResponse: {
             device: components["schemas"]["Device"];
             config: {
@@ -23829,6 +23869,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateDeviceModeResponse"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    refreshDeviceConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: string;
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device's current mutable config facts. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConfigRefresh"];
                 };
             };
             default: components["responses"]["Error"];
