@@ -1176,8 +1176,18 @@ it("requires every model to pass and retries only failed models", async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
   }
   advanceWizard(3);
-  api.POST.mockResolvedValueOnce({ data: { status: "success" }, response: response() })
-    .mockResolvedValueOnce({ data: { status: "error", failure: { kind: "http_error", source: "provider", http_status: 404 } }, response: response() });
+  // Answer by URL: the wizard also posts to /model-catalog in the background, and those calls must
+  // not consume the test-connection answers or be counted as model tests.
+  const fallback = api.POST.getMockImplementation();
+  let results: Record<string, unknown> = {
+    "openai/one": { status: "success" },
+    "openai/two": { status: "error", failure: { kind: "http_error", source: "provider", http_status: 404 } },
+  };
+  api.POST.mockImplementation(async (url: string, init: { body?: { model?: string } }) => {
+    if (String(url).endsWith("/test-connection")) return { data: results[init?.body?.model ?? ""], response: response() };
+    return fallback ? fallback(url, init) : { data: undefined, response: response() };
+  });
+  const testedModels = () => api.POST.mock.calls.filter(call => String(call[0]).endsWith("/test-connection")).map(call => call[1].body.model);
   advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
   await waitFor(() => expect(within(screen.getByRole("list", { name: "Model test results" })).getByText(/Provider HTTP 404/)).toBeTruthy());
   expect((screen.getByRole("button", { name: "Add Model" }) as HTMLButtonElement).disabled).toBe(true);
@@ -1187,11 +1197,11 @@ it("requires every model to pass and retries only failed models", async () => {
   await waitFor(() => expect((screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement).disabled).toBe(false));
   await waitFor(() => expect(within(screen.getByRole("list", { name: "Model test results" })).getByText(/Passed/)).toBeTruthy());
   api.POST.mockClear();
-  api.POST.mockResolvedValue({ data: { status: "success" }, response: response() });
+  results = { "openai/one": { status: "success" }, "openai/two": { status: "success" } };
   advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
   await screen.findByText(/Test succeeded for all 2/);
   // Only the failed model is tested again.
-  expect(api.POST.mock.calls.map(call => call[1].body.model)).toEqual(["openai/two"]);
+  expect(testedModels()).toEqual(["openai/two"]);
 });
 
 it("saves credentials without models or an inference test", async () => {
