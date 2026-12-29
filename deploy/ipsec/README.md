@@ -15,7 +15,10 @@ This pins the base and engine source, not every APK repository byte.
 `verify_source.py` bounds the download, checks the exact archive hash, verifies the
 bundled release signature using a private non-autostart keyring and the full pinned
 fingerprint, and refuses archive traversal, links, devices, duplicate paths and
-oversized expansion before extraction. Build output carries the archive,
+oversized expansion before extraction. Network failures (timeouts, resets,
+HTTP 429/5xx) are retried twice, after 5 s and 15 s; a 404, an oversized
+download or any failed check is never retried. A failure names the stage that
+refused (`download`, `digest`, `signature` or `layout`). Build output carries the archive,
 signature/key, verifier, build script, Dockerfile, provenance and upstream COPYING.
 No source patch is applied. Runtime packaging omits the installed example config,
 headers and static archives. The supervisor must supply private config/socket
