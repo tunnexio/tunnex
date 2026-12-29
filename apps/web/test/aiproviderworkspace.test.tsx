@@ -25,6 +25,18 @@ const selectProvider = (name = "OpenRouter") => {
   fireEvent.focus(input); fireEvent.change(input, { target: { value: name } });
   fireEvent.keyDown(input, { key: "Enter" });
 };
+// The wizard also posts to /model-catalog after a debounce. On a slow CI runner that call can land at
+// any point in a test, so one-shot answers meant for a model test go to the next /test-connection call
+// only, and counts of model tests ignore catalog calls.
+function onNextTestConnection(answer: () => Promise<unknown>) {
+  const previous = api.POST.getMockImplementation();
+  let used = false;
+  api.POST.mockImplementation((path: string, init: unknown) => {
+    if (!used && String(path).endsWith("/test-connection")) { used = true; return answer(); }
+    return previous ? previous(path, init) : Promise.resolve({ data: undefined, response: response() });
+  });
+}
+const testConnectionCalls = () => api.POST.mock.calls.filter(([path]) => String(path).endsWith("/test-connection"));
 const passTest = async () => {
   advanceWizard(3);
   const button = screen.queryByRole("button", { name: "Test Connect" });
@@ -105,7 +117,7 @@ describe("AI provider onboarding", () => {
     render(show()); await screen.findByText("Engineering"); openAddModel();
     fireEvent.change(screen.getByLabelText("Existing Credentials"), { target: { value: c.id } });
     fireEvent.change(manualModelInput(), { target: { value: "openrouter/new-model" } }); fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
-    api.POST.mockResolvedValueOnce({ data: { status: "error", duration_ms: 10, failure: { ...failure, message: "PRIVATE-KEY-MARKER" } }, response: response() });
+    onNextTestConnection(async () => ({ data: { status: "error", duration_ms: 10, failure: { ...failure, message: "PRIVATE-KEY-MARKER" } }, response: response() }));
     advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
     await screen.findAllByText(new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     expect(screen.getAllByText(detail).length).toBeGreaterThan(0);
@@ -135,7 +147,7 @@ describe("AI provider onboarding", () => {
     render(show()); await screen.findByText("Engineering"); openAddModel();
     fireEvent.change(screen.getByLabelText("Existing Credentials"), { target: { value: c.id } });
     fireEvent.change(manualModelInput(), { target: { value: "openrouter/new-model" } }); fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
-    api.POST.mockResolvedValueOnce({ data: { status: result, duration_ms: 10 }, response: response(status) });
+    onNextTestConnection(async () => ({ data: { status: result, duration_ms: 10 }, response: response(status) }));
     advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" })); await screen.findAllByText(/Connection test failed/);
     expect(toast.success).not.toHaveBeenCalled(); expect(screen.getAllByText(/Connection test failed/).length).toBeGreaterThan(0); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
   });
@@ -143,7 +155,7 @@ describe("AI provider onboarding", () => {
     render(show()); await screen.findByText("Engineering"); openAddModel();
     fireEvent.change(screen.getByLabelText("Existing Credentials"), { target: { value: c.id } });
     fireEvent.change(manualModelInput(), { target: { value: "openrouter/new-model" } }); fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
-    let finish!: (value: unknown) => void; api.POST.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let finish!: (value: unknown) => void; onNextTestConnection(() => new Promise((resolve) => { finish = resolve; }));
     advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
     fireEvent.change(screen.getByLabelText("Existing Credentials"), { target: { value: "" } });
     await act(async () => finish({ data: { status: "success", duration_ms: 10 }, response: response() }));
@@ -202,7 +214,7 @@ describe("AI provider onboarding", () => {
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "discarded-fixture-key" } });
     fireEvent.change(manualModelInput(), { target: { value: c.models[0] } }); fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
     let finish!: (v: unknown) => void;
-    api.POST.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    onNextTestConnection(() => new Promise((resolve) => { finish = resolve; }));
     advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("tab", { name: /LLM Credentials/ }));
@@ -215,7 +227,7 @@ describe("AI provider onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "Add Model" })).toBeNull();
     expect(screen.getByRole("tab", { name: "Models" }).getAttribute("aria-selected")).toBe("true");
-    expect(api.POST).toHaveBeenCalledTimes(1);
+    expect(testConnectionCalls()).toHaveLength(1);
   });
 
   it("saves standalone credentials without testing or adding models and returns to LLM Credentials", async () => {
@@ -530,9 +542,9 @@ describe("custom provider approved endpoints", () => {
     expect(screen.getAllByText(/This endpoint may need installation network setup/).length).toBeGreaterThan(0); expect((screen.getByLabelText("API key") as HTMLInputElement).value).toBe("");
     expect(screen.queryByText(/Test succeeded/)).toBeNull(); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "new-secret" } }); advanceWizard(3);
-    api.POST.mockResolvedValueOnce({ error: { error: { code: "ai_provider_endpoint_denied" } }, response: response(403) });
+    onNextTestConnection(async () => ({ error: { error: { code: "ai_provider_endpoint_denied" } }, response: response(403) }));
     fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
-    await screen.findByRole("alert"); expect(api.POST).toHaveBeenCalledTimes(2);
+    await screen.findByRole("alert"); expect(testConnectionCalls()).toHaveLength(2);
     expect(screen.getByRole("alert").textContent).toContain("Endpoint network policy denied");
     expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Upstream API Base"), { target: { value: "https://user:secret@inference.internal" } }); expect(screen.getByText(/without embedded credentials/)).toBeTruthy();
@@ -599,14 +611,14 @@ describe("pre-save inference check", () => {
   });
   it("requires result success, rejects HTTP200 error and invalidates changed credentials", async () => {
     await prepare(); const save = saveModel() as HTMLButtonElement; expect(save.disabled).toBe(true);
-    api.POST.mockResolvedValueOnce({ data: { status: "error", duration_ms: 20 }, response: response() });
+    onNextTestConnection(async () => ({ data: { status: "error", duration_ms: 20 }, response: response() }));
     advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" })); await screen.findAllByText(/Connection test failed/); expect(save.disabled).toBe(true);
     await passTest(); expect(save.disabled).toBe(false);
     expect(api.POST).toHaveBeenCalledWith(expect.stringMatching(/\/test-connection$/), expect.objectContaining({ body: { provider: "openrouter", model: c.models[0], mode: "chat", api_key: "synthetic-key" } }));
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "changed-key" } }); expect(save.disabled).toBe(true); expect(screen.queryByText(/Test succeeded for/)).toBeNull();
   });
   it("prevents editing during a test and invalidates success after model changes", async () => {
-    await prepare(); let finish!: (v: unknown) => void; api.POST.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await prepare(); let finish!: (v: unknown) => void; onNextTestConnection(() => new Promise((resolve) => { finish = resolve; }));
     advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
     expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => finish({ data: { status: "success", duration_ms: 20 }, response: response() }));
@@ -621,7 +633,7 @@ describe("pre-save inference check", () => {
     expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(false); expect(screen.getByText(/Test Connect will report its current availability/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "synthetic-key" } });
     fireEvent.change(manualModelInput(), { target: { value: c.models[0] } }); fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
-    api.POST.mockResolvedValueOnce({ error: { error: { code: "ai_unavailable" } }, response: response(503) });
+    onNextTestConnection(async () => ({ error: { error: { code: "ai_unavailable" } }, response: response(503) }));
     advanceWizard(3); const test = screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement; expect(test.disabled).toBe(false);
     fireEvent.click(test); await screen.findAllByText(/Tunnex HTTP 503/); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
   });
@@ -754,7 +766,7 @@ describe("Azure AI Foundry OpenAI v1", () => {
     fireEvent.change(screen.getByLabelText("Upstream API Base"), { target: { value: bases[1] + "/v1" } });
     expect((screen.getByLabelText("Azure API key") as HTMLInputElement).value).toBe(""); expect(screen.queryByText(/Test succeeded/)).toBeNull(); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Upstream API Base"), { target: { value: "https://other.services.ai.azure.com/openai/v1" } }); fireEvent.change(screen.getByLabelText("Azure API key"), { target: { value: "new-azure-key" } });
-    api.POST.mockResolvedValueOnce({ error: { error: { code: "ai_provider_endpoint_denied" } }, response: response(403) });
+    onNextTestConnection(async () => ({ error: { error: { code: "ai_provider_endpoint_denied" } }, response: response(403) }));
     advanceWizard(3); expect((screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Test Connect" })); await screen.findAllByText(/Endpoint network policy denied/);
     expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
@@ -762,7 +774,7 @@ describe("Azure AI Foundry OpenAI v1", () => {
       fireEvent.change(screen.getByLabelText("Upstream API Base"), { target: { value: url } }); fireEvent.change(screen.getByLabelText("Azure API key"), { target: { value: "new-azure-key" } });
       advanceWizard(3); expect((screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement).disabled).toBe(true); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
     }
-    expect(api.POST).toHaveBeenCalledTimes(2);
+    expect(testConnectionCalls()).toHaveLength(2);
   });
   it("reuses saved Foundry credentials with hidden endpoint/key and preserves the exact namespace", async () => {
     const id = "12345678-1234-1234-1234-123456789abc";
@@ -788,7 +800,7 @@ describe("Azure AI Foundry OpenAI v1", () => {
     advanceWizard(3);
     const test = screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement;
     expect(test.disabled).toBe(false); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
-    api.POST.mockResolvedValueOnce({ error: { error: { code: "ai_provider_egress_unavailable", message: "RAW_PRIVATE_MARKER" } }, response: response(503) });
+    onNextTestConnection(async () => ({ error: { error: { code: "ai_provider_egress_unavailable", message: "RAW_PRIVATE_MARKER" } }, response: response(503) }));
     fireEvent.click(test);
     await screen.findByRole("alert");
     expect(api.POST).toHaveBeenCalledWith(expect.stringMatching(/\/test-connection$/), expect.objectContaining({ body: { provider, endpoint_url: endpoint, model: "deployment", mode: "chat", api_key: "synthetic-key" } }));
@@ -796,7 +808,7 @@ describe("Azure AI Foundry OpenAI v1", () => {
     expect(screen.getByRole("alert").textContent).toContain("No request was sent to the provider");
     expect(document.body.textContent).not.toContain("RAW_PRIVATE_MARKER");
     expect(test.disabled).toBe(false); expect((saveModel() as HTMLButtonElement).disabled).toBe(true);
-    expect(api.PUT).not.toHaveBeenCalled(); expect(api.POST).toHaveBeenCalledTimes(1);
+    expect(api.PUT).not.toHaveBeenCalled(); expect(testConnectionCalls()).toHaveLength(1);
   });
 });
 
@@ -959,7 +971,7 @@ describe("model mode routing", () => {
     render(show()); await screen.findByText("Engineering"); openAddModel(); selectProvider(); fireEvent.change(screen.getByLabelText("API key"), { target: { value: "synthetic-mode-key" } });
     addExact(c.models[0]);
 
-    let finish!: (v: unknown) => void; api.POST.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; })); advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
+    let finish!: (v: unknown) => void; onNextTestConnection(() => new Promise((resolve) => { finish = resolve; })); advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
     await act(async () => finish({ data: { status: "success" }, response: response() }));
     fireEvent.change(manualModelInput(), { target: { value: "openrouter/another-model" } });
     fireEvent.change(screen.getByLabelText("Catalog mode"), { target: { value: "embedding" } });
@@ -1176,8 +1188,18 @@ it("requires every model to pass and retries only failed models", async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add exact model" }));
   }
   advanceWizard(3);
-  api.POST.mockResolvedValueOnce({ data: { status: "success" }, response: response() })
-    .mockResolvedValueOnce({ data: { status: "error", failure: { kind: "http_error", source: "provider", http_status: 404 } }, response: response() });
+  // Answer by URL: the wizard also posts to /model-catalog in the background, and those calls must
+  // not consume the test-connection answers or be counted as model tests.
+  const fallback = api.POST.getMockImplementation();
+  let results: Record<string, unknown> = {
+    "openai/one": { status: "success" },
+    "openai/two": { status: "error", failure: { kind: "http_error", source: "provider", http_status: 404 } },
+  };
+  api.POST.mockImplementation(async (url: string, init: { body?: { model?: string } }) => {
+    if (String(url).endsWith("/test-connection")) return { data: results[init?.body?.model ?? ""], response: response() };
+    return fallback ? fallback(url, init) : { data: undefined, response: response() };
+  });
+  const testedModels = () => api.POST.mock.calls.filter(call => String(call[0]).endsWith("/test-connection")).map(call => call[1].body.model);
   advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
   await waitFor(() => expect(within(screen.getByRole("list", { name: "Model test results" })).getByText(/Provider HTTP 404/)).toBeTruthy());
   expect((screen.getByRole("button", { name: "Add Model" }) as HTMLButtonElement).disabled).toBe(true);
@@ -1187,11 +1209,11 @@ it("requires every model to pass and retries only failed models", async () => {
   await waitFor(() => expect((screen.getByRole("button", { name: "Test Connect" }) as HTMLButtonElement).disabled).toBe(false));
   await waitFor(() => expect(within(screen.getByRole("list", { name: "Model test results" })).getByText(/Passed/)).toBeTruthy());
   api.POST.mockClear();
-  api.POST.mockResolvedValue({ data: { status: "success" }, response: response() });
+  results = { "openai/one": { status: "success" }, "openai/two": { status: "success" } };
   advanceWizard(3); fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
   await screen.findByText(/Test succeeded for all 2/);
   // Only the failed model is tested again.
-  expect(api.POST.mock.calls.map(call => call[1].body.model)).toEqual(["openai/two"]);
+  expect(testedModels()).toEqual(["openai/two"]);
 });
 
 it("saves credentials without models or an inference test", async () => {
@@ -1298,9 +1320,9 @@ describe("provider inventory navigation and authority", () => {
     fireEvent.change(manualModelInput(), { target: { value: "openai/example" } });
     fireEvent.click(screen.getByRole("button", { name: "Add exact model" })); advanceWizard(3);
     let complete!: (value: unknown) => void;
-    api.POST.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    onNextTestConnection(() => new Promise((resolve) => { complete = resolve; }));
     fireEvent.click(screen.getByRole("button", { name: "Test Connect" }));
-    expect(api.POST).toHaveBeenCalledTimes(1);
+    expect(testConnectionCalls()).toHaveLength(1);
     page.rerender(createElement(AIProviderWorkspace, { orgId: "org-a", canManage: false }));
     expect(screen.queryByRole("dialog")).toBeNull(); expect(screen.queryByLabelText("API key")).toBeNull();
     await act(async () => complete({ data: { status: "success", duration_ms: 20 }, response: response() }));

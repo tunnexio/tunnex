@@ -34,7 +34,9 @@ export default defineConfig({
   test: {
     projects: [
       { test: { name: "unit", environment: "node", include: ["test/**/*.test.ts"], exclude: activeTestExclusions } },
-      { test: { name: "components", environment: "jsdom", include: ["test/**/*.test.tsx"], exclude: activeTestExclusions, setupFiles: ["test/flush-on-teardown.ts"] } },
+      // jsdom component tests share busy CI runners (the web job runs ~300 files); several wait up to
+      // 5 s for a render, so the 5 s default per-test limit cut them off. 15 s keeps a hung test visible.
+      { test: { name: "components", environment: "jsdom", include: ["test/**/*.test.tsx"], exclude: activeTestExclusions, setupFiles: ["test/flush-on-teardown.ts"], testTimeout: 15_000 } },
     ],
   },
 });
