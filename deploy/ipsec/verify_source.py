@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 VERSION = "6.1.0"
@@ -16,6 +18,8 @@ FINGERPRINT = "948F158A4E76A27BF3D07532DF42C170B34DBA77"
 MAX_ARCHIVE = 20 * 1024 * 1024
 MAX_EXPANDED = 200 * 1024 * 1024
 MAX_ENTRIES = 30000
+SOURCE_URL = "https://download.strongswan.org/" + ARCHIVE
+RETRY_DELAYS = (5, 15)  # seconds before attempt 2 and 3
 
 class InvalidSource(Exception):
     pass
@@ -59,11 +63,26 @@ def verify_archive_layout(path):
     if not names:
         raise InvalidSource()
 
-def prepare(output):
-    # Build-only fetch, fixed public URL; runtime has no downloader or source script execution.
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    archive = output/ARCHIVE
-    with urllib.request.urlopen("https://download.strongswan.org/"+ARCHIVE, timeout=60) as response:
+class StageFailed(Exception):
+    def __init__(self, name, cause):
+        super().__init__(name)
+        self.name = name
+        self.cause = cause
+
+def stage(name, check, *args):
+    try:
+        check(*args)
+    except (InvalidSource,OSError,ValueError,tarfile.TarError,subprocess.SubprocessError) as error:
+        raise StageFailed(name, error) from error
+
+def transient(error):
+    """Network trouble worth another attempt; never a size or content refusal."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+def fetch_once(archive, opener):
+    with opener(SOURCE_URL, timeout=60) as response:
         with archive.open("xb") as dest:
             count=0
             while chunk:=response.read(65536):
@@ -71,10 +90,32 @@ def prepare(output):
                 if count>MAX_ARCHIVE:
                     raise InvalidSource()
                 dest.write(chunk)
+
+def download(archive, opener=urllib.request.urlopen, sleep=time.sleep):
+    # Fixed public URL; retries only cover the network. The pinned hash and
+    # signature still decide whether the bytes are trusted.
+    attempts = len(RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            fetch_once(archive, opener)
+            return
+        except Exception as error:
+            archive.unlink(missing_ok=True)
+            if attempt == attempts or not transient(error):
+                raise StageFailed("download", error) from error
+            print(f"IPsec source download attempt {attempt} failed ({type(error).__name__}); retrying",
+                  file=sys.stderr, flush=True)
+            sleep(RETRY_DELAYS[attempt - 1])
+
+def prepare(output):
+    # Build-only fetch, fixed public URL; runtime has no downloader or source script execution.
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    archive = output/ARCHIVE
+    download(archive)
     assets=Path(__file__).resolve().parent
-    verify_digest(archive)
-    verify_signature(archive, assets)
-    verify_archive_layout(archive)
+    stage("digest", verify_digest, archive)
+    stage("signature", verify_signature, archive, assets)
+    stage("layout", verify_archive_layout, archive)
     with tarfile.open(archive, "r:gz") as source:
         source.extractall(output, filter="data")
     for name in (ARCHIVE+".sig","STRONGSWAN-RELEASE-PGP-KEY"):
@@ -85,5 +126,7 @@ if __name__=="__main__":
         if len(sys.argv)!=2:
             raise InvalidSource()
         prepare(Path(sys.argv[1]))
-    except (InvalidSource,OSError,ValueError,tarfile.TarError,subprocess.SubprocessError):
-        sys.exit("IPsec source verification failed")
+    except StageFailed as error:
+        sys.exit(f"IPsec source verification failed at {error.name}: {type(error.cause).__name__}")
+    except (InvalidSource,OSError,ValueError,tarfile.TarError,subprocess.SubprocessError) as error:
+        sys.exit(f"IPsec source verification failed: {type(error).__name__}")
